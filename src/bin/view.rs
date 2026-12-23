@@ -11,7 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 use xnb2png::player::{Overlay, Player};
-use xnb2png::{anim, skin, tdict};
+use xnb2png::{anim, character, skin, tdict};
 use xnb2png::scene::{self, Assets, Frame, View};
 
 const ZOOM: f32 = 2.5;
@@ -40,8 +40,44 @@ fn main() -> Result<(), Box<dyn Error>> {
         color = Some(<[u8; 3]>::try_from(parts).map_err(|_| "--color attend trois valeurs")?);
         args.drain(i..i + 2);
     }
+    let mut skin_files: Vec<PathBuf> = Vec::new();
+    // Option : --character <dossier Content> <fiche>, par exemple « zeus/ma-fiche ».
+    if let Some(i) = args.iter().position(|a| a == "--character") {
+        if i + 2 >= args.len() {
+            return Err("--character attend le dossier Content et le nom d'une fiche".into());
+        }
+        let mut taken = args.drain(i..i + 3).skip(1);
+        let content = PathBuf::from(taken.next().unwrap());
+        let name = taken.next().unwrap();
+        let characters = character::find(&content, "Characters").ok_or("Content/Characters introuvable")?;
+        let sheet = character::load(&characters, &name)?;
+        // Seuls les humains sont gérés : les autres types ont leurs propres animations.
+        if sheet.kind != "HUMAN" {
+            return Err(format!("type {} pas encore géré", sheet.kind).into());
+        }
+        for file in &sheet.skins {
+            let relative = format!("Skins/Human/{file}.xml");
+            match character::find(&content, &relative) {
+                Some(path) => skin_files.push(path),
+                None => eprintln!("apparence introuvable : {relative}"),
+            }
+        }
+        if skin_files.is_empty() {
+            return Err("cette fiche n'a aucune apparence utilisable".into());
+        }
+        if color.is_none() {
+            let named = character::find(&content, "Settings/Colors.xml")
+                .and_then(|p| fs::read_to_string(p).ok())
+                .and_then(|xml| character::player_color(&xml, &sheet.color));
+            color = named;
+            if color.is_none() && sheet.color != "Green" {
+                eprintln!("couleur « {} » inconnue sans Settings/Colors.xml : couleurs d'origine", sheet.color);
+            }
+        }
+        println!("{name} : apparences {:?}, couleur {}", sheet.skins, sheet.color);
+    }
     if args.len() != 2 && !(args.len() == 6 && args[2] == "--capture") {
-        return Err("usage : view <dossier_Human> <tdict.xnb> [--skins <chemin>] [--color R,G,B] [--capture <animation> <temps> <sortie.png>]".into());
+        return Err("usage : view <dossier_Human> <tdict.xnb> [--skins <chemin>] [--color R,G,B] [--character <Content> <fiche>] [--capture <animation> <temps> <sortie.png>]".into());
     }
     let human = PathBuf::from(&args[0]);
     let anims = NAMES
@@ -50,17 +86,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
     // La première apparence est celle des animations, sans remplacement.
     let mut skins = vec![("Default (animation)".to_string(), skin::Skin::new())];
+    let mut files = std::mem::take(&mut skin_files);
     if let Some(path) = skin_path {
+        if path.is_dir() {
+            for entry in fs::read_dir(&path)? {
+                files.push(entry?.path());
+            }
+            files.sort();
+        } else {
+            files.push(path);
+        }
+    } else if !files.is_empty() {
+        skins.clear(); // fiche de personnage : seulement ses apparences
+    }
+    if !files.is_empty() {
         let straight = anim::read(&fs::read(human.join("straight.xnb"))?)?;
         let dict = tdict::read(&fs::read(&args[1])?)?;
-        let mut files = if path.is_dir() {
-            fs::read_dir(&path)?.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>()?
-        } else {
+        if files.len() == 1 {
             skins.clear(); // un seul fichier : on l'affiche directement
-            vec![path]
-        };
+        }
         files.retain(|f| f.extension().is_some_and(|e| e == "xml"));
-        files.sort();
         for file in files {
             let pairs = skin::parse(&fs::read_to_string(&file)?);
             let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
