@@ -1,5 +1,5 @@
 //! Fenêtre interactive : flèches pour marcher, Maj pour courir, Tab pour changer
-//! d'apparence, Échap pour quitter.
+//! d'apparence, Espace pour lever le bouclier, Échap pour quitter.
 #[path = "../gpu.rs"]
 mod gpu;
 
@@ -10,14 +10,17 @@ use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
-use xnb2png::player::Player;
+use xnb2png::player::{Overlay, Player};
 use xnb2png::{anim, skin, tdict};
-use xnb2png::scene::{self, Assets, View};
+use xnb2png::scene::{self, Assets, Frame, View};
 
 const ZOOM: f32 = 2.5;
 /// Durée des transitions marche, course et arrêt dans Human.cs.
 const TRANSITION: f32 = 0.1;
-const NAMES: [&str; 3] = ["base-stand", "walk", "run"];
+/// Retour du haut du corps, HumanAnimationRemoveBlended.
+const BLEND_RELEASE: f32 = 0.5;
+const NAMES: [&str; 4] = ["base-stand", "walk", "run", "torso-shield-block"];
+const SHIELD: usize = 3;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -29,8 +32,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         skin_path = args.drain(i..i + 2).nth(1).map(PathBuf::from);
     }
+    // Option : --color R,G,B (couleur du personnage).
+    let mut color = None;
+    if let Some(i) = args.iter().position(|a| a == "--color") {
+        let text = args.get(i + 1).ok_or("--color attend R,G,B")?;
+        let parts = text.split(',').map(str::parse).collect::<Result<Vec<u8>, _>>()?;
+        color = Some(<[u8; 3]>::try_from(parts).map_err(|_| "--color attend trois valeurs")?);
+        args.drain(i..i + 2);
+    }
     if args.len() != 2 && !(args.len() == 6 && args[2] == "--capture") {
-        return Err("usage : view <dossier_Human> <tdict.xnb> [--skins <chemin>] [--capture <animation> <temps> <sortie.png>]".into());
+        return Err("usage : view <dossier_Human> <tdict.xnb> [--skins <chemin>] [--color R,G,B] [--capture <animation> <temps> <sortie.png>]".into());
     }
     let human = PathBuf::from(&args[0]);
     let anims = NAMES
@@ -69,7 +80,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8Unorm, &assets)?;
         let view = View { size: (320.0, 320.0), zoom: 1.0, facing_left: false };
         let (k, poses) = anims[i].pose(args[4].parse()?);
-        let pixels = gpu.capture(320, &scene::build(&anims[i], k, &poses, &assets, &skins[0].1, &view));
+        let items = scene::compose(&Frame { anim: &anims[i], k, poses }, None);
+        gpu.set_character_color(color);
+        let pixels = gpu.capture(320, &scene::build(&items, &assets, &skins[0].1, &view));
         let mut enc = png::Encoder::new(fs::File::create(&args[5])?, 320, 320);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
@@ -95,11 +108,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let formats = surface.get_capabilities(&adapter).formats;
     let format = formats.iter().copied().find(|f: &wgpu::TextureFormat| !f.has_srgb_suffix()).ok_or("pas de format non sRGB")?;
     let gpu = Gpu::new(&adapter, format, &assets)?;
+    gpu.set_character_color(color);
 
     let mut events = sdl.event_pump()?;
     let mut config: Option<wgpu::SurfaceConfiguration> = None;
     let mut facing_left = false;
     let mut player = Player::new(&anims, 0);
+    let mut overlay: Option<Overlay> = None;
     let mut chosen = 0;
     let mut last = Instant::now();
     'main: loop {
@@ -130,6 +145,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         last = now;
         player.transition_to(wanted, TRANSITION);
         let (animation, k, local) = player.update(dt);
+        if pressed(Scancode::Space) {
+            match &mut overlay {
+                Some(o) => o.request(SHIELD, TRANSITION),
+                None => overlay = Some(Overlay::new(&player, SHIELD, TRANSITION)),
+            }
+        } else if let Some(o) = &mut overlay {
+            o.release(BLEND_RELEASE);
+        }
+        let blend = overlay.as_mut().and_then(|o| o.update(dt, (animation, k, &local)));
+        if blend.is_none() {
+            overlay = None;
+        }
 
         let (width, height) = window.size_in_pixels();
         if width == 0 || height == 0 {
@@ -154,8 +181,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         let view = View { size: (width as f32, height as f32), zoom: ZOOM * window.display_scale(), facing_left };
         let target = frame.texture.create_view(&Default::default());
-        let poses = animation.world(k, &local);
-        gpu.draw(&target, &scene::build(animation, k, &poses, &assets, &skins[chosen].1, &view));
+        let main = Frame { anim: animation, k, poses: animation.world(k, &local) };
+        let blend = blend.map(|(anim, k, local)| Frame { anim, k, poses: anim.world(k, &local) });
+        let items = scene::compose(&main, blend.as_ref());
+        gpu.draw(&target, &scene::build(&items, &assets, &skins[chosen].1, &view));
         gpu.queue.present(frame);
     }
     Ok(())

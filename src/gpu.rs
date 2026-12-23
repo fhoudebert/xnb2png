@@ -9,6 +9,8 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
     images: Vec<wgpu::BindGroup>,
+    tint: wgpu::Buffer,
+    tint_group: wgpu::BindGroup,
 }
 
 impl Gpu {
@@ -82,7 +84,27 @@ impl Gpu {
                 })
             })
             .collect();
-        Ok(Gpu { device, queue, pipeline, images })
+        // [couleur du personnage, couleur du niveau]
+        let tint = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&[[0.0_f32; 4], [1.0; 4]]),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let tint_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(1),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: tint.as_entire_binding() }],
+        });
+        Ok(Gpu { device, queue, pipeline, images, tint, tint_group })
+    }
+
+    /// Couleur de remplacement des parties vertes (None : couleurs d'origine).
+    pub fn set_character_color(&self, rgb: Option<[u8; 3]>) {
+        let color = rgb.map_or([0.0; 4], |c| {
+            let [r, g, b] = c.map(|v| f32::from(v) / 255.0);
+            [r, g, b, 1.0]
+        });
+        self.queue.write_buffer(&self.tint, 0, bytemuck::cast_slice(&color));
     }
 
     pub fn draw(&self, target: &wgpu::TextureView, quads: &[(usize, [Vertex; 6])]) {
@@ -105,6 +127,7 @@ impl Gpu {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.set_bind_group(1, &self.tint_group, &[]);
             for (i, (image, _)) in quads.iter().enumerate() {
                 pass.set_bind_group(0, &self.images[*image], &[]);
                 let first = i as u32 * 6;

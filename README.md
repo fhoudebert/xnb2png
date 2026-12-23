@@ -8,11 +8,11 @@ Rust récent (testé avec 1.97), cmake, paquets de développement X11 (ou Waylan
 ## Commandes
     cargo run --release -- <dossier_xnb> <dossier_png>
     cargo run --release --bin pose -- <anim.xnb> <tdict.xnb> <dossier_textures> <sortie.png>
-    cargo run --release --bin view -- <dossier_Human> <tdict.xnb> [--skins <dossier_ou_xml>]
+    cargo run --release --bin view -- <dossier_Human> <tdict.xnb> [--skins <dossier_ou_xml>] [--color R,G,B]
 
-Dans `view` : flèches pour marcher, Maj pour courir, Tab pour changer d’apparence, Échap pour quitter.
+Dans `view` : flèches pour marcher, Maj pour courir, Tab pour changer d’apparence, Espace pour lever le bouclier, Échap pour quitter.
 L’atlas doit se trouver à côté du dictionnaire.
 
 ## Reste à faire
-Superposition haut/bas du corps, teinte CharacterEffect, ailes, échelle des
+Couleurs de Settings/Colors.xml et couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.

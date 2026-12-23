@@ -1,12 +1,14 @@
 //! Lecture et enchaînement des animations, d'après Demina.AnimationPlayer.
 use crate::anim::{Animation, Pose};
 
+#[derive(Clone)]
 struct Transition {
     target: usize,
     elapsed: f32,
     total: f32,
 }
 
+#[derive(Clone)]
 pub struct Player<'a> {
     anims: &'a [Animation],
     current: usize,
@@ -93,6 +95,55 @@ impl<'a> Player<'a> {
         let (k, local) = anims[self.current].local_pose(self.time);
         self.states.clone_from(&local);
         (&anims[self.current], k, local)
+    }
+}
+
+/// Seconde animation (haut du corps) superposée à la principale.
+pub struct Overlay<'a> {
+    player: Player<'a>,
+    /// Temps écoulé et durée du retour vers l'animation principale.
+    release: Option<(f32, f32)>,
+}
+
+impl<'a> Overlay<'a> {
+    /// Comme CFunc.SetBlended : part de la pose principale, puis rejoint `target`.
+    pub fn new(main: &Player<'a>, target: usize, duration: f32) -> Self {
+        let mut player = main.clone();
+        player.transition_to(target, duration);
+        Overlay { player, release: None }
+    }
+
+    pub fn request(&mut self, target: usize, duration: f32) {
+        self.release = None;
+        self.player.transition_to(target, duration);
+    }
+
+    pub fn release(&mut self, duration: f32) {
+        self.release.get_or_insert((0.0, duration.max(f32::EPSILON)));
+    }
+
+    /// `main` est le résultat de Player::update pour l'animation principale.
+    /// Renvoie None quand le retour est terminé.
+    pub fn update(
+        &mut self,
+        dt: f32,
+        main: (&'a Animation, usize, &[Pose]),
+    ) -> Option<(&'a Animation, usize, Vec<Pose>)> {
+        let (animation, k, mut pose) = self.player.update(dt);
+        if let Some((elapsed, total)) = &mut self.release {
+            *elapsed += dt;
+            let u = *elapsed / *total;
+            if u >= 1.0 {
+                return None;
+            }
+            for (bone, p) in animation.keyframes[k].bones.iter().zip(&mut pose) {
+                let target = main.0.keyframes[main.1].bones.iter().position(|b| b.name == bone.name);
+                if let Some(i) = target {
+                    *p = lerp(*p, main.2[i], u);
+                }
+            }
+        }
+        Some((animation, k, pose))
     }
 }
 

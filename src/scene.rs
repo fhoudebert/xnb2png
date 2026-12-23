@@ -1,5 +1,5 @@
 //! Transforme une pose en triangles texturés, sans dépendre de l'API graphique.
-use crate::anim::{Animation, Pose};
+use crate::anim::{Animation, Bone, Pose};
 use crate::skin::Skin;
 use crate::{tdict, xnb};
 use std::collections::HashMap;
@@ -40,7 +40,10 @@ impl Assets {
                 let b = dict.entries.get(&r.name).ok_or_else(|| format!("absente du dictionnaire : {}", r.name))?;
                 Sprite { image: 0, rect: b.rect.map(|v| v as f32), origin: b.origin }
             } else {
-                let data = fs::read(textures_dir.join(format!("{}.xnb", r.name)))?;
+                let Ok(data) = fs::read(textures_dir.join(format!("{}.xnb", r.name))) else {
+                    eprintln!("texture absente : {}", r.name);
+                    continue;
+                };
                 let tex = xnb::read_texture(&data)?;
                 let rect = [0.0, 0.0, tex.width as f32, tex.height as f32];
                 let origin = ((tex.width / 2) as f32, (tex.height / 2) as f32);
@@ -74,17 +77,60 @@ pub struct View {
     pub facing_left: bool,
 }
 
-/// Six sommets par os visible, dans l'ordre de dessin, avec l'indice de l'image.
-/// `k` et `poses` viennent de `Animation::pose` ou de `Player::update` puis `world`.
-pub fn build(anim: &Animation, k: usize, poses: &[Pose], assets: &Assets, skin: &Skin, view: &View) -> Vec<(usize, [Vertex; 6])> {
-    let mut quads = Vec::new();
-    for (bone, &Pose { x, y, rotation }) in anim.keyframes[k].bones.iter().zip(poses) {
-        let Some(name) = usize::try_from(bone.texture).ok().and_then(|i| anim.textures.get(i)).map(|r| &r.name) else {
+/// Une animation évaluée : image clé et pose de chaque os dans le repère du personnage.
+pub struct Frame<'a> {
+    pub anim: &'a Animation,
+    pub k: usize,
+    pub poses: Vec<Pose>,
+}
+
+/// Un os à dessiner : nom de sa texture, os (pour les drapeaux) et pose.
+pub type Item<'a> = (&'a str, &'a Bone, Pose);
+
+/// Os remplacés par la seconde animation (BlendType.TORSO dans AddAnimation).
+fn is_blend(name: &str) -> bool {
+    ["bicep", "forearm", "hand", "head", "neck", "shield", "torso", "spear", "weapon"]
+        .iter()
+        .any(|part| name.contains(part))
+}
+
+fn item<'a>(frame: &Frame<'a>, i: usize) -> Option<Item<'a>> {
+    let anim = frame.anim;
+    let bone = &anim.keyframes[frame.k].bones[i];
+    let texture = anim.textures.get(usize::try_from(bone.texture).ok()?)?;
+    Some((texture.name.as_str(), bone, frame.poses[i]))
+}
+
+/// Ordre de dessin d'AnimationPlayer.Draw (les os en plus HasExtraBlendBones sont ignorés).
+pub fn compose<'a>(main: &Frame<'a>, blend: Option<&Frame<'a>>) -> Vec<Item<'a>> {
+    let bones = &main.anim.keyframes[main.k].bones;
+    let over = blend.map(|b| (b, &b.anim.keyframes[b.k].bones));
+    let mut items = Vec::new();
+    for (i, bone) in bones.iter().enumerate() {
+        if bone.hidden {
             continue;
-        };
-        let name = skin.get(name).unwrap_or(name);
+        }
+        let replacement = over
+            .filter(|_| is_blend(&bone.name))
+            .and_then(|(b, list)| list.iter().position(|o| o.name == bone.name).map(|j| (b, j)));
+        match replacement {
+            Some((b, j)) => items.extend(item(b, j)),
+            None => items.extend(item(main, i)),
+        }
+    }
+    if let Some((b, list)) = over {
+        items.extend((bones.len()..list.len()).filter_map(|j| item(b, j)));
+    }
+    items
+}
+
+/// Six sommets par os, dans l'ordre de dessin, avec l'indice de l'image.
+pub fn build(items: &[Item], assets: &Assets, skin: &Skin, view: &View) -> Vec<(usize, [Vertex; 6])> {
+    let mut quads = Vec::new();
+    for &(name, bone, Pose { x, y, rotation }) in items {
+        let name = skin.get(name).map_or(name, String::as_str);
         // Jupes non remplacées (factices) : ignorées, comme dans DrawBone.
-        if bone.hidden || name == "skirt-top" || name == "skirt-bottom" {
+        if name == "skirt-top" || name == "skirt-bottom" {
             continue;
         }
         let Some(sprite) = assets.sprites.get(name) else { continue };
