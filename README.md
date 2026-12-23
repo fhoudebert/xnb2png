@@ -14,5 +14,5 @@ Dans `view` : flèches pour marcher, Maj pour courir, Tab pour changer d’appar
 L’atlas doit se trouver à côté du dictionnaire.
 
 ## Reste à faire
-Transitions, superposition haut/bas du corps, teinte CharacterEffect, ailes, échelle des
+Superposition haut/bas du corps, teinte CharacterEffect, ailes, échelle des
 personnages, cas spéciaux de DrawBone.

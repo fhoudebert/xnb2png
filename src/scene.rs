@@ -75,10 +75,10 @@ pub struct View {
 }
 
 /// Six sommets par os visible, dans l'ordre de dessin, avec l'indice de l'image.
-pub fn build(anim: &Animation, t: f32, assets: &Assets, skin: &Skin, view: &View) -> Vec<(usize, [Vertex; 6])> {
-    let (k, poses) = anim.pose(t);
+/// `k` et `poses` viennent de `Animation::pose` ou de `Player::update` puis `world`.
+pub fn build(anim: &Animation, k: usize, poses: &[Pose], assets: &Assets, skin: &Skin, view: &View) -> Vec<(usize, [Vertex; 6])> {
     let mut quads = Vec::new();
-    for (bone, &Pose { x, y, rotation }) in anim.keyframes[k].bones.iter().zip(&poses) {
+    for (bone, &Pose { x, y, rotation }) in anim.keyframes[k].bones.iter().zip(poses) {
         let Some(name) = usize::try_from(bone.texture).ok().and_then(|i| anim.textures.get(i)).map(|r| &r.name) else {
             continue;
         };

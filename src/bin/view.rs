@@ -10,10 +10,13 @@ use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
+use xnb2png::player::Player;
 use xnb2png::{anim, skin, tdict};
 use xnb2png::scene::{self, Assets, View};
 
 const ZOOM: f32 = 2.5;
+/// Durée des transitions marche, course et arrêt dans Human.cs.
+const TRANSITION: f32 = 0.1;
 const NAMES: [&str; 3] = ["base-stand", "walk", "run"];
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -65,7 +68,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
         let gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8Unorm, &assets)?;
         let view = View { size: (320.0, 320.0), zoom: 1.0, facing_left: false };
-        let pixels = gpu.capture(320, &scene::build(&anims[i], args[4].parse()?, &assets, &skins[0].1, &view));
+        let (k, poses) = anims[i].pose(args[4].parse()?);
+        let pixels = gpu.capture(320, &scene::build(&anims[i], k, &poses, &assets, &skins[0].1, &view));
         let mut enc = png::Encoder::new(fs::File::create(&args[5])?, 320, 320);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
@@ -94,8 +98,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut events = sdl.event_pump()?;
     let mut config: Option<wgpu::SurfaceConfiguration> = None;
-    let (mut current, mut facing_left) = (0, false);
-    let mut time = 0.0_f32;
+    let mut facing_left = false;
+    let mut player = Player::new(&anims, 0);
     let mut chosen = 0;
     let mut last = Instant::now();
     'main: loop {
@@ -122,15 +126,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             facing_left = left;
         }
         let now = Instant::now();
-        time += now.duration_since(last).as_secs_f32();
+        let dt = now.duration_since(last).as_secs_f32();
         last = now;
-        if wanted != current {
-            (current, time) = (wanted, 0.0); // pas encore de transition
-        }
-        let duration = anims[current].duration();
-        if duration > 0.0 {
-            time %= duration;
-        }
+        player.transition_to(wanted, TRANSITION);
+        let (animation, k, local) = player.update(dt);
 
         let (width, height) = window.size_in_pixels();
         if width == 0 || height == 0 {
@@ -155,7 +154,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         let view = View { size: (width as f32, height as f32), zoom: ZOOM * window.display_scale(), facing_left };
         let target = frame.texture.create_view(&Default::default());
-        gpu.draw(&target, &scene::build(&anims[current], time, &assets, &skins[chosen].1, &view));
+        let poses = animation.world(k, &local);
+        gpu.draw(&target, &scene::build(animation, k, &poses, &assets, &skins[chosen].1, &view));
         gpu.queue.present(frame);
     }
     Ok(())
