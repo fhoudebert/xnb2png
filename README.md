@@ -13,6 +13,13 @@ Rust récent (testé avec 1.97), cmake, paquets de développement X11 (ou Waylan
 Dans `view` : flèches pour marcher, Maj pour courir, Tab pour changer d’apparence, Espace pour lever le bouclier, Échap pour quitter.
 L’atlas doit se trouver à côté du dictionnaire.
 
+Forme courte : `cargo run --release --bin view -- Content Player`, avec
+
+    Content/Characters, Content/Skins, Content/Settings
+    Content/Human (ou Content/Animations/Human)
+    Content/tdict_packed_human_dict.xnb
+    Content/packed_human_dict_texture.xnb
+
 `--character` attend le chemin du dossier qui contient `Characters`, `Skins` et `Settings`,
 relatif au dossier où la commande est lancée (par exemple `src/Content`). Rien à copier dans `target`.
 

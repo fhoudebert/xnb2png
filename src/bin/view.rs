@@ -32,6 +32,23 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// Remplace « <Content> <fiche> » par les chemins qu'on trouve dans Content.
+fn expand_short_form(args: &mut Vec<String>) -> Result<(), Box<dyn Error>> {
+    let content = PathBuf::from(&args[0]);
+    let locate = |choices: &[&str]| {
+        choices
+            .iter()
+            .find_map(|c| character::find(&content, c))
+            .and_then(|p| p.into_os_string().into_string().ok())
+            .ok_or_else(|| format!("introuvable dans {} : {}", content.display(), choices.join(" ou ")))
+    };
+    let human = locate(&["Animations/Human", "Human"])?;
+    let dictionary = locate(&["tdict_packed_human_dict.xnb"])?;
+    let (folder, name) = (args[0].clone(), args[1].clone());
+    args.splice(0..2, [human, dictionary, "--character".to_string(), folder, name]);
+    Ok(())
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Option : --skins <dossier ou fichier XML>.
@@ -51,6 +68,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         args.drain(i..i + 2);
     }
     let mut skin_files: Vec<PathBuf> = Vec::new();
+    // Forme courte : view <Content> <fiche>.
+    if args.len() >= 2 && !args[0].starts_with("--") && !args[1].starts_with("--") && !args[1].ends_with(".xnb") {
+        expand_short_form(&mut args)?;
+    }
     // Option : --character <dossier Content> <fiche>, par exemple « zeus/ma-fiche ».
     if let Some(i) = args.iter().position(|a| a == "--character") {
         if i + 2 >= args.len() {
@@ -93,7 +114,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         println!("{name} : apparences {:?}, couleur {}", sheet.skins, sheet.color);
     }
     if args.len() != 2 && !(args.len() == 6 && args[2] == "--capture") {
-        return Err("usage : view <dossier_Human> <tdict.xnb> [--skins <chemin>] [--color R,G,B] [--character <Content> <fiche>] [--capture <animation> <temps> <sortie.png>]".into());
+        return Err("usage : view <Content> <fiche>\n   ou : view <dossier_Human> <tdict.xnb> [--skins <chemin>] [--color R,G,B] [--character <Content> <fiche>] [--capture <animation> <temps> <sortie.png>]".into());
     }
     let human = PathBuf::from(&args[0]);
     let anims = NAMES

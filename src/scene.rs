@@ -30,7 +30,8 @@ impl Assets {
     ) -> Result<Self, Box<dyn Error>> {
         let dict = tdict::read(&fs::read(dictionary)?)?;
         let atlas_path = dictionary.with_file_name(format!("{}.xnb", dict.atlas));
-        let mut images = vec![xnb::read_texture(&fs::read(atlas_path)?)?];
+        let atlas = fs::read(&atlas_path).map_err(|e| format!("atlas illisible : {} ({e})", atlas_path.display()))?;
+        let mut images = vec![xnb::read_texture(&atlas)?];
         let mut sprites = HashMap::new();
         for r in anims.iter().flat_map(|a| &a.textures) {
             if sprites.contains_key(&r.name) {
