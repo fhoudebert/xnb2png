@@ -22,7 +22,17 @@ const BLEND_RELEASE: f32 = 0.5;
 const NAMES: [&str; 4] = ["base-stand", "walk", "run", "torso-shield-block"];
 const SHIELD: usize = 3;
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Erreur : {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Option : --skins <dossier ou fichier XML>.
     let mut skin_path = None;
@@ -49,7 +59,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut taken = args.drain(i..i + 3).skip(1);
         let content = PathBuf::from(taken.next().unwrap());
         let name = taken.next().unwrap();
-        let characters = character::find(&content, "Characters").ok_or("Content/Characters introuvable")?;
+        let characters = character::find(&content, "Characters").ok_or_else(|| {
+            let full = std::env::current_dir().map(|d| d.join(&content)).unwrap_or_else(|_| content.clone());
+            format!(
+                "dossier Characters introuvable dans {}\nDonnez après --character le chemin du dossier qui contient Characters, Skins et Settings.",
+                full.display()
+            )
+        })?;
         let sheet = character::load(&characters, &name)?;
         // Seuls les humains sont gérés : les autres types ont leurs propres animations.
         if sheet.kind != "HUMAN" {
