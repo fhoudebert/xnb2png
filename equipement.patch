@@ -1,0 +1,285 @@
+From 53a48871d7a020dc843208e488e3f1deeb477cd5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 13:59:08 +0000
+Subject: [PATCH] =?UTF-8?q?Ajoute=20les=20fiches=20d'apparence=20(=C3=A9qu?=
+ =?UTF-8?q?ipement),=20Tab=20dans=20view,=20README?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .gitignore      |  8 ++++++++
+ README.md       | 17 +++++++++++++++++
+ src/bin/view.rs | 51 ++++++++++++++++++++++++++++++++++++++++++-------
+ src/lib.rs      |  1 +
+ src/scene.rs    | 20 ++++++++++++++++---
+ src/skin.rs     | 46 ++++++++++++++++++++++++++++++++++++++++++++
+ 6 files changed, 133 insertions(+), 10 deletions(-)
+ create mode 100644 .gitignore
+ create mode 100644 src/skin.rs
+
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..3f444e1
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,8 @@
++/target
++# Fichiers du jeu : ne jamais les publier
++*.xnb
++*.xml
++*.dll
++*.zip
++*.png
++*.gif
+diff --git a/README.md b/README.md
+index 9031250..baa3cc1 100644
+--- a/README.md
++++ b/README.md
+@@ -1 +1,18 @@
+ # xnb2png
++
++Portage d’étude en Rust, sous Linux. Les fichiers du jeu ne sont pas fournis.
++
++## Prérequis
++Rust récent (testé avec 1.97), cmake, paquets de développement X11 (ou Wayland).
++
++## Commandes
++    cargo run --release -- <dossier_xnb> <dossier_png>
++    cargo run --release --bin pose -- <anim.xnb> <tdict.xnb> <dossier_textures> <sortie.png>
++    cargo run --release --bin view -- <dossier_Human> <tdict.xnb> [--skins <dossier_ou_xml>]
++
++Dans `view` : flèches pour marcher, Maj pour courir, Tab pour changer d’apparence, Échap pour quitter.
++L’atlas doit se trouver à côté du dictionnaire.
++
++## Reste à faire
++Transitions, superposition haut/bas du corps, teinte CharacterEffect, ailes, échelle des
++personnages, cas spéciaux de DrawBone.
+diff --git a/src/bin/view.rs b/src/bin/view.rs
+index 0defada..03951f2 100644
+--- a/src/bin/view.rs
++++ b/src/bin/view.rs
+@@ -1,4 +1,5 @@
+-//! Fenêtre interactive : flèches pour marcher, Maj pour courir, Échap pour quitter.
++//! Fenêtre interactive : flèches pour marcher, Maj pour courir, Tab pour changer
++//! d'apparence, Échap pour quitter.
+ #[path = "../gpu.rs"]
+ mod gpu;
+ 
+@@ -9,23 +10,54 @@ use std::error::Error;
+ use std::fs;
+ use std::path::PathBuf;
+ use std::time::Instant;
+-use xnb2png::anim;
++use xnb2png::{anim, skin, tdict};
+ use xnb2png::scene::{self, Assets, View};
+ 
+ const ZOOM: f32 = 2.5;
+ const NAMES: [&str; 3] = ["base-stand", "walk", "run"];
+ 
+ fn main() -> Result<(), Box<dyn Error>> {
+-    let args: Vec<String> = std::env::args().skip(1).collect();
++    let mut args: Vec<String> = std::env::args().skip(1).collect();
++    // Option : --skins <dossier ou fichier XML>.
++    let mut skin_path = None;
++    if let Some(i) = args.iter().position(|a| a == "--skins") {
++        if i + 1 >= args.len() {
++            return Err("--skins attend un dossier ou un fichier".into());
++        }
++        skin_path = args.drain(i..i + 2).nth(1).map(PathBuf::from);
++    }
+     if args.len() != 2 && !(args.len() == 6 && args[2] == "--capture") {
+-        return Err("usage : view <dossier_Human> <tdict.xnb> [--capture <animation> <temps> <sortie.png>]".into());
++        return Err("usage : view <dossier_Human> <tdict.xnb> [--skins <chemin>] [--capture <animation> <temps> <sortie.png>]".into());
+     }
+     let human = PathBuf::from(&args[0]);
+     let anims = NAMES
+         .iter()
+         .map(|n| Ok(anim::read(&fs::read(human.join(format!("{n}.xnb")))?)?))
+         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+-    let assets = Assets::load(&anims.iter().collect::<Vec<_>>(), args[1].as_ref(), &human.join("Default"))?;
++    // La première apparence est celle des animations, sans remplacement.
++    let mut skins = vec![("Default (animation)".to_string(), skin::Skin::new())];
++    if let Some(path) = skin_path {
++        let straight = anim::read(&fs::read(human.join("straight.xnb"))?)?;
++        let dict = tdict::read(&fs::read(&args[1])?)?;
++        let mut files = if path.is_dir() {
++            fs::read_dir(&path)?.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>()?
++        } else {
++            skins.clear(); // un seul fichier : on l'affiche directement
++            vec![path]
++        };
++        files.retain(|f| f.extension().is_some_and(|e| e == "xml"));
++        files.sort();
++        for file in files {
++            let pairs = skin::parse(&fs::read_to_string(&file)?);
++            let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
++            skins.push((name, skin::human(&pairs, &straight, &dict)));
++        }
++        if skins.is_empty() {
++            return Err("aucune fiche XML".into());
++        }
++    }
++    let extra: Vec<String> = skins.iter().flat_map(|s| s.1.values().cloned()).collect();
++    let assets = Assets::load(&anims.iter().collect::<Vec<_>>(), &extra, args[1].as_ref(), &human.join("Default"))?;
+     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+ 
+     if args.len() == 6 {
+@@ -33,7 +65,7 @@ fn main() -> Result<(), Box<dyn Error>> {
+         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+         let gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8Unorm, &assets)?;
+         let view = View { size: (320.0, 320.0), zoom: 1.0, facing_left: false };
+-        let pixels = gpu.capture(320, &scene::build(&anims[i], args[4].parse()?, &assets, &view));
++        let pixels = gpu.capture(320, &scene::build(&anims[i], args[4].parse()?, &assets, &skins[0].1, &view));
+         let mut enc = png::Encoder::new(fs::File::create(&args[5])?, 320, 320);
+         enc.set_color(png::ColorType::Rgba);
+         enc.set_depth(png::BitDepth::Eight);
+@@ -64,11 +96,16 @@ fn main() -> Result<(), Box<dyn Error>> {
+     let mut config: Option<wgpu::SurfaceConfiguration> = None;
+     let (mut current, mut facing_left) = (0, false);
+     let mut time = 0.0_f32;
++    let mut chosen = 0;
+     let mut last = Instant::now();
+     'main: loop {
+         for event in events.poll_iter() {
+             match event {
+                 Event::Quit { .. } | Event::KeyDown { scancode: Some(Scancode::Escape), .. } => break 'main,
++                Event::KeyDown { scancode: Some(Scancode::Tab), repeat: false, .. } => {
++                    chosen = (chosen + 1) % skins.len();
++                    println!("apparence : {}", skins[chosen].0);
++                }
+                 _ => {}
+             }
+         }
+@@ -118,7 +155,7 @@ fn main() -> Result<(), Box<dyn Error>> {
+         };
+         let view = View { size: (width as f32, height as f32), zoom: ZOOM * window.display_scale(), facing_left };
+         let target = frame.texture.create_view(&Default::default());
+-        gpu.draw(&target, &scene::build(&anims[current], time, &assets, &view));
++        gpu.draw(&target, &scene::build(&anims[current], time, &assets, &skins[chosen].1, &view));
+         gpu.queue.present(frame);
+     }
+     Ok(())
+diff --git a/src/lib.rs b/src/lib.rs
+index 6f44693..49b1891 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,5 +1,6 @@
+ pub mod anim;
+ pub mod render;
+ pub mod scene;
++pub mod skin;
+ pub mod tdict;
+ pub mod xnb;
+diff --git a/src/scene.rs b/src/scene.rs
+index 27c0ca9..7578fac 100644
+--- a/src/scene.rs
++++ b/src/scene.rs
+@@ -1,5 +1,6 @@
+ //! Transforme une pose en triangles texturés, sans dépendre de l'API graphique.
+ use crate::anim::{Animation, Pose};
++use crate::skin::Skin;
+ use crate::{tdict, xnb};
+ use std::collections::HashMap;
+ use std::error::Error;
+@@ -20,7 +21,13 @@ pub struct Assets {
+ }
+ 
+ impl Assets {
+-    pub fn load(anims: &[&Animation], dictionary: &Path, textures_dir: &Path) -> Result<Self, Box<dyn Error>> {
++    /// `extra` : entrées du dictionnaire à charger en plus (pièces d'équipement).
++    pub fn load(
++        anims: &[&Animation],
++        extra: &[String],
++        dictionary: &Path,
++        textures_dir: &Path,
++    ) -> Result<Self, Box<dyn Error>> {
+         let dict = tdict::read(&fs::read(dictionary)?)?;
+         let atlas_path = dictionary.with_file_name(format!("{}.xnb", dict.atlas));
+         let mut images = vec![xnb::read_texture(&fs::read(atlas_path)?)?];
+@@ -42,6 +49,12 @@ impl Assets {
+             };
+             sprites.insert(r.name.clone(), sprite);
+         }
++        for name in extra {
++            if let Some(b) = dict.entries.get(name) {
++                let sprite = Sprite { image: 0, rect: b.rect.map(|v| v as f32), origin: b.origin };
++                sprites.insert(name.clone(), sprite);
++            }
++        }
+         Ok(Assets { images, sprites })
+     }
+ }
+@@ -62,14 +75,15 @@ pub struct View {
+ }
+ 
+ /// Six sommets par os visible, dans l'ordre de dessin, avec l'indice de l'image.
+-pub fn build(anim: &Animation, t: f32, assets: &Assets, view: &View) -> Vec<(usize, [Vertex; 6])> {
++pub fn build(anim: &Animation, t: f32, assets: &Assets, skin: &Skin, view: &View) -> Vec<(usize, [Vertex; 6])> {
+     let (k, poses) = anim.pose(t);
+     let mut quads = Vec::new();
+     for (bone, &Pose { x, y, rotation }) in anim.keyframes[k].bones.iter().zip(&poses) {
+         let Some(name) = usize::try_from(bone.texture).ok().and_then(|i| anim.textures.get(i)).map(|r| &r.name) else {
+             continue;
+         };
+-        // Jupes factices : ignorées, comme dans DrawBone.
++        let name = skin.get(name).unwrap_or(name);
++        // Jupes non remplacées (factices) : ignorées, comme dans DrawBone.
+         if bone.hidden || name == "skirt-top" || name == "skirt-bottom" {
+             continue;
+         }
+diff --git a/src/skin.rs b/src/skin.rs
+new file mode 100644
+index 0000000..5523d8a
+--- /dev/null
++++ b/src/skin.rs
+@@ -0,0 +1,46 @@
++//! Fiches d'apparence (Content/Skins/<dossier>/*.xml), comme AnimationPlayer.LoadSkinTextures.
++use crate::anim::Animation;
++use crate::tdict::TextureDictionary;
++use std::collections::HashMap;
++
++/// Pièce d'origine -> entrée du dictionnaire qui la remplace.
++pub type Skin = HashMap<String, String>;
++
++/// Extrait les couples (Name, Texture) du XML produit par XmlSerializer.
++pub fn parse(xml: &str) -> Vec<(String, String)> {
++    let field = |block: &str, tag: &str| {
++        let (_, rest) = block.split_once(&format!("<{tag}>"))?;
++        rest.split_once('<').map(|(value, _)| value.to_string())
++    };
++    xml.split("<BoneReplace>")
++        .skip(1)
++        .filter_map(|b| Some((field(b, "Name")?, field(b, "Texture")?)))
++        .collect()
++}
++
++/// Règles de LoadSkinTextures pour BoneSetupType.HUMAN.
++/// `straight` est l'animation de référence qui liste les pièces remplaçables.
++/// Les ailes (WingedTextures) ne sont pas gérées.
++pub fn human(pairs: &[(String, String)], straight: &Animation, dict: &TextureDictionary) -> Skin {
++    let mut skin = Skin::new();
++    let mut replace = |name: String, texture: String| {
++        // Une entrée absente du dictionnaire est ignorée : la pièce d'origine reste.
++        if dict.entries.contains_key(&texture) {
++            skin.insert(name, texture);
++        }
++    };
++    for (name, texture) in pairs {
++        if texture.contains("null")
++            || texture == name
++            || matches!(name.as_str(), "hips" | "shield" | "weapon")
++            || !straight.textures.iter().any(|t| t.in_dictionary && &t.name == name)
++        {
++            continue;
++        }
++        replace(name.clone(), texture.clone());
++        if name == "torso" || name == "toes" {
++            replace(format!("{name}-b"), format!("{texture}-b"));
++        }
++    }
++    skin
++}
+-- 
+2.43.0
+

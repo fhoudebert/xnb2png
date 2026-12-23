@@ -1,4 +1,5 @@
-//! Fenêtre interactive : flèches pour marcher, Maj pour courir, Échap pour quitter.
+//! Fenêtre interactive : flèches pour marcher, Maj pour courir, Tab pour changer
+//! d'apparence, Échap pour quitter.
 #[path = "../gpu.rs"]
 mod gpu;
 
@@ -9,23 +10,54 @@ use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
-use xnb2png::anim;
+use xnb2png::{anim, skin, tdict};
 use xnb2png::scene::{self, Assets, View};
 
 const ZOOM: f32 = 2.5;
 const NAMES: [&str; 3] = ["base-stand", "walk", "run"];
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Option : --skins <dossier ou fichier XML>.
+    let mut skin_path = None;
+    if let Some(i) = args.iter().position(|a| a == "--skins") {
+        if i + 1 >= args.len() {
+            return Err("--skins attend un dossier ou un fichier".into());
+        }
+        skin_path = args.drain(i..i + 2).nth(1).map(PathBuf::from);
+    }
     if args.len() != 2 && !(args.len() == 6 && args[2] == "--capture") {
-        return Err("usage : view <dossier_Human> <tdict.xnb> [--capture <animation> <temps> <sortie.png>]".into());
+        return Err("usage : view <dossier_Human> <tdict.xnb> [--skins <chemin>] [--capture <animation> <temps> <sortie.png>]".into());
     }
     let human = PathBuf::from(&args[0]);
     let anims = NAMES
         .iter()
         .map(|n| Ok(anim::read(&fs::read(human.join(format!("{n}.xnb")))?)?))
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
-    let assets = Assets::load(&anims.iter().collect::<Vec<_>>(), args[1].as_ref(), &human.join("Default"))?;
+    // La première apparence est celle des animations, sans remplacement.
+    let mut skins = vec![("Default (animation)".to_string(), skin::Skin::new())];
+    if let Some(path) = skin_path {
+        let straight = anim::read(&fs::read(human.join("straight.xnb"))?)?;
+        let dict = tdict::read(&fs::read(&args[1])?)?;
+        let mut files = if path.is_dir() {
+            fs::read_dir(&path)?.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>()?
+        } else {
+            skins.clear(); // un seul fichier : on l'affiche directement
+            vec![path]
+        };
+        files.retain(|f| f.extension().is_some_and(|e| e == "xml"));
+        files.sort();
+        for file in files {
+            let pairs = skin::parse(&fs::read_to_string(&file)?);
+            let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            skins.push((name, skin::human(&pairs, &straight, &dict)));
+        }
+        if skins.is_empty() {
+            return Err("aucune fiche XML".into());
+        }
+    }
+    let extra: Vec<String> = skins.iter().flat_map(|s| s.1.values().cloned()).collect();
+    let assets = Assets::load(&anims.iter().collect::<Vec<_>>(), &extra, args[1].as_ref(), &human.join("Default"))?;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
 
     if args.len() == 6 {
@@ -33,7 +65,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
         let gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8Unorm, &assets)?;
         let view = View { size: (320.0, 320.0), zoom: 1.0, facing_left: false };
-        let pixels = gpu.capture(320, &scene::build(&anims[i], args[4].parse()?, &assets, &view));
+        let pixels = gpu.capture(320, &scene::build(&anims[i], args[4].parse()?, &assets, &skins[0].1, &view));
         let mut enc = png::Encoder::new(fs::File::create(&args[5])?, 320, 320);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
@@ -64,11 +96,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut config: Option<wgpu::SurfaceConfiguration> = None;
     let (mut current, mut facing_left) = (0, false);
     let mut time = 0.0_f32;
+    let mut chosen = 0;
     let mut last = Instant::now();
     'main: loop {
         for event in events.poll_iter() {
             match event {
                 Event::Quit { .. } | Event::KeyDown { scancode: Some(Scancode::Escape), .. } => break 'main,
+                Event::KeyDown { scancode: Some(Scancode::Tab), repeat: false, .. } => {
+                    chosen = (chosen + 1) % skins.len();
+                    println!("apparence : {}", skins[chosen].0);
+                }
                 _ => {}
             }
         }
@@ -118,7 +155,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         let view = View { size: (width as f32, height as f32), zoom: ZOOM * window.display_scale(), facing_left };
         let target = frame.texture.create_view(&Default::default());
-        gpu.draw(&target, &scene::build(&anims[current], time, &assets, &view));
+        gpu.draw(&target, &scene::build(&anims[current], time, &assets, &skins[chosen].1, &view));
         gpu.queue.present(frame);
     }
     Ok(())

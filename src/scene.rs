@@ -1,5 +1,6 @@
 //! Transforme une pose en triangles texturés, sans dépendre de l'API graphique.
 use crate::anim::{Animation, Pose};
+use crate::skin::Skin;
 use crate::{tdict, xnb};
 use std::collections::HashMap;
 use std::error::Error;
@@ -20,7 +21,13 @@ pub struct Assets {
 }
 
 impl Assets {
-    pub fn load(anims: &[&Animation], dictionary: &Path, textures_dir: &Path) -> Result<Self, Box<dyn Error>> {
+    /// `extra` : entrées du dictionnaire à charger en plus (pièces d'équipement).
+    pub fn load(
+        anims: &[&Animation],
+        extra: &[String],
+        dictionary: &Path,
+        textures_dir: &Path,
+    ) -> Result<Self, Box<dyn Error>> {
         let dict = tdict::read(&fs::read(dictionary)?)?;
         let atlas_path = dictionary.with_file_name(format!("{}.xnb", dict.atlas));
         let mut images = vec![xnb::read_texture(&fs::read(atlas_path)?)?];
@@ -42,6 +49,12 @@ impl Assets {
             };
             sprites.insert(r.name.clone(), sprite);
         }
+        for name in extra {
+            if let Some(b) = dict.entries.get(name) {
+                let sprite = Sprite { image: 0, rect: b.rect.map(|v| v as f32), origin: b.origin };
+                sprites.insert(name.clone(), sprite);
+            }
+        }
         Ok(Assets { images, sprites })
     }
 }
@@ -62,14 +75,15 @@ pub struct View {
 }
 
 /// Six sommets par os visible, dans l'ordre de dessin, avec l'indice de l'image.
-pub fn build(anim: &Animation, t: f32, assets: &Assets, view: &View) -> Vec<(usize, [Vertex; 6])> {
+pub fn build(anim: &Animation, t: f32, assets: &Assets, skin: &Skin, view: &View) -> Vec<(usize, [Vertex; 6])> {
     let (k, poses) = anim.pose(t);
     let mut quads = Vec::new();
     for (bone, &Pose { x, y, rotation }) in anim.keyframes[k].bones.iter().zip(&poses) {
         let Some(name) = usize::try_from(bone.texture).ok().and_then(|i| anim.textures.get(i)).map(|r| &r.name) else {
             continue;
         };
-        // Jupes factices : ignorées, comme dans DrawBone.
+        let name = skin.get(name).unwrap_or(name);
+        // Jupes non remplacées (factices) : ignorées, comme dans DrawBone.
         if bone.hidden || name == "skirt-top" || name == "skirt-bottom" {
             continue;
         }
