@@ -1,0 +1,125 @@
+//! Fenêtre interactive : flèches pour marcher, Maj pour courir, Échap pour quitter.
+#[path = "../gpu.rs"]
+mod gpu;
+
+use gpu::Gpu;
+use sdl3::event::Event;
+use sdl3::keyboard::Scancode;
+use std::error::Error;
+use std::fs;
+use std::path::PathBuf;
+use std::time::Instant;
+use xnb2png::anim;
+use xnb2png::scene::{self, Assets, View};
+
+const ZOOM: f32 = 2.5;
+const NAMES: [&str; 3] = ["base-stand", "walk", "run"];
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() != 2 && !(args.len() == 6 && args[2] == "--capture") {
+        return Err("usage : view <dossier_Human> <tdict.xnb> [--capture <animation> <temps> <sortie.png>]".into());
+    }
+    let human = PathBuf::from(&args[0]);
+    let anims = NAMES
+        .iter()
+        .map(|n| Ok(anim::read(&fs::read(human.join(format!("{n}.xnb")))?)?))
+        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+    let assets = Assets::load(&anims.iter().collect::<Vec<_>>(), args[1].as_ref(), &human.join("Default"))?;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+
+    if args.len() == 6 {
+        let i = NAMES.iter().position(|n| *n == args[3]).ok_or("animation inconnue")?;
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+        let gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8Unorm, &assets)?;
+        let view = View { size: (320.0, 320.0), zoom: 1.0, facing_left: false };
+        let pixels = gpu.capture(320, &scene::build(&anims[i], args[4].parse()?, &assets, &view));
+        let mut enc = png::Encoder::new(fs::File::create(&args[5])?, 320, 320);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()?.write_image_data(&pixels)?;
+        return Ok(());
+    }
+
+    let sdl = sdl3::init()?;
+    let window = sdl
+        .video()?
+        .window("Apotheon - personnage", 900, 700)
+        .position_centered()
+        .resizable()
+        .high_pixel_density()
+        .build()?;
+    // Sûr : la surface est déclarée après la fenêtre, donc détruite avant elle.
+    let surface = unsafe { instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::from_display_and_window(&window, &window)?)? };
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        compatible_surface: Some(&surface),
+        ..Default::default()
+    }))?;
+    // Format non sRGB : XNA mélange les couleurs sans conversion.
+    let formats = surface.get_capabilities(&adapter).formats;
+    let format = formats.iter().copied().find(|f: &wgpu::TextureFormat| !f.has_srgb_suffix()).ok_or("pas de format non sRGB")?;
+    let gpu = Gpu::new(&adapter, format, &assets)?;
+
+    let mut events = sdl.event_pump()?;
+    let mut config: Option<wgpu::SurfaceConfiguration> = None;
+    let (mut current, mut facing_left) = (0, false);
+    let mut time = 0.0_f32;
+    let mut last = Instant::now();
+    'main: loop {
+        for event in events.poll_iter() {
+            match event {
+                Event::Quit { .. } | Event::KeyDown { scancode: Some(Scancode::Escape), .. } => break 'main,
+                _ => {}
+            }
+        }
+        let keys = events.keyboard_state();
+        let pressed = |k| keys.is_scancode_pressed(k);
+        let (left, right) = (pressed(Scancode::Left), pressed(Scancode::Right));
+        let run = pressed(Scancode::LShift) || pressed(Scancode::RShift);
+        let wanted = match (left != right, run) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+        };
+        if left != right {
+            facing_left = left;
+        }
+        let now = Instant::now();
+        time += now.duration_since(last).as_secs_f32();
+        last = now;
+        if wanted != current {
+            (current, time) = (wanted, 0.0); // pas encore de transition
+        }
+        let duration = anims[current].duration();
+        if duration > 0.0 {
+            time %= duration;
+        }
+
+        let (width, height) = window.size_in_pixels();
+        if width == 0 || height == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            continue;
+        }
+        if config.as_ref().is_none_or(|c| (c.width, c.height) != (width, height)) {
+            let mut c = surface.get_default_config(&adapter, width, height).ok_or("surface non gérée")?;
+            c.format = format;
+            c.present_mode = wgpu::PresentMode::Fifo; // synchronisé avec l'écran
+            surface.configure(&gpu.device, &c);
+            config = Some(c);
+        }
+        let frame = match surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            _ => {
+                // Surface masquée ou périmée : patienter puis reconfigurer.
+                std::thread::sleep(std::time::Duration::from_millis(16));
+                config = None;
+                continue;
+            }
+        };
+        let view = View { size: (width as f32, height as f32), zoom: ZOOM * window.display_scale(), facing_left };
+        let target = frame.texture.create_view(&Default::default());
+        gpu.draw(&target, &scene::build(&anims[current], time, &assets, &view));
+        gpu.queue.present(frame);
+    }
+    Ok(())
+}

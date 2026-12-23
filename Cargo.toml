@@ -1,0 +1,12 @@
+[package]
+name="xnb2png"
+version="0.1.0"
+edition="2021"
+
+[dependencies]
+bytemuck = "1.25.2"
+lzxd = "0.2.7"
+png = "0.18.1"
+pollster = "1.0.3"
+sdl3 = { version = "0.23.0", features = ["build-from-source-static", "raw-window-handle"] }
+wgpu = "31.0.1"
