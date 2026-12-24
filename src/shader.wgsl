@@ -4,6 +4,7 @@
 struct Varying {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
 }
 
 struct Tint {
@@ -20,8 +21,8 @@ const TARGET_TOLERANCE: f32 = 0.05;
 const IGNORE_TOLERANCE: f32 = 0.15;
 
 @vertex
-fn vertex(@location(0) position: vec2<f32>, @location(1) uv: vec2<f32>) -> Varying {
-    return Varying(vec4<f32>(position, 0.0, 1.0), uv);
+fn vertex(@location(0) position: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>) -> Varying {
+    return Varying(vec4<f32>(position, 0.0, 1.0), uv, color);
 }
 
 @fragment
@@ -30,11 +31,11 @@ fn fragment(input: Varying) -> @location(0) vec4<f32> {
     let c = textureSample(image, filtering, input.uv);
     let distance = abs(c.rgb - TARGET);
     if (tint.character.a > 0.0 && all(distance <= vec3<f32>(TARGET_TOLERANCE))) {
-        return c - vec4<f32>(TARGET, 1.0) + tint.character;
+        return (c - vec4<f32>(TARGET, 1.0) + tint.character) * input.color.a;
     }
     // Les pixels gris (traits) prennent la couleur du niveau.
     if (all(abs(c.rgb - c.gbr) < vec3<f32>(IGNORE_TOLERANCE))) {
-        return c * tint.level;
+        return c * input.color * tint.level;
     }
-    return c;
+    return c * input.color;
 }

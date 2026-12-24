@@ -1,5 +1,6 @@
 pub mod anim;
 pub mod character;
+pub mod level;
 pub mod player;
 pub mod render;
 pub mod scene;

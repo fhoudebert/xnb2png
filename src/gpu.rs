@@ -1,12 +1,15 @@
 //! Rendu wgpu : un appel de dessin par os, mélange alpha prémultiplié comme XNA.
 use wgpu::util::DeviceExt;
-use xnb2png::scene::{Assets, Vertex};
+use xnb2png::scene::Vertex;
+use xnb2png::xnb::Texture;
 
-const BACKGROUND: wgpu::Color = wgpu::Color { r: 189.0 / 255.0, g: 150.0 / 255.0, b: 110.0 / 255.0, a: 1.0 };
+pub const BACKGROUND: wgpu::Color = wgpu::Color { r: 189.0 / 255.0, g: 150.0 / 255.0, b: 110.0 / 255.0, a: 1.0 };
 
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Couleur d'effacement.
+    pub background: wgpu::Color,
     pipeline: wgpu::RenderPipeline,
     images: Vec<wgpu::BindGroup>,
     tint: wgpu::Buffer,
@@ -14,9 +17,9 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub fn new(adapter: &wgpu::Adapter, format: wgpu::TextureFormat, assets: &Assets) -> Result<Self, wgpu::RequestDeviceError> {
+    pub fn new(adapter: &wgpu::Adapter, format: wgpu::TextureFormat, textures: &[Texture], address: wgpu::AddressMode) -> Result<Self, wgpu::RequestDeviceError> {
         let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor { required_limits: wgpu::Limits::downlevel_defaults(), ..Default::default() },
+            &wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() },
         ))?;
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -29,7 +32,7 @@ impl Gpu {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
                 })],
             },
             primitive: Default::default(),
@@ -51,11 +54,12 @@ impl Gpu {
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: address,
+            address_mode_v: address,
             ..Default::default()
         });
         let layout = pipeline.get_bind_group_layout(0);
-        let images = assets
-            .images
+        let images = textures
             .iter()
             .map(|image| {
                 let texture = device.create_texture_with_data(
@@ -95,7 +99,7 @@ impl Gpu {
             layout: &pipeline.get_bind_group_layout(1),
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: tint.as_entire_binding() }],
         });
-        Ok(Gpu { device, queue, pipeline, images, tint, tint_group })
+        Ok(Gpu { device, queue, background: BACKGROUND, pipeline, images, tint, tint_group })
     }
 
     /// Couleur de remplacement des parties vertes (None : couleurs d'origine).
@@ -121,7 +125,7 @@ impl Gpu {
                     view: target,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(BACKGROUND), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(self.background), store: wgpu::StoreOp::Store },
                 })],
                 ..Default::default()
             });
@@ -138,8 +142,8 @@ impl Gpu {
     }
 
     /// Dessine hors écran et relit les pixels RGBA (pour les vérifications).
-    pub fn capture(&self, size: u32, quads: &[(usize, [Vertex; 6])]) -> Vec<u8> {
-        let extent = wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 };
+    pub fn capture(&self, (width, height): (u32, u32), quads: &[(usize, [Vertex; 6])]) -> Vec<u8> {
+        let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: extent,
@@ -153,10 +157,10 @@ impl Gpu {
         });
         self.draw(&texture.create_view(&Default::default()), quads);
         // Chaque ligne d'une copie vers un tampon doit être alignée sur 256 octets.
-        let row = (size * 4).next_multiple_of(256);
+        let row = (width * 4).next_multiple_of(256);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: u64::from(row * size),
+            size: u64::from(row * height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -173,6 +177,6 @@ impl Gpu {
         buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("lecture du tampon"));
         self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("attente du GPU");
         let data = buffer.slice(..).get_mapped_range().expect("tampon non projeté");
-        data.chunks(row as usize).flat_map(|l| l[..size as usize * 4].to_vec()).collect()
+        data.chunks(row as usize).flat_map(|l| l[..width as usize * 4].to_vec()).collect()
     }
 }

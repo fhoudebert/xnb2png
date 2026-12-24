@@ -8,5 +8,6 @@ bytemuck = "1.25.2"
 lzxd = "0.2.7"
 png = "0.18.1"
 pollster = "1.0.3"
+roxmltree = "0.21.3"
 sdl3 = { version = "0.23.0", features = ["build-from-source-static", "raw-window-handle"] }
 wgpu = "31.0.1"

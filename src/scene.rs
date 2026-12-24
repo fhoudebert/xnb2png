@@ -68,6 +68,8 @@ impl Assets {
 pub struct Vertex {
     pub position: [f32; 2],
     pub uv: [f32; 2],
+    /// Couleur multipliée à la texture, comme le paramètre de SpriteBatch.
+    pub color: [f32; 4],
 }
 
 pub struct View {
@@ -151,6 +153,7 @@ pub fn build(items: &[Item], assets: &Assets, skin: &Skin, view: &View) -> Vec<(
                 // Coordonnées normalisées : origine au centre, y vers le haut.
                 position: [px * view.zoom * 2.0 / view.size.0, -py * view.zoom * 2.0 / view.size.1],
                 uv: [(rx + tx) / image.width as f32, (ry + ty) / image.height as f32],
+                color: [1.0; 4],
             }
         };
         let (a, b, d, e) = (corner(0.0, 0.0), corner(w, 0.0), corner(0.0, h), corner(w, h));

@@ -42,7 +42,7 @@ fn expand_short_form(args: &mut Vec<String>) -> Result<(), Box<dyn Error>> {
             .and_then(|p| p.into_os_string().into_string().ok())
             .ok_or_else(|| format!("introuvable dans {} : {}", content.display(), choices.join(" ou ")))
     };
-    let human = locate(&["Animations/Human", "Human"])?;
+    let human = locate(&["Animation/Human", "Animations/Human", "Human"])?;
     let dictionary = locate(&["tdict_packed_human_dict.xnb"])?;
     let (folder, name) = (args[0].clone(), args[1].clone());
     args.splice(0..2, [human, dictionary, "--character".to_string(), folder, name]);
@@ -159,12 +159,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     if args.len() == 6 {
         let i = NAMES.iter().position(|n| *n == args[3]).ok_or("animation inconnue")?;
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-        let gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8Unorm, &assets)?;
+        let gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8Unorm, &assets.images, wgpu::AddressMode::ClampToEdge)?;
         let view = View { size: (320.0, 320.0), zoom: 1.0, facing_left: false };
         let (k, poses) = anims[i].pose(args[4].parse()?);
         let items = scene::compose(&Frame { anim: &anims[i], k, poses }, None);
         gpu.set_character_color(color);
-        let pixels = gpu.capture(320, &scene::build(&items, &assets, &skins[0].1, &view));
+        let pixels = gpu.capture((320, 320), &scene::build(&items, &assets, &skins[0].1, &view));
         let mut enc = png::Encoder::new(fs::File::create(&args[5])?, 320, 320);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
@@ -189,7 +189,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     // Format non sRGB : XNA mélange les couleurs sans conversion.
     let formats = surface.get_capabilities(&adapter).formats;
     let format = formats.iter().copied().find(|f: &wgpu::TextureFormat| !f.has_srgb_suffix()).ok_or("pas de format non sRGB")?;
-    let gpu = Gpu::new(&adapter, format, &assets)?;
+    let gpu = Gpu::new(&adapter, format, &assets.images, wgpu::AddressMode::ClampToEdge)?;
     gpu.set_character_color(color);
 
     let mut events = sdl.event_pump()?;
