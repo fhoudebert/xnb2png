@@ -23,14 +23,15 @@ Forme courte : `cargo run --release --bin view -- Content Player`, avec
 `--character` attend le chemin du dossier qui contient `Characters`, `Skins` et `Settings`,
 relatif au dossier où la commande est lancée (par exemple `src/Content`). Rien à copier dans `target`.
 
-## Niveaux (brosses seulement)
+## Niveaux (brosses et objets)
     cargo run --release --bin level -- Content Forest-hunterhouse [--capture <sortie.png>]
 
 Flèches pour déplacer la caméra, Page haut / Page bas pour zoomer, Origine pour recadrer.
 Il faut Content/Levels, Content/Settings/Colors.xml, Content/packed_brushes_dict.xnb
 et Content/packed_brushes_dict_texture.xnb.
+Les objets demandent Content/GameObjects (classes XML et textures).
 Content/Brushes est utilisé s’il est présent ; sinon les textures viennent de l’atlas.
 
 ## Reste à faire
-Objets (GameObjects) et éclairage des niveaux, brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Éclairage des niveaux, personnages dans les niveaux, objets cassés, cordes, brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.

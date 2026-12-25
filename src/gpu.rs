@@ -32,7 +32,7 @@ impl Gpu {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Uint32],
                 })],
             },
             primitive: Default::default(),
@@ -109,6 +109,12 @@ impl Gpu {
             [r, g, b, 1.0]
         });
         self.queue.write_buffer(&self.tint, 0, bytemuck::cast_slice(&color));
+    }
+
+    /// Couleur que prennent les traits gris (LevelSection.Color).
+    #[allow(dead_code)] // pas encore utilisé par view
+    pub fn set_level_color(&self, color: [f32; 4]) {
+        self.queue.write_buffer(&self.tint, 16, bytemuck::cast_slice(&color));
     }
 
     pub fn draw(&self, target: &wgpu::TextureView, quads: &[(usize, [Vertex; 6])]) {

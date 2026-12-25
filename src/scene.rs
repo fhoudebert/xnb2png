@@ -70,6 +70,18 @@ pub struct Vertex {
     pub uv: [f32; 2],
     /// Couleur multipliée à la texture, comme le paramètre de SpriteBatch.
     pub color: [f32; 4],
+    /// Valeur de Mode : quel shader du jeu reproduire.
+    pub mode: u32,
+}
+
+#[derive(Clone, Copy)]
+pub enum Mode {
+    /// CharacterShader : la couleur du personnage remplace le vert.
+    Character = 0,
+    /// GameObjectShader : la couleur du sommet remplace le vert, le gris suit le niveau.
+    Object = 1,
+    /// SpriteBatch sans shader : texture multipliée par la couleur.
+    Plain = 2,
 }
 
 pub struct View {
@@ -154,6 +166,7 @@ pub fn build(items: &[Item], assets: &Assets, skin: &Skin, view: &View) -> Vec<(
                 position: [px * view.zoom * 2.0 / view.size.0, -py * view.zoom * 2.0 / view.size.1],
                 uv: [(rx + tx) / image.width as f32, (ry + ty) / image.height as f32],
                 color: [1.0; 4],
+                mode: Mode::Character as u32,
             }
         };
         let (a, b, d, e) = (corner(0.0, 0.0), corner(w, 0.0), corner(0.0, h), corner(w, h));

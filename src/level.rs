@@ -1,10 +1,15 @@
-//! Niveau immobile : les brosses de Content/Levels/<nom>.xml, comme Brushes.DrawBrush
-//! avec UseTextureDictionary à false (valeur par défaut) : la texture se répète.
-use crate::scene::Vertex;
-use crate::tdict::Bounds;
-use crate::xnb::Texture;
+//! Niveau immobile : brosses (Brushes.DrawBrush, UseTextureDictionary à false) et objets
+//! (OFunc.DrawGameObject) de Content/Levels/<nom>.xml.
+use crate::character::{find, player_color};
+use crate::objects::{self, State};
+use crate::scene::{Mode, Vertex};
+use crate::tdict::{self, Bounds};
+use crate::xnb::{self, Texture};
 use roxmltree::{Document, Node};
 use std::collections::HashMap;
+use std::error::Error;
+use std::fs;
+use std::path::Path;
 
 /// ConvertUnits : pixels par unité du monde (Start.cs).
 pub const UNIT: f32 = 24.0;
@@ -13,46 +18,61 @@ pub const UNIT: f32 = 24.0;
 /// Les plans d'éclairage (LIGHTMAP, BUMPMAP, FULLBRIGHT) ne sont pas gérés.
 const LAYERS: [(&str, f32); 6] =
     [("HORIZON3", 0.3), ("HORIZON2", 0.15), ("HORIZON1", 0.075), ("BACKGROUND", 0.0), ("FOREGROUND", 0.0), ("GAME", 0.0)];
+const GAME: usize = 5;
 
-pub struct Brush {
-    pub layer: usize,
-    pub texture: String,
-    /// Centre et taille, en pixels.
-    pub position: (f32, f32),
-    pub size: (f32, f32),
-    pub rotation: f32,
-    pub flip_h: bool,
-    pub flip_v: bool,
-    pub color: [f32; 4],
-    /// Étirer la texture une fois au lieu de la répéter.
-    pub stretch: bool,
-    pub scale: f32,
+/// Point de rotation d'un objet, en pixels de sa texture.
+#[derive(Clone, Copy)]
+enum Origin {
+    Center,
+    /// Barycentre des pixels opaques (objets à contour TextureGeom), plus CollisionOffset.
+    Outline(f32, f32),
 }
 
-/// Reconstruit la texture d'origine (bords transparents compris) à partir de l'atlas.
-pub fn untrim(atlas: &Texture, b: &Bounds) -> Option<Texture> {
-    let piece = atlas.crop(b.rect)?;
-    let width = (b.original.0 as u32).max(piece.width);
-    let height = (b.original.1 as u32).max(piece.height);
-    let offset = |original: f32, origin: f32, free: u32| ((original / 2.0 - origin).floor().max(0.0) as u32).min(free);
-    let x = offset(b.original.0, b.origin.0, width - piece.width) as usize;
-    let y = offset(b.original.1, b.origin.1, height - piece.height) as usize;
-    let mut rgba = vec![0; width as usize * height as usize * 4];
-    let row = piece.width as usize * 4;
-    for (i, line) in piece.rgba.chunks_exact(row.max(4)).enumerate() {
-        let start = ((y + i) * width as usize + x) * 4;
-        rgba[start..start + row].copy_from_slice(line);
-    }
-    Some(Texture { width, height, rgba })
+#[derive(Clone, Copy)]
+enum Shape {
+    /// Rectangle centré, texture répétée (brosses et objets Tile) ou étirée une fois.
+    Area { size: (f32, f32), stretch: bool, scale: f32 },
+    /// Objet redimensionnable : texture entière étirée autour de son origine.
+    Resized { size: (f32, f32), origin: Origin },
+    /// Texture à sa taille, multipliée par l'échelle de la classe.
+    Sprite { scale: f32, origin: Origin },
+}
+
+struct Piece {
+    layer: usize,
+    /// Chemin de la texture relatif à Content, sans extension.
+    texture: String,
+    position: (f32, f32),
+    rotation: f32,
+    flip_h: bool,
+    flip_v: bool,
+    color: [f32; 4],
+    mode: Mode,
+    shape: Shape,
+}
+
+struct Image {
+    index: usize,
+    /// Barycentre des pixels opaques.
+    centroid: (f32, f32),
 }
 
 pub struct Level {
-    /// Triées par plan, l'ordre du fichier étant conservé dans un plan.
-    pub brushes: Vec<Brush>,
-    /// Couleur du niveau, utilisée comme fond.
+    /// Dans l'ordre de dessin.
+    pieces: Vec<Piece>,
+    images: HashMap<String, Image>,
+    /// Textures à envoyer au GPU.
+    pub textures: Vec<Texture>,
+    /// Couleur du niveau : fond et traits gris du plan GAME.
     pub color: [f32; 4],
-    /// Entités ignorées, par type.
+    /// Ce qui n'est pas affiché, par motif.
     pub skipped: HashMap<String, usize>,
+}
+
+pub struct Camera {
+    /// Point du monde, en pixels, placé au centre de l'écran.
+    pub center: (f32, f32),
+    pub zoom: f32,
 }
 
 fn child<'a>(node: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
@@ -82,73 +102,300 @@ pub fn brush_colors(xml: &str) -> Result<HashMap<String, [f32; 4]>, roxmltree::E
         .collect())
 }
 
-pub fn parse(xml: &str, colors: &HashMap<String, [f32; 4]>) -> Result<Level, roxmltree::Error> {
-    let doc = Document::parse(xml.trim_start_matches('\u{feff}'))?;
-    let root = doc.root_element();
-    let mut brushes = Vec::new();
-    let mut skipped = HashMap::new();
-    let entities = child(root, "Entities").into_iter().flat_map(|e| e.children());
-    for e in entities.filter(|e| e.has_tag_name("Entity")) {
-        let kind = e.attribute(("http://www.w3.org/2001/XMLSchema-instance", "type")).unwrap_or("?");
-        let flag = |name| text(e, name) == Some("true");
-        let layer = text(e, "Layer").and_then(|l| LAYERS.iter().position(|(n, _)| *n == l));
-        let mut skip = |what: &str| *skipped.entry(what.to_string()).or_default() += 1;
-        if kind != "Brush" {
-            skip(kind);
-            continue;
+/// Reconstruit la texture d'origine (bords transparents compris) à partir de l'atlas.
+fn untrim(atlas: &Texture, b: &Bounds) -> Option<Texture> {
+    let piece = atlas.crop(b.rect)?;
+    let width = (b.original.0 as u32).max(piece.width);
+    let height = (b.original.1 as u32).max(piece.height);
+    let offset = |original: f32, origin: f32, free: u32| ((original / 2.0 - origin).floor().max(0.0) as u32).min(free);
+    let x = offset(b.original.0, b.origin.0, width - piece.width) as usize;
+    let y = offset(b.original.1, b.origin.1, height - piece.height) as usize;
+    let mut rgba = vec![0; width as usize * height as usize * 4];
+    let row = piece.width as usize * 4;
+    for (i, line) in piece.rgba.chunks_exact(row.max(4)).enumerate() {
+        let start = ((y + i) * width as usize + x) * 4;
+        rgba[start..start + row].copy_from_slice(line);
+    }
+    Some(Texture { width, height, rgba })
+}
+
+fn centroid(t: &Texture) -> (f32, f32) {
+    let (mut x, mut y, mut n) = (0.0_f64, 0.0_f64, 0_u64);
+    for (i, pixel) in t.rgba.chunks_exact(4).enumerate() {
+        if pixel[3] > 0 {
+            x += (i % t.width as usize) as f64 + 0.5;
+            y += (i / t.width as usize) as f64 + 0.5;
+            n += 1;
         }
-        if flag("NonVisible") {
-            continue;
-        }
+    }
+    if n == 0 {
+        return (t.width as f32 / 2.0, t.height as f32 / 2.0);
+    }
+    ((x / n as f64) as f32, (y / n as f64) as f32)
+}
+
+struct Parser<'a> {
+    content: &'a Path,
+    brush_colors: HashMap<String, [f32; 4]>,
+    /// Texte de Colors.xml, pour les PlayerColors.
+    colors_xml: String,
+    level_color: [f32; 4],
+    classes: HashMap<String, Option<objects::Class>>,
+    skipped: HashMap<String, usize>,
+}
+
+impl Parser<'_> {
+    fn skip(&mut self, what: &str) {
+        *self.skipped.entry(what.to_string()).or_default() += 1;
+    }
+
+    fn brush(&mut self, e: Node, layer: usize, position: (f32, f32)) -> Option<Piece> {
         if child(e, "PolygonPoints").is_some() {
-            skip("brosse polygonale");
-            continue;
+            self.skip("brosse polygonale");
+            return None;
         }
-        let (Some(layer), Some(texture), Some(position)) = (layer, text(e, "TextureName"), child(e, "Position")) else {
-            skip("brosse d'éclairage ou incomplète");
-            continue;
+        let Some(texture) = text(e, "TextureName") else {
+            self.skip("brosse sans texture");
+            return None;
         };
         // La couleur nommée l'emporte sur celle enregistrée dans l'entité.
         let color = text(e, "BrushColor")
-            .and_then(|name| colors.get(name).copied())
+            .and_then(|name| self.brush_colors.get(name).copied())
             .or_else(|| child(e, "Color").map(rgba))
             .unwrap_or([1.0; 4]);
-        brushes.push(Brush {
+        Some(Piece {
             layer,
-            texture: texture.replace("Brushes\\", ""),
-            position: (number(position, "X") * UNIT, number(position, "Y") * UNIT),
-            size: (number(e, "Width") * UNIT, number(e, "Height") * UNIT),
+            texture: texture.replace('\\', "/"),
+            position,
             rotation: number(e, "Rotation"),
-            flip_h: flag("FlippedHorizontal"),
-            flip_v: flag("FlipVertical"),
+            flip_h: text(e, "FlippedHorizontal") == Some("true"),
+            flip_v: text(e, "FlipVertical") == Some("true"),
             color,
-            stretch: flag("Stretch"),
-            scale: text(e, "Scale").and_then(|t| t.parse().ok()).filter(|s| *s > 0.0).unwrap_or(1.0),
-        });
+            // Le plan GAME passe par GameObjectShader, brosses comprises.
+            mode: if layer == GAME { Mode::Object } else { Mode::Plain },
+            shape: Shape::Area {
+                size: (number(e, "Width") * UNIT, number(e, "Height") * UNIT),
+                stretch: text(e, "Stretch") == Some("true"),
+                scale: text(e, "Scale").and_then(|t| t.parse().ok()).filter(|s| *s > 0.0).unwrap_or(1.0),
+            },
+        })
     }
-    brushes.sort_by_key(|b| b.layer);
-    let color = child(root, "Color").map(rgba).unwrap_or([0.0, 0.0, 0.0, 1.0]);
-    Ok(Level { brushes, color, skipped })
-}
 
-pub struct Camera {
-    /// Point du monde, en pixels, placé au centre de l'écran.
-    pub center: (f32, f32),
-    pub zoom: f32,
+    /// Renvoie les pièces d'un objet (avec sa texture centrale éventuelle) et SendToBack.
+    fn object(&mut self, e: Node, layer: usize, position: (f32, f32)) -> (Vec<Piece>, bool) {
+        let Some(classfile) = text(e, "Classfile") else {
+            self.skip("objet sans classe");
+            return (vec![], false);
+        };
+        let content = self.content;
+        let class = self.classes.entry(classfile.to_string()).or_insert_with(|| objects::load_class(content, classfile));
+        let Some(class) = class else {
+            self.skip("objet de classe introuvable");
+            return (vec![], false);
+        };
+        if class.flag("NoDraw") || class.flag("EditorOnly") || class.flag("MapOnly") || matches!(class.kind(), "DEBUGTEXT" | "MAPTEXT") {
+            return (vec![], false);
+        }
+        let on = |name| text(e, name) == Some("true");
+        let id: i32 = text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0);
+        let path = |name: &str| format!("GameObjects/{}", name.replace("\\\\", "\\").replace('\\', "/"));
+        let texture = if !class.random_textures.is_empty() {
+            let selected = text(e, "SelectedRandomTexture").filter(|t| !t.is_empty());
+            Some(path(selected.unwrap_or_else(|| {
+                &class.random_textures[objects::dotnet_random(id, class.random_textures.len())]
+            })))
+        } else if class.text("Texture").is_some() || class.text("OutOfHandTexture").is_some() {
+            text(e, "TextureName").map(|t| t.replace('\\', "/")).or_else(|| class.text("Texture").map(path))
+        } else {
+            None
+        };
+        let entity_color = child(e, "Color").map(rgba).unwrap_or([1.0; 4]);
+        let color = if class.kind() == "BOAT" {
+            self.level_color
+        } else if layer != GAME {
+            entity_color
+        } else {
+            let state = State {
+                locked: on("Locked"),
+                sealed: on("Sealed"),
+                on: on("On"),
+                on_editor_set: on("On_EditorSet"),
+                used_saved: on("UsedSaved"),
+                empty: child(e, "ObjectsContained").is_none_or(|n| !n.children().any(|c| c.is_element())),
+            };
+            let named = objects::state_color(class, &state).and_then(|name| player_color(&self.colors_xml, name));
+            let [r, g, b] = named.map_or([1.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
+            [r, g, b, entity_color[3]]
+        };
+        let size = (number(e, "Width") * UNIT, number(e, "Height") * UNIT);
+        let scale = class.number("Scale").unwrap_or(1.0);
+        let origin = if class.flag("Solid") && class.flag("TextureGeom") && !class.flag("TextureGeomExactCenter") {
+            Origin::Outline(class.number("CollisionOffset.X").unwrap_or(0.0), class.number("CollisionOffset.Y").unwrap_or(0.0))
+        } else {
+            Origin::Center
+        };
+        let shape = if class.flag("Tile") {
+            Shape::Area { size, stretch: false, scale: 1.0 }
+        } else if class.flag("EditorResizeable") {
+            Shape::Resized { size, origin }
+        } else {
+            Shape::Sprite { scale, origin }
+        };
+        let rotation = number(e, "Rotation");
+        let (s, c) = rotation.sin_cos();
+        let (ox, oy) = (class.number("TextureOffset.X").unwrap_or(0.0), class.number("TextureOffset.Y").unwrap_or(0.0));
+        let drawn = if class.flag("Tile") { position } else { (position.0 + ox * c - oy * s, position.1 + ox * s + oy * c) };
+        let piece = |texture, shape| Piece {
+            layer,
+            texture,
+            position: drawn,
+            rotation,
+            flip_h: on("FlippedHorizontal"),
+            flip_v: on("FlipVertical"),
+            color,
+            mode: if layer == GAME { Mode::Object } else { Mode::Plain },
+            shape,
+        };
+        let mut pieces = Vec::new();
+        match texture {
+            Some(texture) => pieces.push(piece(texture, shape)),
+            None => *self.skipped.entry("objet sans texture".to_string()).or_default() += 1,
+        }
+        if let Some(center) = class.text("CenterTexture") {
+            pieces.push(piece(path(center), Shape::Sprite { scale, origin: Origin::Center }));
+        }
+        (pieces, class.flag("SendToBack") && layer == GAME)
+    }
 }
 
 impl Level {
+    pub fn load(content: &Path, name: &str) -> Result<Level, Box<dyn Error>> {
+        let read = |relative: &str| -> Result<Vec<u8>, Box<dyn Error>> {
+            let path = find(content, relative).ok_or_else(|| format!("introuvable dans {} : {relative}", content.display()))?;
+            Ok(fs::read(path)?)
+        };
+        let colors_xml = String::from_utf8(read("Settings/Colors.xml")?)?;
+        let xml = String::from_utf8(read(&format!("Levels/{name}.xml"))?)?;
+        let doc = Document::parse(xml.trim_start_matches('\u{feff}'))?;
+        let root = doc.root_element();
+        let color = child(root, "Color").map(rgba).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        let mut parser = Parser {
+            content,
+            brush_colors: brush_colors(&colors_xml)?,
+            colors_xml,
+            level_color: color,
+            classes: HashMap::new(),
+            skipped: HashMap::new(),
+        };
+
+        let mut pieces = Vec::new();
+        let mut back = Vec::new();
+        let entities = child(root, "Entities").into_iter().flat_map(|e| e.children());
+        for e in entities.filter(|e| e.has_tag_name("Entity")) {
+            let kind = e.attribute(("http://www.w3.org/2001/XMLSchema-instance", "type")).unwrap_or("?");
+            if kind != "Brush" && kind != "GameObject" {
+                parser.skip(kind);
+                continue;
+            }
+            if text(e, "NonVisible") == Some("true") || text(e, "Disabled") == Some("true") {
+                continue;
+            }
+            let layer = text(e, "Layer").and_then(|l| LAYERS.iter().position(|(n, _)| *n == l));
+            let (Some(layer), Some(position)) = (layer, child(e, "Position")) else {
+                parser.skip("élément d'éclairage ou incomplet");
+                continue;
+            };
+            let position = (number(position, "X") * UNIT, number(position, "Y") * UNIT);
+            if kind == "Brush" {
+                pieces.extend(parser.brush(e, layer, position));
+            } else {
+                let (object, send_to_back) = parser.object(e, layer, position);
+                if send_to_back {
+                    back.push(object);
+                } else {
+                    pieces.extend(object);
+                }
+            }
+        }
+        // Engine insère chaque SendToBack en tête du plan : le dernier finit derrière les autres.
+        let mut ordered: Vec<Piece> = back.into_iter().rev().flatten().collect();
+        ordered.append(&mut pieces);
+        ordered.sort_by_key(|p| p.layer);
+
+        // Textures : le fichier s'il est là, sinon (brosses) la découpe de l'atlas.
+        let atlas = find(content, "packed_brushes_dict.xnb")
+            .map(|p| -> Result<_, Box<dyn Error>> {
+                let dict = tdict::read(&fs::read(p)?)?;
+                let image = xnb::read_texture(&read(&format!("{}.xnb", dict.atlas))?)?;
+                Ok((dict, image))
+            })
+            .transpose()?;
+        let mut images = HashMap::new();
+        let mut textures = Vec::new();
+        for piece in &ordered {
+            if images.contains_key(&piece.texture) {
+                continue;
+            }
+            let file = find(content, &format!("{}.xnb", piece.texture)).and_then(|p| fs::read(p).ok());
+            let loaded = match file.map(|data| xnb::read_texture(&data)) {
+                Some(Ok(t)) => Some(t),
+                other => {
+                    if let Some(Err(e)) = other {
+                        eprintln!("{}.xnb illisible : {e}", piece.texture);
+                    }
+                    let name = piece.texture.strip_prefix("Brushes/");
+                    name.zip(atlas.as_ref()).and_then(|(n, (dict, a))| dict.entries.get(n).and_then(|b| untrim(a, b)))
+                }
+            };
+            if let Some(t) = loaded {
+                images.insert(piece.texture.clone(), Image { index: textures.len(), centroid: centroid(&t) });
+                textures.push(t);
+            }
+        }
+        for piece in ordered.iter().filter(|p| !images.contains_key(&p.texture)) {
+            *parser.skipped.entry(format!("texture introuvable {}", piece.texture)).or_default() += 1;
+        }
+        Ok(Level { pieces: ordered, images, textures, color, skipped: parser.skipped })
+    }
+
+    /// Rectangle d'une pièce autour de sa position, avant rotation : (min, max, répétitions).
+    fn local_rect(&self, piece: &Piece, image: &Image) -> ((f32, f32), (f32, f32), (f32, f32)) {
+        let t = &self.textures[image.index];
+        let (tw, th) = (t.width as f32, t.height as f32);
+        let pixel = |origin: Origin| match origin {
+            Origin::Center => ((t.width / 2) as f32, (t.height / 2) as f32),
+            Origin::Outline(x, y) => (image.centroid.0 + x, image.centroid.1 + y),
+        };
+        match piece.shape {
+            Shape::Area { size: (w, h), stretch, scale } => {
+                let tiles = if stretch { (1.0, 1.0) } else { (w / scale / tw, h / scale / th) };
+                ((-w / 2.0, -h / 2.0), (w / 2.0, h / 2.0), tiles)
+            }
+            Shape::Resized { size: (w, h), origin } => {
+                let (ox, oy) = pixel(origin);
+                let (sx, sy) = (w / tw, h / th);
+                ((-ox * sx, -oy * sy), ((tw - ox) * sx, (th - oy) * sy), (1.0, 1.0))
+            }
+            Shape::Sprite { scale, origin } => {
+                let (ox, oy) = pixel(origin);
+                ((-ox * scale, -oy * scale), ((tw - ox) * scale, (th - oy) * scale), (1.0, 1.0))
+            }
+        }
+    }
+
     /// Caméra qui montre tout le plan de jeu et l'avant-plan.
-    pub fn fit(&self, textures: &HashMap<String, usize>, screen: (f32, f32)) -> Camera {
+    pub fn fit(&self, screen: (f32, f32)) -> Camera {
         let (mut min, mut max) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
         // Les grands aplats _full* masquent les abords : ils fausseraient le cadrage.
-        let visible = |b: &&Brush| b.layer >= 4 && !b.texture.starts_with("_full") && textures.contains_key(&b.texture);
-        for b in self.brushes.iter().filter(visible) {
-            let (s, c) = b.rotation.sin_cos();
-            let (hw, hh) = (b.size.0 / 2.0, b.size.1 / 2.0);
-            let extent = ((c * hw).abs() + (s * hh).abs(), (s * hw).abs() + (c * hh).abs());
-            min = (min.0.min(b.position.0 - extent.0), min.1.min(b.position.1 - extent.1));
-            max = (max.0.max(b.position.0 + extent.0), max.1.max(b.position.1 + extent.1));
+        for p in self.pieces.iter().filter(|p| p.layer >= 4 && !p.texture.contains("/_full")) {
+            let Some(image) = self.images.get(&p.texture) else { continue };
+            let (a, b, _) = self.local_rect(p, image);
+            let (s, c) = p.rotation.sin_cos();
+            for (x, y) in [(a.0, a.1), (b.0, a.1), (a.0, b.1), (b.0, b.1)] {
+                let point = (p.position.0 + x * c - y * s, p.position.1 + x * s + y * c);
+                min = (min.0.min(point.0), min.1.min(point.1));
+                max = (max.0.max(point.0), max.1.max(point.1));
+            }
         }
         if min.0 > max.0 {
             return Camera { center: (0.0, 0.0), zoom: 1.0 };
@@ -157,66 +404,43 @@ impl Level {
         Camera { center: ((min.0 + max.0) / 2.0, (min.1 + max.1) / 2.0), zoom }
     }
 
-    /// Triangles visibles et nombre de brosses dont la texture manque.
-    /// `textures` associe chaque nom à un indice de `images`.
-    pub fn build(&self, textures: &HashMap<String, usize>, images: &[Texture], camera: &Camera, screen: (f32, f32)) -> (Vec<(usize, [Vertex; 6])>, usize) {
-        let mut missing = 0;
+    /// Triangles visibles à l'écran, avec l'indice de leur texture.
+    pub fn build(&self, camera: &Camera, screen: (f32, f32)) -> Vec<(usize, [Vertex; 6])> {
         let mut quads = Vec::new();
-        for b in &self.brushes {
-            let Some(&image) = textures.get(&b.texture) else {
-                missing += 1;
-                continue;
-            };
-            let (w, h) = b.size;
-            // Coordonnées de texture couvertes : 1 = la texture entière.
-            let tiles = if b.stretch {
-                (1.0, 1.0)
-            } else {
-                (w / b.scale / images[image].width as f32, h / b.scale / images[image].height as f32)
-            };
-            let (s, c) = b.rotation.sin_cos();
-            let parallax = 1.0 - LAYERS[b.layer].1;
-            // cx et cy valent 0 ou 1 : les quatre coins de la brosse.
+        for p in &self.pieces {
+            let Some(image) = self.images.get(&p.texture) else { continue };
+            let (a, b, tiles) = self.local_rect(p, image);
+            let (s, c) = p.rotation.sin_cos();
+            let parallax = 1.0 - LAYERS[p.layer].1;
+            // cx et cy valent 0 ou 1 : les quatre coins.
             let corner = |cx: f32, cy: f32| {
-                let (lx, ly) = ((cx - 0.5) * w, (cy - 0.5) * h);
-                let x = b.position.0 + lx * c - ly * s - camera.center.0 * parallax;
-                let y = b.position.1 + lx * s + ly * c - camera.center.1 * parallax;
-                let u = if b.flip_h { 1.0 - cx } else { cx };
-                let v = if b.flip_v { 1.0 - cy } else { cy };
+                let lx = a.0 + (b.0 - a.0) * cx;
+                let ly = a.1 + (b.1 - a.1) * cy;
+                let x = p.position.0 + lx * c - ly * s - camera.center.0 * parallax;
+                let y = p.position.1 + lx * s + ly * c - camera.center.1 * parallax;
+                let u = if p.flip_h { 1.0 - cx } else { cx };
+                let v = if p.flip_v { 1.0 - cy } else { cy };
                 Vertex {
                     position: [x * camera.zoom * 2.0 / screen.0, -y * camera.zoom * 2.0 / screen.1],
                     uv: [u * tiles.0, v * tiles.1],
-                    color: b.color,
+                    color: p.color,
+                    mode: p.mode as u32,
                 }
             };
             let q = [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)];
             // Hors écran : les quatre coins du même côté.
             let outside = |axis: usize, side: f32| q.iter().all(|v| v.position[axis] * side > 1.0);
             if !(outside(0, 1.0) || outside(0, -1.0) || outside(1, 1.0) || outside(1, -1.0)) {
-                quads.push((image, [q[0], q[1], q[2], q[2], q[1], q[3]]));
+                quads.push((image.index, [q[0], q[1], q[2], q[2], q[1], q[3]]));
             }
         }
-        (quads, missing)
+        quads
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lit_une_brosse_et_compte_le_reste() {
-        let xml = r#"<LevelSection xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><Entities>
-            <Entity xsi:type="Brush"><Layer>GAME</Layer><Position><X>2</X><Y>-1</Y></Position>
-            <Width>4</Width><Height>1</Height><TextureName>Brushes\mur</TextureName><BrushColor>Red</BrushColor></Entity>
-            <Entity xsi:type="GameObject"/></Entities></LevelSection>"#;
-        let colors = HashMap::from([("Red".to_string(), [1.0, 0.0, 0.0, 1.0])]);
-        let level = parse(xml, &colors).unwrap();
-        let b = &level.brushes[0];
-        assert_eq!((b.texture.as_str(), b.position, b.size), ("mur", (48.0, -24.0), (96.0, 24.0)));
-        assert_eq!(b.color, [1.0, 0.0, 0.0, 1.0]);
-        assert_eq!(level.skipped["GameObject"], 1);
-    }
 
     #[test]
     fn restaure_les_bords_rognes() {

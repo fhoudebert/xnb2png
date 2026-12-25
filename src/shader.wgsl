@@ -5,6 +5,7 @@ struct Varying {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) @interpolate(flat) mode: u32,
 }
 
 struct Tint {
@@ -21,20 +22,33 @@ const TARGET_TOLERANCE: f32 = 0.05;
 const IGNORE_TOLERANCE: f32 = 0.15;
 
 @vertex
-fn vertex(@location(0) position: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>) -> Varying {
-    return Varying(vec4<f32>(position, 0.0, 1.0), uv, color);
+fn vertex(@location(0) position: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>, @location(3) mode: u32) -> Varying {
+    return Varying(vec4<f32>(position, 0.0, 1.0), uv, color, mode);
 }
 
 @fragment
 fn fragment(input: Varying) -> @location(0) vec4<f32> {
-    // Traduction du ps_2_0 de CharacterShader.xnb, sans les fissures ni la couleur de sommet.
     let c = textureSample(image, filtering, input.uv);
-    let distance = abs(c.rgb - TARGET);
-    if (tint.character.a > 0.0 && all(distance <= vec3<f32>(TARGET_TOLERANCE))) {
+    // SpriteBatch seul.
+    if (input.mode == 2u) {
+        return c * input.color;
+    }
+    // Traduction des ps_2_0 de CharacterShader et GameObjectShader (sans les fissures).
+    let target_match = all(abs(c.rgb - TARGET) <= vec3<f32>(TARGET_TOLERANCE));
+    let gray = all(abs(c.rgb - c.gbr) < vec3<f32>(IGNORE_TOLERANCE));
+    if (input.mode == 1u) {
+        if (target_match) {
+            return (c - vec4<f32>(TARGET, 1.0) + vec4<f32>(input.color.rgb, 1.0)) * input.color.a;
+        }
+        if (gray) {
+            return c * tint.level * input.color.a;
+        }
+        return c * input.color.a;
+    }
+    if (tint.character.a > 0.0 && target_match) {
         return (c - vec4<f32>(TARGET, 1.0) + tint.character) * input.color.a;
     }
-    // Les pixels gris (traits) prennent la couleur du niveau.
-    if (all(abs(c.rgb - c.gbr) < vec3<f32>(IGNORE_TOLERANCE))) {
+    if (gray) {
         return c * input.color * tint.level;
     }
     return c * input.color;
