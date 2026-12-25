@@ -1,4 +1,5 @@
 //! Affiche un niveau immobile avec une caméra libre.
+//! C : collisions. P : cadrer le joueur. Origine : tout le niveau.
 #[path = "../gpu.rs"]
 #[allow(dead_code)]
 mod gpu;
@@ -15,6 +16,15 @@ use xnb2png::level::{self, Level};
 
 const CAPTURE: (u32, u32) = (1600, 900);
 
+/// Caméra de départ : tout le niveau, ou un gros plan sur le joueur.
+fn start(level: &Level, screen: (f32, f32), at_player: bool) -> level::Camera {
+    match level.player.filter(|_| at_player) {
+        // Environ 27 unités de haut à l'écran.
+        Some(center) => level::Camera { center, zoom: screen.1 / (27.0 * level::UNIT) },
+        None => level.fit(screen),
+    }
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -26,9 +36,12 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut take = |flag: &str| args.iter().position(|a| a == flag).map(|i| args.remove(i)).is_some();
+    let mut collisions = take("--collisions");
+    let at_player = take("--player");
     if args.len() != 2 && !(args.len() == 4 && args[2] == "--capture") {
-        return Err("usage : level <Content> <niveau> [--capture <sortie.png>]".into());
+        return Err("usage : level <Content> <niveau> [--capture <sortie.png>] [--collisions] [--player]".into());
     }
     let level = Level::load(&PathBuf::from(&args[0]), &args[1])?;
     let [r, g, b, _] = level.color.map(f64::from);
@@ -46,7 +59,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
         let gpu = prepare(&adapter, wgpu::TextureFormat::Rgba8Unorm)?;
         let screen = (CAPTURE.0 as f32, CAPTURE.1 as f32);
-        let quads = level.build(&level.fit(screen), screen);
+        let quads = level.build(&start(&level, screen, at_player), screen, collisions);
         println!("{} éléments dessinés", quads.len());
         let mut enc = png::Encoder::new(fs::File::create(&args[3])?, CAPTURE.0, CAPTURE.1);
         enc.set_color(png::ColorType::Rgba);
@@ -70,12 +83,15 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut events = sdl.event_pump()?;
     let mut config: Option<wgpu::SurfaceConfiguration> = None;
     let mut camera: Option<level::Camera> = None;
+    let mut follow = at_player;
     let mut last = Instant::now();
     'main: loop {
         for event in events.poll_iter() {
             match event {
                 Event::Quit { .. } | Event::KeyDown { scancode: Some(Scancode::Escape), .. } => break 'main,
-                Event::KeyDown { scancode: Some(Scancode::Home), .. } => camera = None,
+                Event::KeyDown { scancode: Some(Scancode::Home), .. } => (camera, follow) = (None, false),
+                Event::KeyDown { scancode: Some(Scancode::P), repeat: false, .. } => (camera, follow) = (None, true),
+                Event::KeyDown { scancode: Some(Scancode::C), repeat: false, .. } => collisions = !collisions,
                 _ => {}
             }
         }
@@ -89,7 +105,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             continue;
         }
         let screen = (width as f32, height as f32);
-        let view = camera.get_or_insert_with(|| level.fit(screen));
+        let view = camera.get_or_insert_with(|| start(&level, screen, follow));
         let keys = events.keyboard_state();
         let axis = |negative, positive| f32::from(i8::from(keys.is_scancode_pressed(positive)) - i8::from(keys.is_scancode_pressed(negative)));
         // Vitesse constante à l'écran, quel que soit le zoom.
@@ -113,7 +129,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 continue;
             }
         };
-        let quads = level.build(view, screen);
+        let quads = level.build(view, screen, collisions);
         gpu.draw(&frame.texture.create_view(&Default::default()), &quads);
         gpu.queue.present(frame);
     }

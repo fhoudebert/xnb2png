@@ -11,6 +11,8 @@ pub struct Character {
     /// Le jeu en tire une au hasard dans RandomSkins, sinon prend Skinfile.
     pub skins: Vec<String>,
     pub color: String,
+    /// AnimationScale.
+    pub scale: f32,
 }
 
 fn invalid(message: String) -> io::Error {
@@ -61,7 +63,7 @@ fn random_skins(xml: &str) -> Option<Vec<String>> {
 /// Charge une fiche et ses parents (BaseFile) : la valeur de l'enfant l'emporte.
 pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     let (mut skinfile, mut color, mut next) = (None, None, Some(name.to_string()));
-    let (mut random, mut kind) = (None, None);
+    let (mut random, mut kind, mut scale) = (None, None, None);
     for _ in 0..16 {
         let Some(current) = next.take() else { break };
         let path = find(characters, &format!("{current}.xml"))
@@ -71,6 +73,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         color = color.or_else(|| element(&xml, "CharacterColor").map(str::to_string));
         random = random.or_else(|| random_skins(&xml));
         kind = kind.or_else(|| element(&xml, "Type").map(str::to_string));
+        scale = scale.or_else(|| element(&xml, "AnimationScale").and_then(|s| s.parse().ok()));
         next = element(&xml, "BaseFile").map(str::to_string);
     }
     if next.is_some() {
@@ -85,6 +88,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         kind: kind.unwrap_or_else(|| "HUMAN".to_string()),
         skins,
         color: color.unwrap_or_else(|| "Green".to_string()),
+        scale: scale.unwrap_or(1.0),
     })
 }
 
@@ -115,7 +119,7 @@ mod tests {
         fs::write(dir.join("fils.xml"), "<C><!-- <Skinfile>non</Skinfile> --><BaseFile>zone\\Base</BaseFile><CharacterColor>Blue</CharacterColor></C>").unwrap();
         let c = load(&dir, "fils").unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(c, Character { kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into() });
+        assert_eq!(c, Character { kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0 });
     }
 
     #[test]

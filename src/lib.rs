@@ -1,3 +1,4 @@
+pub mod actors;
 pub mod anim;
 pub mod character;
 pub mod level;

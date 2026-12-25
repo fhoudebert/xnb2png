@@ -1,5 +1,6 @@
 //! Niveau immobile : brosses (Brushes.DrawBrush, UseTextureDictionary à false) et objets
 //! (OFunc.DrawGameObject) de Content/Levels/<nom>.xml.
+use crate::actors::{self, Fixed, Outline, Placed};
 use crate::character::{find, player_color};
 use crate::objects::{self, State};
 use crate::scene::{Mode, Vertex};
@@ -61,6 +62,12 @@ pub struct Level {
     /// Dans l'ordre de dessin.
     pieces: Vec<Piece>,
     images: HashMap<String, Image>,
+    /// Personnages, dessinés après le plan de jeu.
+    actors: Vec<Fixed>,
+    /// Traits des formes de collision, dessinés en dernier sur demande.
+    collisions: Vec<Fixed>,
+    /// Position du personnage « Player », en pixels.
+    pub player: Option<(f32, f32)>,
     /// Textures à envoyer au GPU.
     pub textures: Vec<Texture>,
     /// Couleur du niveau : fond et traits gris du plan GAME.
@@ -141,6 +148,7 @@ struct Parser<'a> {
     colors_xml: String,
     level_color: [f32; 4],
     classes: HashMap<String, Option<objects::Class>>,
+    solids: Vec<Outline>,
     skipped: HashMap<String, usize>,
 }
 
@@ -149,7 +157,21 @@ impl Parser<'_> {
         *self.skipped.entry(what.to_string()).or_default() += 1;
     }
 
+    /// Forme physique d'une brosse Solid : polygone ou rectangle. Jaune : échelle.
+    fn brush_collision(&mut self, e: Node, position: (f32, f32)) {
+        if text(e, "Solid") != Some("true") {
+            return;
+        }
+        let color = if text(e, "Climbable") == Some("true") { [1.0, 0.9, 0.0, 1.0] } else { [1.0, 0.1, 0.1, 1.0] };
+        let local: Vec<(f32, f32)> = match child(e, "PolygonPoints") {
+            Some(list) => list.children().filter(|p| p.is_element()).map(|p| (number(p, "X"), number(p, "Y"))).collect(),
+            None => Outline::rectangle(number(e, "Width"), number(e, "Height")).to_vec(),
+        };
+        self.solids.push(Outline::new(local, position, number(e, "Rotation"), color));
+    }
+
     fn brush(&mut self, e: Node, layer: usize, position: (f32, f32)) -> Option<Piece> {
+        self.brush_collision(e, position);
         if child(e, "PolygonPoints").is_some() {
             self.skip("brosse polygonale");
             return None;
@@ -197,6 +219,17 @@ impl Parser<'_> {
             return (vec![], false);
         }
         let on = |name| text(e, name) == Some("true");
+        // Les objets à contour TextureGeom sont approchés par leur rectangle.
+        if class.flag("Solid") {
+            let (w, h) = (number(e, "Width"), number(e, "Height"));
+            let cyan = [0.0, 0.9, 1.0, 1.0];
+            let shape = if class.flag("EclipseBody") {
+                Outline::new(Outline::ellipse(w, h), position, number(e, "Rotation"), cyan)
+            } else {
+                Outline::new(Outline::rectangle(w, h), position, number(e, "Rotation"), cyan)
+            };
+            self.solids.push(shape);
+        }
         let id: i32 = text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0);
         let path = |name: &str| format!("GameObjects/{}", name.replace("\\\\", "\\").replace('\\', "/"));
         let texture = if !class.random_textures.is_empty() {
@@ -285,14 +318,34 @@ impl Level {
             colors_xml,
             level_color: color,
             classes: HashMap::new(),
+            solids: Vec::new(),
             skipped: HashMap::new(),
         };
 
         let mut pieces = Vec::new();
         let mut back = Vec::new();
+        let mut placed = Vec::new();
         let entities = child(root, "Entities").into_iter().flat_map(|e| e.children());
         for e in entities.filter(|e| e.has_tag_name("Entity")) {
             let kind = e.attribute(("http://www.w3.org/2001/XMLSchema-instance", "type")).unwrap_or("?");
+            if kind == "Character" {
+                let Some(position) = child(e, "Position") else { continue };
+                if text(e, "Disabled") == Some("true") {
+                    continue;
+                }
+                let position = (number(position, "X") * UNIT, number(position, "Y") * UNIT);
+                let (w, h) = (number(e, "Width"), number(e, "Height"));
+                // Corps du jeu : ellipse de la taille de l'entité.
+                parser.solids.push(Outline::new(Outline::ellipse(w / 2.0, h / 2.0), position, 0.0, [1.0; 4]));
+                placed.push(Placed {
+                    class: text(e, "Classname").unwrap_or("").to_string(),
+                    id: text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0),
+                    position,
+                    facing_left: text(e, "FacingLeft") == Some("true"),
+                    skinfile: text(e, "Skinfile").filter(|t| !t.is_empty()).map(|t| t.replace('\\', "/")),
+                });
+                continue;
+            }
             if kind != "Brush" && kind != "GameObject" {
                 parser.skip(kind);
                 continue;
@@ -355,7 +408,19 @@ impl Level {
         for piece in ordered.iter().filter(|p| !images.contains_key(&p.texture)) {
             *parser.skipped.entry(format!("texture introuvable {}", piece.texture)).or_default() += 1;
         }
-        Ok(Level { pieces: ordered, images, textures, color, skipped: parser.skipped })
+        let mut skipped = parser.skipped;
+        let actors = if placed.is_empty() {
+            vec![]
+        } else {
+            actors::humans(content, &placed, &parser.colors_xml, &mut textures, &mut |what| {
+                *skipped.entry(what).or_default() += 1;
+            })
+        };
+        let white = textures.len();
+        textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
+        let collisions = parser.solids.iter().flat_map(|s| s.outline(white, 3.0)).collect();
+        let player = placed.iter().find(|p| p.class == "Player").map(|p| p.position);
+        Ok(Level { pieces: ordered, images, textures, color, skipped, actors, collisions, player })
     }
 
     /// Rectangle d'une pièce autour de sa position, avant rotation : (min, max, répétitions).
@@ -405,7 +470,7 @@ impl Level {
     }
 
     /// Triangles visibles à l'écran, avec l'indice de leur texture.
-    pub fn build(&self, camera: &Camera, screen: (f32, f32)) -> Vec<(usize, [Vertex; 6])> {
+    pub fn build(&self, camera: &Camera, screen: (f32, f32), collisions: bool) -> Vec<(usize, [Vertex; 6])> {
         let mut quads = Vec::new();
         for p in &self.pieces {
             let Some(image) = self.images.get(&p.texture) else { continue };
@@ -433,6 +498,19 @@ impl Level {
             if !(outside(0, 1.0) || outside(0, -1.0) || outside(1, 1.0) || outside(1, -1.0)) {
                 quads.push((image.index, [q[0], q[1], q[2], q[2], q[1], q[3]]));
             }
+        }
+        let overlay = if collisions { &self.collisions[..] } else { &[] };
+        for f in self.actors.iter().chain(overlay) {
+            let q = f.corners.map(|((x, y), (u, v))| Vertex {
+                position: [
+                    (x - camera.center.0) * camera.zoom * 2.0 / screen.0,
+                    -(y - camera.center.1) * camera.zoom * 2.0 / screen.1,
+                ],
+                uv: [u, v],
+                color: f.color,
+                mode: f.mode as u32,
+            });
+            quads.push((f.image, [q[0], q[1], q[2], q[2], q[1], q[3]]));
         }
         quads
     }
