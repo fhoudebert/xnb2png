@@ -1,5 +1,14 @@
+pub mod actors;
 pub mod anim;
+pub mod character;
+pub mod doors;
+pub mod game;
+pub mod level;
+pub mod objects;
+pub mod physics;
+pub mod player;
 pub mod render;
 pub mod scene;
+pub mod skin;
 pub mod tdict;
 pub mod xnb;

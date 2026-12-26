@@ -104,7 +104,20 @@ pub struct Pose {
     pub rotation: f32,
 }
 
+/// CharacterClassProperties.HipOffset des humains, en pixels.
+pub const HUMAN_HIP_OFFSET: (f32, f32) = (0.0, 10.0);
+
 impl Animation {
+    /// AnimationPlayer.AddAnimation : décale l'os des hanches, donc tout le corps.
+    pub fn offset_hips(&mut self, (x, y): (f32, f32)) {
+        for key in &mut self.keyframes {
+            for bone in key.bones.iter_mut().filter(|b| b.name == "hips" || b.name == "base1") {
+                bone.x += x;
+                bone.y += y;
+            }
+        }
+    }
+
     fn time(&self, frame: i32) -> f32 {
         frame as f32 / self.frame_rate as f32
     }
@@ -117,9 +130,14 @@ impl Animation {
         }
     }
 
-    /// Pose à l'instant t : interpolation linéaire des valeurs locales, puis hiérarchie.
-    /// Renvoie aussi l'indice de l'image clé courante (textures, visibilité).
+    /// Pose à l'instant t dans le repère du personnage, avec l'indice de l'image clé.
     pub fn pose(&self, t: f32) -> (usize, Vec<Pose>) {
+        let (k, local) = self.local_pose(t);
+        (k, self.world(k, &local))
+    }
+
+    /// Valeurs locales (relatives au parent) à l'instant t, par interpolation linéaire.
+    pub fn local_pose(&self, t: f32) -> (usize, Vec<Pose>) {
         let k = self.keyframes.iter().rposition(|k| self.time(k.frame) <= t).unwrap_or(0);
         let a = &self.keyframes[k];
         let (b, span) = match self.keyframes.get(k + 1) {
@@ -141,7 +159,13 @@ impl Animation {
                 rotation: lerp(p.rotation, q.rotation),
             })
             .collect();
-        let world = (0..local.len())
+        (k, local)
+    }
+
+    /// Applique la hiérarchie des os de l'image clé k à des valeurs locales.
+    pub fn world(&self, k: usize, local: &[Pose]) -> Vec<Pose> {
+        let a = &self.keyframes[k];
+        (0..local.len())
             .map(|i| {
                 let mut p = local[i];
                 let mut parent = a.bones[i].parent;
@@ -160,7 +184,6 @@ impl Animation {
                 }
                 p
             })
-            .collect();
-        (k, world)
+            .collect()
     }
 }

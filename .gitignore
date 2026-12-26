@@ -1,0 +1,9 @@
+/target
+# Fichiers du jeu : ne jamais les publier
+*.xnb
+*.xml
+*.dll
+*.zip
+*.png
+*.gif
+*.patch

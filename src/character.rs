@@ -1,0 +1,131 @@
+//! Fiches Content/Characters et couleurs Content/Settings/Colors.xml.
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, PartialEq)]
+pub struct Character {
+    /// HUMAN, GIANT, DOG... : détermine le dossier des apparences et des animations.
+    pub kind: String,
+    /// Apparences possibles, relatives à Content/Skins/<type>, avec des « / ».
+    /// Le jeu en tire une au hasard dans RandomSkins, sinon prend Skinfile.
+    pub skins: Vec<String>,
+    pub color: String,
+    /// AnimationScale.
+    pub scale: f32,
+}
+
+fn invalid(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// Retrouve `relative` sous `root` sans tenir compte de la casse : le jeu vient de Windows.
+pub fn find(root: &Path, relative: &str) -> Option<PathBuf> {
+    relative.split(['\\', '/']).filter(|p| !p.is_empty()).try_fold(root.to_path_buf(), |dir, part| {
+        if part == ".." {
+            return None;
+        }
+        let exact = dir.join(part);
+        if exact.exists() {
+            return Some(exact);
+        }
+        fs::read_dir(&dir)
+            .ok()?
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(part))
+            .map(|e| e.path())
+    })
+}
+
+fn without_comments(xml: &str) -> String {
+    let mut parts = xml.split("<!--");
+    let mut out = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        out.push_str(part.split_once("-->").map_or("", |(_, after)| after));
+    }
+    out
+}
+
+/// Texte du premier élément <tag> non vide.
+fn element<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let (_, rest) = xml.split_once(&format!("<{tag}>"))?;
+    let value = rest.split_once('<')?.0.trim();
+    (!value.is_empty()).then_some(value)
+}
+
+/// Les <string> de <RandomSkins>, ou None si la fiche n'en définit pas.
+fn random_skins(xml: &str) -> Option<Vec<String>> {
+    let list = xml.split_once("<RandomSkins>")?.1.split_once("</RandomSkins>")?.0;
+    let names = list.split("<string>").skip(1).filter_map(|s| s.split_once('<'));
+    Some(names.map(|(name, _)| name.trim().replace('\\', "/")).collect())
+}
+
+/// Charge une fiche et ses parents (BaseFile) : la valeur de l'enfant l'emporte.
+pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
+    let (mut skinfile, mut color, mut next) = (None, None, Some(name.to_string()));
+    let (mut random, mut kind, mut scale) = (None, None, None);
+    for _ in 0..16 {
+        let Some(current) = next.take() else { break };
+        let path = find(characters, &format!("{current}.xml"))
+            .ok_or_else(|| invalid(format!("fiche introuvable : {current}")))?;
+        let xml = without_comments(&fs::read_to_string(path)?);
+        skinfile = skinfile.or_else(|| element(&xml, "Skinfile").map(|s| s.replace('\\', "/")));
+        color = color.or_else(|| element(&xml, "CharacterColor").map(str::to_string));
+        random = random.or_else(|| random_skins(&xml));
+        kind = kind.or_else(|| element(&xml, "Type").map(str::to_string));
+        scale = scale.or_else(|| element(&xml, "AnimationScale").and_then(|s| s.parse().ok()));
+        next = element(&xml, "BaseFile").map(str::to_string);
+    }
+    if next.is_some() {
+        return Err(invalid(format!("chaîne BaseFile trop longue ou circulaire : {name}")));
+    }
+    // CFunc : "Green" quand aucune fiche ne précise la couleur.
+    let skins = match random {
+        Some(list) if !list.is_empty() => list,
+        _ => skinfile.into_iter().collect(),
+    };
+    Ok(Character {
+        kind: kind.unwrap_or_else(|| "HUMAN".to_string()),
+        skins,
+        color: color.unwrap_or_else(|| "Green".to_string()),
+        scale: scale.unwrap_or(1.0),
+    })
+}
+
+/// Couleur d'un nom dans la section PlayerColors de Colors.xml.
+/// Accepte les composantes R, G, B ou la valeur XNA PackedValue (R en poids faible).
+pub fn player_color(xml: &str, name: &str) -> Option<[u8; 3]> {
+    let section = xml.split_once("<PlayerColors>")?.1.split("</PlayerColors>").next()?;
+    let block = section.split("</ColorSetting>").find(|b| element(b, "Name") == Some(name))?;
+    let channel = |tag| element(block, tag)?.parse::<u8>().ok();
+    match (channel("R"), channel("G"), channel("B")) {
+        (Some(r), Some(g), Some(b)) => Some([r, g, b]),
+        _ => {
+            let [r, g, b, _] = element(block, "PackedValue")?.parse::<u32>().ok()?.to_le_bytes();
+            Some([r, g, b])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heritage_et_casse() {
+        let dir = std::env::temp_dir().join(format!("xnb2png-fiches-{}", std::process::id()));
+        fs::create_dir_all(dir.join("Zone")).unwrap();
+        fs::write(dir.join("Zone/base.xml"), "<C><Skinfile>a\\b</Skinfile><CharacterColor>Red</CharacterColor></C>").unwrap();
+        fs::write(dir.join("fils.xml"), "<C><!-- <Skinfile>non</Skinfile> --><BaseFile>zone\\Base</BaseFile><CharacterColor>Blue</CharacterColor></C>").unwrap();
+        let c = load(&dir, "fils").unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(c, Character { kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0 });
+    }
+
+    #[test]
+    fn couleurs() {
+        let xml = "<PlayerColors><ColorSetting><Name>Red</Name><Color><PackedValue>4278200490</PackedValue></Color></ColorSetting></PlayerColors>";
+        assert_eq!(player_color(xml, "Red"), Some([170, 40, 0]));
+        assert_eq!(player_color(xml, "Blue"), None);
+    }
+}
