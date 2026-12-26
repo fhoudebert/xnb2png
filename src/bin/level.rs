@@ -1,6 +1,7 @@
 //! Affiche un niveau immobile avec une caméra libre.
 //! C : collisions. P : cadrer le joueur. Origine : tout le niveau.
-//! --play : flèches pour courir, Maj pour marcher, Espace ou Haut pour sauter.
+//! --play : flèches pour courir, Maj pour marcher, Espace pour sauter, Bas pour s'accroupir,
+//! Haut et Bas pour escalader, Bas + Espace pour descendre d'une plateforme.
 #[path = "../gpu.rs"]
 #[allow(dead_code)]
 mod gpu;
@@ -37,6 +38,8 @@ fn run_script(level: &Level, play: &mut Play, script: &str) -> Result<(), Box<dy
             let input = Input {
                 left: action.contains("left"),
                 right: action.contains("right"),
+                up: action.contains("up"),
+                down: action.contains("down"),
                 walk: action.contains("walk"),
                 jump: action.contains("jump") && i == 0,
             };
@@ -44,7 +47,7 @@ fn run_script(level: &Level, play: &mut Play, script: &str) -> Result<(), Box<dy
             play.draw(STEP);
         }
         let p = play.body.position;
-        println!("{part} -> x {:.2} y {:.2} sol {}", p.0, p.1, play.on_ground());
+        println!("{part} -> x {:.2} y {:.2} sol {} mur {}", p.0, p.1, play.on_ground(), play.on_wall());
     }
     Ok(())
 }
@@ -129,7 +132,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     'main: loop {
         for event in events.poll_iter() {
             match event {
-                Event::KeyDown { scancode: Some(Scancode::Space | Scancode::Up), repeat: false, .. } => jump = true,
+                Event::KeyDown { scancode: Some(Scancode::Space), repeat: false, .. } => jump = true,
                 Event::Quit { .. } | Event::KeyDown { scancode: Some(Scancode::Escape), .. } => break 'main,
                 Event::KeyDown { scancode: Some(Scancode::Home), .. } => (camera, follow) = (None, false),
                 Event::KeyDown { scancode: Some(Scancode::P), repeat: false, .. } => (camera, follow) = (None, true),
@@ -159,6 +162,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let input = Input {
                     left: keys.is_scancode_pressed(Scancode::Left),
                     right: keys.is_scancode_pressed(Scancode::Right),
+                    up: keys.is_scancode_pressed(Scancode::Up),
+                    down: keys.is_scancode_pressed(Scancode::Down),
                     walk: keys.is_scancode_pressed(Scancode::LShift) || keys.is_scancode_pressed(Scancode::RShift),
                     jump: std::mem::take(&mut jump),
                 };

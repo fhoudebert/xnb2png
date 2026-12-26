@@ -100,6 +100,10 @@ impl Polygon {
         0.5 * (0..n).map(|i| self.vertices[i].0 * self.vertices[(i + 1) % n].1 - self.vertices[(i + 1) % n].0 * self.vertices[i].1).sum::<f32>()
     }
 
+    pub fn contains(&self, p: Vec2) -> bool {
+        self.normals.iter().zip(&self.vertices).all(|(&n, &v)| dot(n, sub(p, v)) <= 0.0)
+    }
+
     fn translated(&self, by: Vec2) -> Polygon {
         Polygon {
             vertices: self.vertices.iter().map(|&v| add(v, by)).collect(),
@@ -174,12 +178,38 @@ fn collide(a: &Polygon, b: &Polygon) -> Option<Manifold> {
     (!points.is_empty()).then_some(Manifold { normal, points })
 }
 
+/// Règle de collision d'un solide (ApotheonGame : un rappel par type de brosse).
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Plain,
+    /// Traversable par dessous et avec Bas + saut.
+    TopOnly,
+    /// VLadder : ne retient que si l'on monte, ou descend dessus. `top` : bord haut.
+    VLadder { top: f32 },
+    /// Climbable : solide, sauf quand on descend au travers.
+    Ladder,
+    /// isStep : marche d'escalier.
+    Step,
+}
+
 pub struct Solid {
     pub shape: Polygon,
-    /// Marche d'escalier (isStep) : Brushes.StepOnCollision.
-    pub step: bool,
-    /// Traversable par dessous.
-    pub top_only: bool,
+    pub kind: Kind,
+    /// Mur que l'on peut escalader.
+    pub climbable: bool,
+}
+
+/// Commandes et état du personnage que lisent les rappels de collision.
+#[derive(Clone, Copy, Default)]
+pub struct Intent {
+    pub up: bool,
+    pub down: bool,
+    pub jumping_down: bool,
+    pub airborne: bool,
+    /// Sur un mur, en poussant vers lui.
+    pub holding_wall: bool,
+    /// Le sol actuel est une plateforme TopOnly.
+    pub on_top_only: bool,
 }
 
 pub struct Body {
@@ -187,47 +217,98 @@ pub struct Body {
     pub velocity: Vec2,
     pub force: Vec2,
     pub friction: f32,
+    pub intent: Intent,
+    pub crouched: bool,
     mass: f32,
-    shape: Polygon,
-    /// Impulsions du pas précédent : (solide, normale, tangente).
+    height: f32,
+    standing: Polygon,
+    crouching: Polygon,
+    /// Contacts acceptés au pas précédent : (solide, impulsions normale et tangente).
     impulses: Vec<(usize, f32, f32)>,
 }
 
-/// Contact vu après un pas : normale (vers le corps).
+/// Contact vu après un pas : normale (vers le corps), premier point et solide.
 pub struct Touch {
     pub normal: Vec2,
+    pub point: Vec2,
+    pub solid: usize,
 }
 
 impl Body {
-    /// Corps de personnage : ellipse de 32 côtés, densité = Class.Density / 2.
+    /// Personnage : ellipse de 32 côtés et seconde ellipse accroupie, densité Class.Density / 2.
+    /// La seconde compte dans la masse même quand elle n'est qu'un capteur.
     pub fn character(position: Vec2, width: f32, height: f32, density: f32) -> Option<Self> {
-        let shape = Polygon::new(ellipse(width / 2.0, height / 2.0, 32))?;
-        let mass = shape.area().abs() * density;
-        Some(Body { position, velocity: (0.0, 0.0), force: (0.0, 0.0), friction: 4.0, mass, shape, impulses: vec![] })
+        let standing = Polygon::new(ellipse(width / 2.0, height / 2.0, 32))?;
+        let crouching = Polygon::new(ellipse(width / 2.0, height / 3.0, 32))?.translated((0.0, height / 6.0));
+        let mass = (standing.area().abs() + crouching.area().abs()) * density;
+        Some(Body {
+            position,
+            velocity: (0.0, 0.0),
+            force: (0.0, 0.0),
+            friction: 4.0,
+            intent: Intent::default(),
+            crouched: false,
+            mass,
+            height,
+            standing,
+            crouching,
+            impulses: vec![],
+        })
+    }
+
+    /// Règle d'acceptation d'un contact qui commence.
+    fn accepts(&self, solid: &Solid, m: &Manifold) -> bool {
+        let point = m.points[0].position;
+        let intent = self.intent;
+        match solid.kind {
+            Kind::Plain => true,
+            Kind::Ladder => !intent.jumping_down,
+            Kind::Step => {
+                let center = solid.shape.center.0;
+                let x = self.position.0;
+                !((point.0 < x && center < x) || (point.0 > x && center > x))
+            }
+            Kind::TopOnly => {
+                point.1 > self.position.1 + self.height / 4.0
+                    && !intent.jumping_down
+                    && !intent.holding_wall
+                    && !(intent.airborne && self.velocity.1 < -1.0 && self.velocity.0.abs() < 30.0)
+            }
+            Kind::VLadder { top } => {
+                let drop = intent.down && (intent.airborne || intent.on_top_only);
+                // Pas par un contact venu du dessus de la tête, ni près du sommet.
+                m.normal.1 < 0.9
+                    && !intent.jumping_down
+                    && (drop || point.1 >= top + 2.0)
+                    && (intent.up || (intent.down && solid.shape.center.1 > self.position.1))
+            }
+        }
     }
 
     fn contacts(&self, solids: &[Solid]) -> Vec<(usize, Manifold)> {
-        let body = self.shape.translated(self.position);
+        let shape = if self.crouched { &self.crouching } else { &self.standing };
+        let body = shape.translated(self.position);
         solids
             .iter()
             .enumerate()
             .filter_map(|(i, s)| {
                 let m = collide(&s.shape, &body)?;
-                if s.step {
-                    let x = m.points[0].position.0;
-                    let behind = x < self.position.0 && s.shape.center.0 < self.position.0;
-                    let ahead = x > self.position.0 && s.shape.center.0 > self.position.0;
-                    if behind || ahead {
-                        return None;
-                    }
-                }
-                // Approximation : seulement par le dessus, en descendant.
-                if s.top_only && (m.normal.1 > -0.5 || self.velocity.1 < -0.1) {
-                    return None;
-                }
-                Some((i, m))
+                // Farseer n'interroge le rappel qu'au début du contact.
+                let touching = self.impulses.iter().any(|c| c.0 == i);
+                // Bas + saut rompt les contacts des plateformes et des échelles.
+                let dropped = self.intent.jumping_down && matches!(s.kind, Kind::TopOnly | Kind::Ladder | Kind::VLadder { .. });
+                (!dropped && (touching || self.accepts(s, &m))).then_some((i, m))
             })
             .collect()
+    }
+
+    /// Vrai si un des trois points au-dessus de la tête est dans un solide : on reste accroupi.
+    pub fn head_blocked(&self, solids: &[Solid], width: f32) -> bool {
+        let y = self.position.1 - self.height / 2.0;
+        [-0.45, 0.45, 0.0].iter().any(|dx| {
+            let p = (self.position.0 + dx * width, y);
+            solids.iter().any(|s| s.kind != Kind::TopOnly && s.shape.contains(p))
+        })
     }
 
     /// Island.Solve pour un seul corps dynamique sans rotation.
@@ -283,7 +364,7 @@ impl Body {
                 break;
             }
         }
-        contacts.into_iter().map(|(_, m)| Touch { normal: m.normal }).collect()
+        contacts.into_iter().map(|(i, m)| Touch { normal: m.normal, point: m.points[0].position, solid: i }).collect()
     }
 
     /// World.Step. Le calcul continu (TOI) de Farseer est remplacé par des sous-pas.
@@ -305,7 +386,7 @@ mod tests {
 
     fn block(x: f32, y: f32, w: f32, h: f32) -> Solid {
         let v = rounded_rectangle(w, h, 0.2, 0.2, 2).into_iter().map(|v| add(v, (x, y))).collect();
-        Solid { shape: Polygon::new(v).unwrap(), step: false, top_only: false }
+        Solid { shape: Polygon::new(v).unwrap(), kind: Kind::Plain, climbable: false }
     }
 
     fn run(body: &mut Body, solids: &[Solid], steps: usize) -> Vec<Touch> {
@@ -343,5 +424,28 @@ mod tests {
         }
         // Le mur va de 9,5 à 10,5.
         assert!((body.position.0 - 7.75).abs() < 0.3, "{:?}", body.position);
+    }
+
+    #[test]
+    fn masse_des_deux_ellipses() {
+        let body = Body::character((0.0, 0.0), 3.5, 7.25, 0.25).unwrap();
+        assert!((body.mass - 8.25).abs() < 0.1, "{}", body.mass);
+    }
+
+    #[test]
+    fn plateforme_traversable() {
+        let mut platform = block(0.0, 10.0, 40.0, 0.5);
+        platform.kind = Kind::TopOnly;
+        let solids = [platform, block(0.0, 20.0, 40.0, 1.0)];
+        // Elle retient un corps qui tombe dessus.
+        let mut body = Body::character((0.0, 0.0), 3.5, 7.25, 0.25).unwrap();
+        run(&mut body, &solids, 120);
+        assert!((body.position.1 - (9.75 - 3.625)).abs() < 0.05, "{:?}", body.position);
+        // Bas + saut : on passe au travers jusqu'au sol.
+        body.intent.jumping_down = true;
+        run(&mut body, &solids, 20);
+        body.intent.jumping_down = false;
+        run(&mut body, &solids, 120);
+        assert!((body.position.1 - (19.5 - 3.625)).abs() < 0.05, "{:?}", body.position);
     }
 }

@@ -122,10 +122,13 @@ fn draw(assets: &Human, look: &Look, animation: &Animation, k: usize, poses: &[P
     out
 }
 
+const HERO_ANIMATIONS: [&str; 9] =
+    ["base-stand", "walk", "run", "jump-up", "jump-down", "climb", "climb-idle", "crouch-idle", "crouch-walk"];
+
 /// Le personnage « Player » du niveau, avec de quoi l'animer.
 pub struct Hero {
     pub spawn: Placed,
-    /// base-stand, walk, run, jump-up, jump-down.
+    /// Dans l'ordre de HERO_ANIMATIONS.
     pub anims: Vec<Animation>,
     assets: Human,
     look: Look,
@@ -168,7 +171,7 @@ pub fn humans(
         }
     }
     let hero = player.and_then(|spawn| {
-        let anims = ["base-stand", "walk", "run", "jump-up", "jump-down"]
+        let anims = HERO_ANIMATIONS
             .iter()
             .map(|n| {
                 let folder = ["Animation/Human", "Animations/Human", "Human"].iter().find_map(|f| find(content, f))?;

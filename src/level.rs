@@ -1,7 +1,7 @@
 //! Niveau immobile : brosses (Brushes.DrawBrush, UseTextureDictionary à false) et objets
 //! (OFunc.DrawGameObject) de Content/Levels/<nom>.xml.
 use crate::actors::{self, Fixed, Hero, Outline, Placed};
-use crate::physics::{Polygon, Solid};
+use crate::physics::{Kind, Polygon, Solid};
 use crate::character::{find, player_color};
 use crate::objects::{self, State};
 use crate::scene::{Mode, Vertex};
@@ -163,12 +163,12 @@ impl Parser<'_> {
     }
 
     /// `local` en unités du monde, `position` en pixels.
-    fn add_solid(&mut self, local: Vec<(f32, f32)>, position: (f32, f32), rotation: f32, step: bool, top_only: bool) {
+    fn add_solid(&mut self, local: Vec<(f32, f32)>, position: (f32, f32), rotation: f32, kind: Kind, climbable: bool) {
         let (s, c) = rotation.sin_cos();
         let (px, py) = (position.0 / UNIT, position.1 / UNIT);
         let world = local.iter().map(|&(x, y)| (px + x * c - y * s, py + x * s + y * c)).collect();
         if let Some(shape) = Polygon::new(world) {
-            self.solids.push(Solid { shape, step, top_only });
+            self.solids.push(Solid { shape, kind, climbable });
         }
     }
 
@@ -185,16 +185,27 @@ impl Parser<'_> {
         let climbable = text(e, "Climbable") == Some("true");
         let polygon = child(e, "PolygonPoints").is_some();
         let (w, h) = (number(e, "Width"), number(e, "Height"));
-        if !climbable {
-            // Engine : rectangle arrondi de 0,2 (réduit pour les brosses très fines).
-            let shape = if polygon {
-                local.clone()
-            } else {
-                let r = 0.2_f32.min(w / 2.0).min(h / 2.0);
-                crate::physics::rounded_rectangle(w, h, r, r, 2)
-            };
-            self.add_solid(shape, position, number(e, "Rotation"), text(e, "isStep") == Some("true"), text(e, "TopOnly") == Some("true"));
-        }
+        // Engine : rectangle arrondi de 0,2 (réduit pour les brosses très fines).
+        let shape = if polygon {
+            local.clone()
+        } else {
+            let r = 0.2_f32.min(w / 2.0).min(h / 2.0);
+            crate::physics::rounded_rectangle(w, h, r, r, 2)
+        };
+        // Même priorité que ApotheonGame.
+        let flag = |name| text(e, name) == Some("true");
+        let kind = if flag("TopOnly") {
+            Kind::TopOnly
+        } else if flag("VLadder") {
+            Kind::VLadder { top: position.1 / UNIT - h / 2.0 }
+        } else if climbable {
+            Kind::Ladder
+        } else if flag("isStep") {
+            Kind::Step
+        } else {
+            Kind::Plain
+        };
+        self.add_solid(shape, position, number(e, "Rotation"), kind, climbable);
         self.outlines.push(Outline::new(local, position, number(e, "Rotation"), color));
     }
 
@@ -329,7 +340,7 @@ impl Parser<'_> {
         let send_to_back = class.flag("SendToBack") && layer == GAME;
         if door {
             let (w, h) = (number(e, "Width"), number(e, "Height"));
-            self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, false, false);
+            self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, Kind::Plain, false);
         }
         (pieces, send_to_back)
     }
