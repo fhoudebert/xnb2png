@@ -119,7 +119,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     let human = PathBuf::from(&args[0]);
     let anims = NAMES
         .iter()
-        .map(|n| Ok(anim::read(&fs::read(human.join(format!("{n}.xnb")))?)?))
+        .map(|n| {
+            let mut a = anim::read(&fs::read(human.join(format!("{n}.xnb")))?)?;
+            a.offset_hips(anim::HUMAN_HIP_OFFSET);
+            Ok(a)
+        })
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
     // La première apparence est celle des animations, sans remplacement.
     let mut skins = vec![("Default (animation)".to_string(), skin::Skin::new())];

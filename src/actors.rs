@@ -49,7 +49,9 @@ fn human_assets(content: &Path, textures: &mut Vec<Texture>) -> Result<Human, Bo
         .ok_or("animations humaines introuvables dans Content")?;
     let animation = |name: &str| -> Result<Animation, Box<dyn Error>> {
         let path = find(&folder, name).ok_or_else(|| format!("introuvable : {name}"))?;
-        Ok(anim::read(&fs::read(path)?)?)
+        let mut a = anim::read(&fs::read(path)?)?;
+        a.offset_hips(anim::HUMAN_HIP_OFFSET);
+        Ok(a)
     };
     let path = find(content, "tdict_packed_human_dict.xnb").ok_or("tdict_packed_human_dict.xnb introuvable")?;
     let dict = tdict::read(&fs::read(path)?)?;
@@ -175,7 +177,9 @@ pub fn humans(
             .iter()
             .map(|n| {
                 let folder = ["Animation/Human", "Animations/Human", "Human"].iter().find_map(|f| find(content, f))?;
-                anim::read(&fs::read(find(&folder, &format!("{n}.xnb"))?).ok()?).ok()
+                let mut a = anim::read(&fs::read(find(&folder, &format!("{n}.xnb"))?).ok()?).ok()?;
+                a.offset_hips(anim::HUMAN_HIP_OFFSET);
+                Some(a)
             })
             .collect::<Option<Vec<_>>>();
         match (anims, look(content, &assets, &spawn, colors_xml)) {

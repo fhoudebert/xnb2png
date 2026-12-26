@@ -104,7 +104,20 @@ pub struct Pose {
     pub rotation: f32,
 }
 
+/// CharacterClassProperties.HipOffset des humains, en pixels.
+pub const HUMAN_HIP_OFFSET: (f32, f32) = (0.0, 10.0);
+
 impl Animation {
+    /// AnimationPlayer.AddAnimation : décale l'os des hanches, donc tout le corps.
+    pub fn offset_hips(&mut self, (x, y): (f32, f32)) {
+        for key in &mut self.keyframes {
+            for bone in key.bones.iter_mut().filter(|b| b.name == "hips" || b.name == "base1") {
+                bone.x += x;
+                bone.y += y;
+            }
+        }
+    }
+
     fn time(&self, frame: i32) -> f32 {
         frame as f32 / self.frame_rate as f32
     }
