@@ -3,6 +3,7 @@
 use crate::actors::{self, Fixed, Hero, Outline, Placed};
 use crate::physics::{Kind, Polygon, Solid};
 use crate::character::{find, player_color};
+use crate::doors::{self, Door, Leads, Portal};
 use crate::objects::{self, State};
 use crate::scene::{Mode, Vertex};
 use crate::tdict::{self, Bounds};
@@ -41,6 +42,8 @@ enum Shape {
 }
 
 struct Piece {
+    /// Identifiant de l'entité (0 pour les brosses).
+    id: i32,
     layer: usize,
     /// Chemin de la texture relatif à Content, sans extension.
     texture: String,
@@ -68,6 +71,8 @@ pub struct Level {
     /// Traits des formes de collision, dessinés en dernier sur demande.
     collisions: Vec<Fixed>,
     pub hero: Option<Hero>,
+    pub doors: Vec<Door>,
+    pub portals: Vec<Portal>,
     /// Décor physique : brosses solides (hors échelles) et portes.
     pub solids: Vec<Solid>,
     /// Indice de la texture blanche, pour les traits.
@@ -154,6 +159,8 @@ struct Parser<'a> {
     classes: HashMap<String, Option<objects::Class>>,
     outlines: Vec<Outline>,
     solids: Vec<Solid>,
+    doors: Vec<Door>,
+    portals: Vec<Portal>,
     skipped: HashMap<String, usize>,
 }
 
@@ -225,6 +232,7 @@ impl Parser<'_> {
             .or_else(|| child(e, "Color").map(rgba))
             .unwrap_or([1.0; 4]);
         Some(Piece {
+            id: 0,
             layer,
             texture: texture.replace('\\', "/"),
             position,
@@ -258,7 +266,14 @@ impl Parser<'_> {
             return (vec![], false);
         }
         let on = |name| text(e, name) == Some("true");
-        let door = class.kind().contains("DOOR") && class.flag("Solid");
+        let door = matches!(class.kind(), "DOOR" | "ACHERON_DOOR") && class.flag("Solid");
+        let side = class.flag("SideDoor");
+        let leads = match class.kind() {
+            // Levels.cs : sans ToLevelname, Trigger donne le niveau.
+            "LEVELDOOR" => text(e, "ToLevelname").or_else(|| text(e, "Trigger")).map(|t| Leads::Level(t.to_string())),
+            "SAMELEVELDOOR" => Some(Leads::Here),
+            _ => None,
+        };
         // Les objets à contour TextureGeom sont approchés par leur rectangle.
         if class.flag("Solid") {
             let (w, h) = (number(e, "Width"), number(e, "Height"));
@@ -319,6 +334,7 @@ impl Parser<'_> {
         let (ox, oy) = (class.number("TextureOffset.X").unwrap_or(0.0), class.number("TextureOffset.Y").unwrap_or(0.0));
         let drawn = if class.flag("Tile") { position } else { (position.0 + ox * c - oy * s, position.1 + ox * s + oy * c) };
         let piece = |texture, shape| Piece {
+            id,
             layer,
             texture,
             position: drawn,
@@ -338,9 +354,27 @@ impl Parser<'_> {
             pieces.push(piece(path(center), Shape::Sprite { scale, origin: Origin::Center }));
         }
         let send_to_back = class.flag("SendToBack") && layer == GAME;
+        let (w, h) = (number(e, "Width"), number(e, "Height"));
+        let flag = |name| text(e, name) == Some("true");
         if door {
-            let (w, h) = (number(e, "Width"), number(e, "Height"));
+            let solid = self.solids.len();
             self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, Kind::Plain, false);
+            if self.solids.len() > solid {
+                // Scellée ou verrouillée : elle ne s'ouvrira pas.
+                if !flag("Locked") && !flag("Sealed") {
+                    self.doors.push(Door { id, solid, side, length: h, opening: false, risen: 0.0 });
+                }
+            }
+        }
+        if let Some(leads) = leads {
+            self.portals.push(Portal {
+                leads,
+                door_id: text(e, "DoorID").unwrap_or("0").to_string(),
+                position,
+                size: (w, h),
+                locked: flag("Locked"),
+                sealed: flag("Sealed"),
+            });
         }
         (pieces, send_to_back)
     }
@@ -365,6 +399,8 @@ impl Level {
             classes: HashMap::new(),
             outlines: Vec::new(),
             solids: Vec::new(),
+            doors: Vec::new(),
+            portals: Vec::new(),
             skipped: HashMap::new(),
         };
 
@@ -458,9 +494,7 @@ impl Level {
             *parser.skipped.entry(format!("texture introuvable {}", piece.texture)).or_default() += 1;
         }
         let mut skipped = parser.skipped;
-        let (actors, hero) = if placed.is_empty() {
-            (vec![], None)
-        } else {
+        let (actors, hero) = {
             actors::humans(content, placed, &parser.colors_xml, &mut textures, &mut |what| {
                 *skipped.entry(what).or_default() += 1;
             })
@@ -468,7 +502,43 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, actors, collisions, hero, solids: parser.solids, white })
+        Ok(Level { pieces: ordered, images, textures, color, skipped, actors, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals })
+    }
+
+    /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
+    pub fn open_door(&mut self, player: (f32, f32), body: (f32, f32)) -> bool {
+        for door in self.doors.iter_mut().filter(|d| !d.opening) {
+            let Some(piece) = self.pieces.iter().find(|p| p.id == door.id) else { continue };
+            let Shape::Area { size: (w, h), .. } = piece.shape else { continue };
+            let (s, c) = piece.rotation.sin_cos();
+            // Boîte englobante de la porte, élargie d'une unité.
+            let size = (((c * w).abs() + (s * h).abs()) / UNIT + 1.0, ((s * w).abs() + (c * h).abs()) / UNIT + 1.0);
+            if doors::overlaps(player, body, piece.position, size) {
+                door.opening = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Fait avancer les portes : le solide se déplace, l'image se rétracte par le bas.
+    pub fn animate(&mut self, dt: f32) {
+        for door in &mut self.doors {
+            let step = door.advance(dt);
+            if step <= 0.0 {
+                continue;
+            }
+            let way = if door.side { (1.0, 0.0) } else { (0.0, -1.0) };
+            let solid = &mut self.solids[door.solid];
+            solid.shape = solid.shape.translated((way.0 * step, way.1 * step));
+            for piece in self.pieces.iter_mut().filter(|p| p.id == door.id) {
+                if let Shape::Area { size, .. } = &mut piece.shape {
+                    size.1 = (size.1 - step * UNIT).max(0.0);
+                    piece.position.0 += way.0 * step * UNIT / 2.0;
+                    piece.position.1 += way.1 * step * UNIT / 2.0;
+                }
+            }
+        }
     }
 
     /// Rectangle d'une pièce autour de sa position, avant rotation : (min, max, répétitions).

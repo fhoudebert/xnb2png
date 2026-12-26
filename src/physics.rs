@@ -104,7 +104,7 @@ impl Polygon {
         self.normals.iter().zip(&self.vertices).all(|(&n, &v)| dot(n, sub(p, v)) <= 0.0)
     }
 
-    fn translated(&self, by: Vec2) -> Polygon {
+    pub fn translated(&self, by: Vec2) -> Polygon {
         Polygon {
             vertices: self.vertices.iter().map(|&v| add(v, by)).collect(),
             normals: self.normals.clone(),

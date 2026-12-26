@@ -1,6 +1,7 @@
 pub mod actors;
 pub mod anim;
 pub mod character;
+pub mod doors;
 pub mod game;
 pub mod level;
 pub mod objects;

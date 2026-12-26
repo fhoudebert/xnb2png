@@ -32,7 +32,7 @@ cyan : objets, blanc : personnages). Options : --collisions, --player.
 
 Avec `--play`, le joueur tombe et se déplace : flèches pour courir, Maj pour marcher,
 Espace pour sauter, Bas pour s’accroupir, Haut et Bas pour escalader, Bas + Espace pour
-descendre d’une plateforme. La physique (src/physics.rs) reprend la partie de Farseer utile à un
+descendre d’une plateforme, E pour ouvrir une porte ou changer de niveau. La physique (src/physics.rs) reprend la partie de Farseer utile à un
 corps sans rotation sur un décor statique ; pas d’objets mobiles.
 Il faut Content/Levels, Content/Settings/Colors.xml, Content/packed_brushes_dict.xnb
 et Content/packed_brushes_dict_texture.xnb.
@@ -40,5 +40,5 @@ Les objets demandent Content/GameObjects (classes XML et textures).
 Content/Brushes est utilisé s’il est présent ; sinon les textures viennent de l’atlas.
 
 ## Reste à faire
-Éclairage des niveaux, armes et animations des personnages du niveau, animaux, objets cassés, cordes, portes et changement de niveau, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Éclairage des niveaux, armes et animations des personnages du niveau, animaux, objets cassés, cordes, crochetage et portes scellées, état des portes conservé d’un niveau à l’autre, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.

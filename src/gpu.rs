@@ -12,6 +12,7 @@ pub struct Gpu {
     pub background: wgpu::Color,
     pipeline: wgpu::RenderPipeline,
     images: Vec<wgpu::BindGroup>,
+    sampler: wgpu::Sampler,
     tint: wgpu::Buffer,
     tint_group: wgpu::BindGroup,
 }
@@ -58,12 +59,30 @@ impl Gpu {
             address_mode_v: address,
             ..Default::default()
         });
-        let layout = pipeline.get_bind_group_layout(0);
-        let images = textures
+        // [couleur du personnage, couleur du niveau]
+        let tint = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&[[0.0_f32; 4], [1.0; 4]]),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let tint_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(1),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: tint.as_entire_binding() }],
+        });
+        let mut gpu = Gpu { device, queue, background: BACKGROUND, pipeline, images: Vec::new(), sampler, tint, tint_group };
+        gpu.set_textures(textures);
+        Ok(gpu)
+    }
+
+    /// Remplace les textures (changement de niveau).
+    pub fn set_textures(&mut self, textures: &[Texture]) {
+        let layout = self.pipeline.get_bind_group_layout(0);
+        self.images = textures
             .iter()
             .map(|image| {
-                let texture = device.create_texture_with_data(
-                    &queue,
+                let texture = self.device.create_texture_with_data(
+                    &self.queue,
                     &wgpu::TextureDescriptor {
                         label: None,
                         size: wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
@@ -78,28 +97,16 @@ impl Gpu {
                     Default::default(),
                     &image.rgba,
                 );
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
                     layout: &layout,
                     entries: &[
                         wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())) },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     ],
                 })
             })
             .collect();
-        // [couleur du personnage, couleur du niveau]
-        let tint = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents: bytemuck::cast_slice(&[[0.0_f32; 4], [1.0; 4]]),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let tint_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &pipeline.get_bind_group_layout(1),
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: tint.as_entire_binding() }],
-        });
-        Ok(Gpu { device, queue, background: BACKGROUND, pipeline, images, tint, tint_group })
     }
 
     /// Couleur de remplacement des parties vertes (None : couleurs d'origine).

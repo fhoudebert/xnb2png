@@ -130,6 +130,8 @@ const HERO_ANIMATIONS: [&str; 9] =
 /// Le personnage « Player » du niveau, avec de quoi l'animer.
 pub struct Hero {
     pub spawn: Placed,
+    /// Faux si le niveau n'enregistre pas de joueur : il n'apparaît qu'en y entrant.
+    pub placed: bool,
     /// Dans l'ordre de HERO_ANIMATIONS.
     pub anims: Vec<Animation>,
     assets: Human,
@@ -163,7 +165,11 @@ pub fn humans(
             return (vec![], None);
         }
     };
-    let player = placed.iter().position(|p| p.class == "Player").map(|i| placed.remove(i));
+    let found = placed.iter().position(|p| p.class == "Player").map(|i| placed.remove(i));
+    let in_level = found.is_some();
+    let player = found.or_else(|| {
+        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, size: (3.5, 7.25) })
+    });
     let (k, poses) = assets.stand.pose(0.0);
     let mut others = Vec::new();
     for actor in &placed {
@@ -183,7 +189,7 @@ pub fn humans(
             })
             .collect::<Option<Vec<_>>>();
         match (anims, look(content, &assets, &spawn, colors_xml)) {
-            (Some(anims), Ok(look)) => Some(Hero { spawn, anims, assets, look }),
+            (Some(anims), Ok(look)) => Some(Hero { spawn, placed: in_level, anims, assets, look }),
             _ => {
                 skipped("joueur (fiche ou animations)".to_string());
                 None
