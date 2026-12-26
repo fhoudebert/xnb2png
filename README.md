@@ -29,11 +29,15 @@ relatif au dossier où la commande est lancée (par exemple `src/Content`). Rien
 Flèches pour déplacer la caméra, Page haut / Page bas pour zoomer, Origine pour recadrer,
 P pour cadrer le joueur, C pour voir les collisions (rouge : brosses, jaune : échelles,
 cyan : objets, blanc : personnages). Options : --collisions, --player.
+
+Avec `--play`, le joueur tombe et se déplace : flèches pour courir, Maj pour marcher,
+Espace ou Haut pour sauter. La physique (src/physics.rs) reprend la partie de Farseer utile à un
+corps sans rotation sur un décor statique ; pas d’échelles ni d’objets mobiles.
 Il faut Content/Levels, Content/Settings/Colors.xml, Content/packed_brushes_dict.xnb
 et Content/packed_brushes_dict_texture.xnb.
 Les objets demandent Content/GameObjects (classes XML et textures).
 Content/Brushes est utilisé s’il est présent ; sinon les textures viennent de l’atlas.
 
 ## Reste à faire
-Éclairage des niveaux, armes et animations des personnages du niveau, animaux, objets cassés, cordes, physique, brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Éclairage des niveaux, armes et animations des personnages du niveau, animaux, objets cassés, cordes, échelles, objets mobiles, brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.

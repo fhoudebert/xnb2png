@@ -1,5 +1,5 @@
 //! Personnages immobiles d'un niveau et formes de collision, en coordonnées du monde.
-use crate::anim::{self, Animation};
+use crate::anim::{self, Animation, Pose};
 use crate::character::{self, find, player_color};
 use crate::level::UNIT;
 use crate::objects::dotnet_random;
@@ -27,12 +27,15 @@ pub struct Placed {
     pub position: (f32, f32),
     pub facing_left: bool,
     pub skinfile: Option<String>,
+    /// Largeur et hauteur du corps, en unités du monde.
+    pub size: (f32, f32),
 }
 
 /// Couleur verte d'origine des textures : la remplacer par elle-même ne change rien.
 const ART_GREEN: [f32; 3] = [64.0 / 255.0, 87.0 / 255.0, 53.0 / 255.0];
 
 struct Human {
+    atlas_size: (f32, f32),
     stand: Animation,
     straight: Animation,
     dict: tdict::TextureDictionary,
@@ -52,80 +55,135 @@ fn human_assets(content: &Path, textures: &mut Vec<Texture>) -> Result<Human, Bo
     let dict = tdict::read(&fs::read(path)?)?;
     let atlas = find(content, &format!("{}.xnb", dict.atlas)).ok_or("atlas des personnages introuvable")?;
     let image = textures.len();
-    textures.push(xnb::read_texture(&fs::read(atlas)?)?);
-    Ok(Human { stand: animation("base-stand.xnb")?, straight: animation("straight.xnb")?, dict, image })
+    let atlas = xnb::read_texture(&fs::read(atlas)?)?;
+    let atlas_size = (atlas.width as f32, atlas.height as f32);
+    textures.push(atlas);
+    Ok(Human { atlas_size, stand: animation("base-stand.xnb")?, straight: animation("straight.xnb")?, dict, image })
 }
 
-/// Les humains du niveau, debout et sans arme. `skipped` reçoit ce qui n'est pas affiché.
+/// Apparence d'un personnage.
+struct Look {
+    replacements: skin::Skin,
+    color: [f32; 4],
+    scale: f32,
+}
+
+fn look(content: &Path, assets: &Human, actor: &Placed, colors_xml: &str) -> Result<Look, String> {
+    let characters = find(content, "Characters");
+    let sheet = match characters.as_deref().map(|dir| character::load(dir, &actor.class)) {
+        Some(Ok(sheet)) if sheet.kind == "HUMAN" => sheet,
+        Some(Ok(sheet)) => return Err(format!("personnage de type {}", sheet.kind)),
+        _ => return Err(format!("fiche de personnage {}", actor.class)),
+    };
+    // Le jeu tire l'apparence au hasard ; ici elle dépend de l'identifiant, donc stable.
+    let file = actor.skinfile.clone().or_else(|| {
+        (!sheet.skins.is_empty()).then(|| sheet.skins[dotnet_random(actor.id, sheet.skins.len())].clone())
+    });
+    let replacements = file
+        .and_then(|f| find(content, &format!("Skins/Human/{f}.xml")))
+        .and_then(|p| fs::read_to_string(p).ok())
+        .map(|xml| skin::human(&skin::parse(&xml), &assets.straight, &assets.dict))
+        .unwrap_or_default();
+    let [r, g, b] = player_color(colors_xml, &sheet.color).map_or(ART_GREEN, |c| c.map(|v| f32::from(v) / 255.0));
+    Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale })
+}
+
+/// Dessine une pose, sans arme ni bouclier.
+fn draw(assets: &Human, look: &Look, animation: &Animation, k: usize, poses: &[Pose], position: (f32, f32), facing_left: bool) -> Vec<Fixed> {
+    let (atlas_w, atlas_h) = assets.atlas_size;
+    let mirror = if facing_left { -1.0 } else { 1.0 };
+    let mut out = Vec::new();
+    for (bone, pose) in animation.keyframes[k].bones.iter().zip(poses) {
+        let Some(texture) = usize::try_from(bone.texture).ok().and_then(|i| animation.textures.get(i)) else {
+            continue;
+        };
+        let name = look.replacements.get(&texture.name).unwrap_or(&texture.name);
+        if bone.hidden || matches!(name.as_str(), "skirt-top" | "skirt-bottom") || bone.name.contains("weapon") || bone.name.contains("shield") {
+            continue;
+        }
+        let Some(entry) = assets.dict.entries.get(name) else { continue };
+        let [rx, ry, w, h] = entry.rect.map(|v| v as f32);
+        let (s, c) = pose.rotation.sin_cos();
+        let corner = |cx: f32, cy: f32| {
+            let (lx, ly) = (cx - entry.origin.0, cy - entry.origin.1);
+            let x = (pose.x + lx * c - ly * s) * look.scale * mirror;
+            let y = (pose.y + lx * s + ly * c) * look.scale;
+            let u = if bone.flip_h { w - cx } else { cx };
+            let v = if bone.flip_v { h - cy } else { cy };
+            ((position.0 + x, position.1 + y), ((rx + u) / atlas_w, (ry + v) / atlas_h))
+        };
+        out.push(Fixed {
+            image: assets.image,
+            corners: [corner(0.0, 0.0), corner(w, 0.0), corner(0.0, h), corner(w, h)],
+            color: look.color,
+            mode: Mode::Object,
+        });
+    }
+    out
+}
+
+/// Le personnage « Player » du niveau, avec de quoi l'animer.
+pub struct Hero {
+    pub spawn: Placed,
+    /// base-stand, walk, run, jump-up, jump-down.
+    pub anims: Vec<Animation>,
+    assets: Human,
+    look: Look,
+}
+
+impl Hero {
+    pub fn draw(&self, animation: &Animation, k: usize, poses: &[Pose], position: (f32, f32), facing_left: bool) -> Vec<Fixed> {
+        draw(&self.assets, &self.look, animation, k, poses, position, facing_left)
+    }
+
+    /// Debout à sa position enregistrée.
+    pub fn standing(&self) -> Vec<Fixed> {
+        let (k, poses) = self.anims[0].pose(0.0);
+        self.draw(&self.anims[0], k, &poses, self.spawn.position, self.spawn.facing_left)
+    }
+}
+
+/// Les humains du niveau : le joueur à part, les autres debout.
 pub fn humans(
     content: &Path,
-    placed: &[Placed],
+    mut placed: Vec<Placed>,
     colors_xml: &str,
     textures: &mut Vec<Texture>,
     skipped: &mut impl FnMut(String),
-) -> Vec<Fixed> {
+) -> (Vec<Fixed>, Option<Hero>) {
     let assets = match human_assets(content, textures) {
         Ok(a) => a,
         Err(e) => {
             skipped(format!("personnages ({e})"));
-            return vec![];
+            return (vec![], None);
         }
     };
-    let characters = find(content, "Characters");
-    let (atlas_w, atlas_h) = (textures[assets.image].width as f32, textures[assets.image].height as f32);
+    let player = placed.iter().position(|p| p.class == "Player").map(|i| placed.remove(i));
     let (k, poses) = assets.stand.pose(0.0);
-    let mut out = Vec::new();
-    for actor in placed {
-        let sheet = match characters.as_deref().map(|dir| character::load(dir, &actor.class)) {
-            Some(Ok(sheet)) if sheet.kind == "HUMAN" => sheet,
-            Some(Ok(sheet)) => {
-                skipped(format!("personnage de type {}", sheet.kind));
-                continue;
-            }
-            _ => {
-                skipped(format!("fiche de personnage {}", actor.class));
-                continue;
-            }
-        };
-        // Le jeu tire l'apparence au hasard ; ici elle dépend de l'identifiant, donc stable.
-        let file = actor.skinfile.clone().or_else(|| {
-            (!sheet.skins.is_empty()).then(|| sheet.skins[dotnet_random(actor.id, sheet.skins.len())].clone())
-        });
-        let replacements = file
-            .and_then(|f| find(content, &format!("Skins/Human/{f}.xml")))
-            .and_then(|p| fs::read_to_string(p).ok())
-            .map(|xml| skin::human(&skin::parse(&xml), &assets.straight, &assets.dict))
-            .unwrap_or_default();
-        let [r, g, b] = player_color(colors_xml, &sheet.color).map_or(ART_GREEN, |c| c.map(|v| f32::from(v) / 255.0));
-        let mirror = if actor.facing_left { -1.0 } else { 1.0 };
-        for (bone, pose) in assets.stand.keyframes[k].bones.iter().zip(&poses) {
-            let Some(texture) = usize::try_from(bone.texture).ok().and_then(|i| assets.stand.textures.get(i)) else {
-                continue;
-            };
-            let name = replacements.get(&texture.name).unwrap_or(&texture.name);
-            if bone.hidden || matches!(name.as_str(), "skirt-top" | "skirt-bottom") || bone.name.contains("weapon") || bone.name.contains("shield") {
-                continue;
-            }
-            let Some(entry) = assets.dict.entries.get(name) else { continue };
-            let [rx, ry, w, h] = entry.rect.map(|v| v as f32);
-            let (s, c) = pose.rotation.sin_cos();
-            let corner = |cx: f32, cy: f32| {
-                let (lx, ly) = (cx - entry.origin.0, cy - entry.origin.1);
-                let x = (pose.x + lx * c - ly * s) * sheet.scale * mirror;
-                let y = (pose.y + lx * s + ly * c) * sheet.scale;
-                let u = if bone.flip_h { w - cx } else { cx };
-                let v = if bone.flip_v { h - cy } else { cy };
-                ((actor.position.0 + x, actor.position.1 + y), ((rx + u) / atlas_w, (ry + v) / atlas_h))
-            };
-            out.push(Fixed {
-                image: assets.image,
-                corners: [corner(0.0, 0.0), corner(w, 0.0), corner(0.0, h), corner(w, h)],
-                color: [r, g, b, 1.0],
-                mode: Mode::Object,
-            });
+    let mut others = Vec::new();
+    for actor in &placed {
+        match look(content, &assets, actor, colors_xml) {
+            Ok(look) => others.extend(draw(&assets, &look, &assets.stand, k, &poses, actor.position, actor.facing_left)),
+            Err(why) => skipped(why),
         }
     }
-    out
+    let hero = player.and_then(|spawn| {
+        let anims = ["base-stand", "walk", "run", "jump-up", "jump-down"]
+            .iter()
+            .map(|n| {
+                let folder = ["Animation/Human", "Animations/Human", "Human"].iter().find_map(|f| find(content, f))?;
+                anim::read(&fs::read(find(&folder, &format!("{n}.xnb"))?).ok()?).ok()
+            })
+            .collect::<Option<Vec<_>>>();
+        match (anims, look(content, &assets, &spawn, colors_xml)) {
+            (Some(anims), Ok(look)) => Some(Hero { spawn, anims, assets, look }),
+            _ => {
+                skipped("joueur (fiche ou animations)".to_string());
+                None
+            }
+        }
+    });
+    (others, hero)
 }
 
 /// Forme de collision : contour fermé en pixels et sa couleur.

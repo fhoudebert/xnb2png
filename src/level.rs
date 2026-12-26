@@ -1,6 +1,7 @@
 //! Niveau immobile : brosses (Brushes.DrawBrush, UseTextureDictionary à false) et objets
 //! (OFunc.DrawGameObject) de Content/Levels/<nom>.xml.
-use crate::actors::{self, Fixed, Outline, Placed};
+use crate::actors::{self, Fixed, Hero, Outline, Placed};
+use crate::physics::{Polygon, Solid};
 use crate::character::{find, player_color};
 use crate::objects::{self, State};
 use crate::scene::{Mode, Vertex};
@@ -66,8 +67,11 @@ pub struct Level {
     actors: Vec<Fixed>,
     /// Traits des formes de collision, dessinés en dernier sur demande.
     collisions: Vec<Fixed>,
-    /// Position du personnage « Player », en pixels.
-    pub player: Option<(f32, f32)>,
+    pub hero: Option<Hero>,
+    /// Décor physique : brosses solides (hors échelles) et portes.
+    pub solids: Vec<Solid>,
+    /// Indice de la texture blanche, pour les traits.
+    pub white: usize,
     /// Textures à envoyer au GPU.
     pub textures: Vec<Texture>,
     /// Couleur du niveau : fond et traits gris du plan GAME.
@@ -148,13 +152,24 @@ struct Parser<'a> {
     colors_xml: String,
     level_color: [f32; 4],
     classes: HashMap<String, Option<objects::Class>>,
-    solids: Vec<Outline>,
+    outlines: Vec<Outline>,
+    solids: Vec<Solid>,
     skipped: HashMap<String, usize>,
 }
 
 impl Parser<'_> {
     fn skip(&mut self, what: &str) {
         *self.skipped.entry(what.to_string()).or_default() += 1;
+    }
+
+    /// `local` en unités du monde, `position` en pixels.
+    fn add_solid(&mut self, local: Vec<(f32, f32)>, position: (f32, f32), rotation: f32, step: bool, top_only: bool) {
+        let (s, c) = rotation.sin_cos();
+        let (px, py) = (position.0 / UNIT, position.1 / UNIT);
+        let world = local.iter().map(|&(x, y)| (px + x * c - y * s, py + x * s + y * c)).collect();
+        if let Some(shape) = Polygon::new(world) {
+            self.solids.push(Solid { shape, step, top_only });
+        }
     }
 
     /// Forme physique d'une brosse Solid : polygone ou rectangle. Jaune : échelle.
@@ -167,7 +182,20 @@ impl Parser<'_> {
             Some(list) => list.children().filter(|p| p.is_element()).map(|p| (number(p, "X"), number(p, "Y"))).collect(),
             None => Outline::rectangle(number(e, "Width"), number(e, "Height")).to_vec(),
         };
-        self.solids.push(Outline::new(local, position, number(e, "Rotation"), color));
+        let climbable = text(e, "Climbable") == Some("true");
+        let polygon = child(e, "PolygonPoints").is_some();
+        let (w, h) = (number(e, "Width"), number(e, "Height"));
+        if !climbable {
+            // Engine : rectangle arrondi de 0,2 (réduit pour les brosses très fines).
+            let shape = if polygon {
+                local.clone()
+            } else {
+                let r = 0.2_f32.min(w / 2.0).min(h / 2.0);
+                crate::physics::rounded_rectangle(w, h, r, r, 2)
+            };
+            self.add_solid(shape, position, number(e, "Rotation"), text(e, "isStep") == Some("true"), text(e, "TopOnly") == Some("true"));
+        }
+        self.outlines.push(Outline::new(local, position, number(e, "Rotation"), color));
     }
 
     fn brush(&mut self, e: Node, layer: usize, position: (f32, f32)) -> Option<Piece> {
@@ -219,6 +247,7 @@ impl Parser<'_> {
             return (vec![], false);
         }
         let on = |name| text(e, name) == Some("true");
+        let door = class.kind().contains("DOOR") && class.flag("Solid");
         // Les objets à contour TextureGeom sont approchés par leur rectangle.
         if class.flag("Solid") {
             let (w, h) = (number(e, "Width"), number(e, "Height"));
@@ -228,7 +257,7 @@ impl Parser<'_> {
             } else {
                 Outline::new(Outline::rectangle(w, h), position, number(e, "Rotation"), cyan)
             };
-            self.solids.push(shape);
+            self.outlines.push(shape);
         }
         let id: i32 = text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0);
         let path = |name: &str| format!("GameObjects/{}", name.replace("\\\\", "\\").replace('\\', "/"));
@@ -297,7 +326,12 @@ impl Parser<'_> {
         if let Some(center) = class.text("CenterTexture") {
             pieces.push(piece(path(center), Shape::Sprite { scale, origin: Origin::Center }));
         }
-        (pieces, class.flag("SendToBack") && layer == GAME)
+        let send_to_back = class.flag("SendToBack") && layer == GAME;
+        if door {
+            let (w, h) = (number(e, "Width"), number(e, "Height"));
+            self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, false, false);
+        }
+        (pieces, send_to_back)
     }
 }
 
@@ -318,6 +352,7 @@ impl Level {
             colors_xml,
             level_color: color,
             classes: HashMap::new(),
+            outlines: Vec::new(),
             solids: Vec::new(),
             skipped: HashMap::new(),
         };
@@ -336,12 +371,15 @@ impl Level {
                 let position = (number(position, "X") * UNIT, number(position, "Y") * UNIT);
                 let (w, h) = (number(e, "Width"), number(e, "Height"));
                 // Corps du jeu : ellipse de la taille de l'entité.
-                parser.solids.push(Outline::new(Outline::ellipse(w / 2.0, h / 2.0), position, 0.0, [1.0; 4]));
+                if text(e, "Classname") != Some("Player") {
+                    parser.outlines.push(Outline::new(Outline::ellipse(w / 2.0, h / 2.0), position, 0.0, [1.0; 4]));
+                }
                 placed.push(Placed {
                     class: text(e, "Classname").unwrap_or("").to_string(),
                     id: text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0),
                     position,
                     facing_left: text(e, "FacingLeft") == Some("true"),
+                    size: (w, h),
                     skinfile: text(e, "Skinfile").filter(|t| !t.is_empty()).map(|t| t.replace('\\', "/")),
                 });
                 continue;
@@ -409,18 +447,17 @@ impl Level {
             *parser.skipped.entry(format!("texture introuvable {}", piece.texture)).or_default() += 1;
         }
         let mut skipped = parser.skipped;
-        let actors = if placed.is_empty() {
-            vec![]
+        let (actors, hero) = if placed.is_empty() {
+            (vec![], None)
         } else {
-            actors::humans(content, &placed, &parser.colors_xml, &mut textures, &mut |what| {
+            actors::humans(content, placed, &parser.colors_xml, &mut textures, &mut |what| {
                 *skipped.entry(what).or_default() += 1;
             })
         };
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
-        let collisions = parser.solids.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        let player = placed.iter().find(|p| p.class == "Player").map(|p| p.position);
-        Ok(Level { pieces: ordered, images, textures, color, skipped, actors, collisions, player })
+        let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
+        Ok(Level { pieces: ordered, images, textures, color, skipped, actors, collisions, hero, solids: parser.solids, white })
     }
 
     /// Rectangle d'une pièce autour de sa position, avant rotation : (min, max, répétitions).
@@ -470,7 +507,8 @@ impl Level {
     }
 
     /// Triangles visibles à l'écran, avec l'indice de leur texture.
-    pub fn build(&self, camera: &Camera, screen: (f32, f32), collisions: bool) -> Vec<(usize, [Vertex; 6])> {
+    /// `dynamic` : ce qui bouge (le joueur), dessiné en dernier.
+    pub fn build(&self, camera: &Camera, screen: (f32, f32), collisions: bool, dynamic: &[Fixed]) -> Vec<(usize, [Vertex; 6])> {
         let mut quads = Vec::new();
         for p in &self.pieces {
             let Some(image) = self.images.get(&p.texture) else { continue };
@@ -500,7 +538,7 @@ impl Level {
             }
         }
         let overlay = if collisions { &self.collisions[..] } else { &[] };
-        for f in self.actors.iter().chain(overlay) {
+        for f in self.actors.iter().chain(overlay).chain(dynamic) {
             let q = f.corners.map(|((x, y), (u, v))| Vertex {
                 position: [
                     (x - camera.center.0) * camera.zoom * 2.0 / screen.0,
