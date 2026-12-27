@@ -32,7 +32,9 @@ cyan : objets, blanc : personnages). Options : --collisions, --player.
 
 Avec `--play`, le joueur tombe et se déplace : flèches pour courir, Maj pour marcher,
 Espace pour sauter, Bas pour s’accroupir, Haut et Bas pour escalader, Bas + Espace pour
-descendre d’une plateforme, E pour ouvrir une porte ou changer de niveau. La physique (src/physics.rs) reprend la partie de Farseer utile à un
+descendre d’une plateforme, E pour ouvrir une porte, changer de niveau ou ramasser une arme ou un bouclier, J pour frapper
+(tenir puis relâcher), K pour lever le bouclier. `--weapon Weapons/doru --shield Shields/Hoplon`
+équipe le joueur au départ. La physique (src/physics.rs) reprend la partie de Farseer utile à un
 corps sans rotation sur un décor statique ; pas d’objets mobiles.
 Il faut Content/Levels, Content/Settings/Colors.xml, Content/packed_brushes_dict.xnb
 et Content/packed_brushes_dict_texture.xnb.

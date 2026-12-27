@@ -1,5 +1,7 @@
 //! Personnages immobiles d'un niveau et formes de collision, en coordonnées du monde.
-use crate::anim::{self, Animation, Pose};
+use crate::anim::{self, Animation};
+use crate::equipment::Equipment;
+use crate::scene::{self, Frame};
 use crate::character::{self, find, player_color};
 use crate::level::UNIT;
 use crate::objects::dotnet_random;
@@ -90,32 +92,53 @@ fn look(content: &Path, assets: &Human, actor: &Placed, colors_xml: &str) -> Res
     Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale })
 }
 
-/// Dessine une pose, sans arme ni bouclier.
-fn draw(assets: &Human, look: &Look, animation: &Animation, k: usize, poses: &[Pose], position: (f32, f32), facing_left: bool) -> Vec<Fixed> {
+/// Dessine une pose (et le haut du corps superposé) avec l'équipement, comme DrawBone.
+fn draw(assets: &Human, look: &Look, gear: &Equipment, main: &Frame, blend: Option<&Frame>, position: (f32, f32), facing_left: bool) -> Vec<Fixed> {
     let (atlas_w, atlas_h) = assets.atlas_size;
     let mirror = if facing_left { -1.0 } else { 1.0 };
     let mut out = Vec::new();
-    for (bone, pose) in animation.keyframes[k].bones.iter().zip(poses) {
-        let Some(texture) = usize::try_from(bone.texture).ok().and_then(|i| animation.textures.get(i)) else {
-            continue;
-        };
-        let name = look.replacements.get(&texture.name).unwrap_or(&texture.name);
-        if bone.hidden || matches!(name.as_str(), "skirt-top" | "skirt-bottom") || bone.name.contains("weapon") || bone.name.contains("shield") {
+    for (texture, bone, pose) in scene::compose(main, blend) {
+        let name = look.replacements.get(texture).map_or(texture, String::as_str);
+        if matches!(name, "skirt-top" | "skirt-bottom") {
             continue;
         }
-        let Some(entry) = assets.dict.entries.get(name) else { continue };
-        let [rx, ry, w, h] = entry.rect.map(|v| v as f32);
+        // Sans arme ou sans bouclier, l'os correspondant n'est pas dessiné.
+        let held = if bone.name.contains("weapon") {
+            match gear.weapon {
+                Some(g) => Some(g),
+                None => continue,
+            }
+        } else if bone.name.contains("shield") {
+            let side = gear.shield_side.filter(|_| name == "shield-b");
+            match side.or(gear.shield) {
+                Some(g) => Some(g),
+                None => continue,
+            }
+        } else {
+            None
+        };
+        // (image, rectangle dans l'image, origine, taille de l'image, échelle de la texture)
+        let (image, [rx, ry, w, h], origin, (tw, th), scale) = match held {
+            Some(g) => {
+                let (w, h) = g.size;
+                (g.image, [0.0, 0.0, w, h], ((w / 2.0).floor(), (h / 2.0).floor()), g.size, 1.0)
+            }
+            None => {
+                let Some(e) = assets.dict.entries.get(name) else { continue };
+                (assets.image, e.rect.map(|v| v as f32), e.origin, (atlas_w, atlas_h), look.scale)
+            }
+        };
         let (s, c) = pose.rotation.sin_cos();
         let corner = |cx: f32, cy: f32| {
-            let (lx, ly) = (cx - entry.origin.0, cy - entry.origin.1);
-            let x = (pose.x + lx * c - ly * s) * look.scale * mirror;
-            let y = (pose.y + lx * s + ly * c) * look.scale;
+            let (lx, ly) = ((cx - origin.0) * scale, (cy - origin.1) * scale);
+            let x = (pose.x * look.scale + lx * c - ly * s) * mirror;
+            let y = pose.y * look.scale + lx * s + ly * c;
             let u = if bone.flip_h { w - cx } else { cx };
             let v = if bone.flip_v { h - cy } else { cy };
-            ((position.0 + x, position.1 + y), ((rx + u) / atlas_w, (ry + v) / atlas_h))
+            ((position.0 + x, position.1 + y), ((rx + u) / tw, (ry + v) / th))
         };
         out.push(Fixed {
-            image: assets.image,
+            image,
             corners: [corner(0.0, 0.0), corner(w, 0.0), corner(0.0, h), corner(w, h)],
             color: look.color,
             mode: Mode::Object,
@@ -124,29 +147,37 @@ fn draw(assets: &Human, look: &Look, animation: &Animation, k: usize, poses: &[P
     out
 }
 
-const HERO_ANIMATIONS: [&str; 9] =
-    ["base-stand", "walk", "run", "jump-up", "jump-down", "climb", "climb-idle", "crouch-idle", "crouch-walk"];
+/// Animations du joueur ; celles qui manquent sont simplement ignorées.
+const HERO_ANIMATIONS: [&str; 18] = [
+    "base-stand", "walk", "run", "jump-up", "jump-down", "climb", "climb-idle", "crouch-idle", "crouch-walk",
+    "idle", "idle-spear", "walk-spear", "torso-shield-block", "torso-shield-bash", "torso-meleethrust-charge",
+    "torso-meleethrust-release", "torso-meleethrust-release-spear", "torso-meleethrust-charge-spear",
+];
 
 /// Le personnage « Player » du niveau, avec de quoi l'animer.
 pub struct Hero {
     pub spawn: Placed,
     /// Faux si le niveau n'enregistre pas de joueur : il n'apparaît qu'en y entrant.
     pub placed: bool,
-    /// Dans l'ordre de HERO_ANIMATIONS.
     pub anims: Vec<Animation>,
+    pub names: Vec<&'static str>,
     assets: Human,
     look: Look,
 }
 
 impl Hero {
-    pub fn draw(&self, animation: &Animation, k: usize, poses: &[Pose], position: (f32, f32), facing_left: bool) -> Vec<Fixed> {
-        draw(&self.assets, &self.look, animation, k, poses, position, facing_left)
+    pub fn animation(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|n| *n == name)
+    }
+
+    pub fn draw(&self, gear: &Equipment, main: &Frame, blend: Option<&Frame>, position: (f32, f32), facing_left: bool) -> Vec<Fixed> {
+        draw(&self.assets, &self.look, gear, main, blend, position, facing_left)
     }
 
     /// Debout à sa position enregistrée.
-    pub fn standing(&self) -> Vec<Fixed> {
+    pub fn standing(&self, gear: &Equipment) -> Vec<Fixed> {
         let (k, poses) = self.anims[0].pose(0.0);
-        self.draw(&self.anims[0], k, &poses, self.spawn.position, self.spawn.facing_left)
+        self.draw(gear, &Frame { anim: &self.anims[0], k, poses }, None, self.spawn.position, self.spawn.facing_left)
     }
 }
 
@@ -174,22 +205,25 @@ pub fn humans(
     let mut others = Vec::new();
     for actor in &placed {
         match look(content, &assets, actor, colors_xml) {
-            Ok(look) => others.extend(draw(&assets, &look, &assets.stand, k, &poses, actor.position, actor.facing_left)),
+            Ok(look) => {
+                let frame = Frame { anim: &assets.stand, k, poses: poses.clone() };
+                others.extend(draw(&assets, &look, &Equipment::default(), &frame, None, actor.position, actor.facing_left));
+            }
             Err(why) => skipped(why),
         }
     }
     let hero = player.and_then(|spawn| {
-        let anims = HERO_ANIMATIONS
-            .iter()
-            .map(|n| {
-                let folder = ["Animation/Human", "Animations/Human", "Human"].iter().find_map(|f| find(content, f))?;
-                let mut a = anim::read(&fs::read(find(&folder, &format!("{n}.xnb"))?).ok()?).ok()?;
-                a.offset_hips(anim::HUMAN_HIP_OFFSET);
-                Some(a)
-            })
-            .collect::<Option<Vec<_>>>();
+        let folder = ["Animation/Human", "Animations/Human", "Human"].iter().find_map(|f| find(content, f));
+        let load = |n: &str| {
+            let mut a = anim::read(&fs::read(find(folder.as_deref()?, &format!("{n}.xnb"))?).ok()?).ok()?;
+            a.offset_hips(anim::HUMAN_HIP_OFFSET);
+            Some(a)
+        };
+        let (names, anims): (Vec<&str>, Vec<Animation>) = HERO_ANIMATIONS.iter().filter_map(|&n| Some((n, load(n)?))).unzip();
+        // Les neuf premières sont indispensables.
+        let anims = (names.iter().take(9).eq(HERO_ANIMATIONS.iter().take(9))).then_some(anims);
         match (anims, look(content, &assets, &spawn, colors_xml)) {
-            (Some(anims), Ok(look)) => Some(Hero { spawn, placed: in_level, anims, assets, look }),
+            (Some(anims), Ok(look)) => Some(Hero { spawn, placed: in_level, anims, names, assets, look }),
             _ => {
                 skipped("joueur (fiche ou animations)".to_string());
                 None

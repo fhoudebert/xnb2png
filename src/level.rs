@@ -4,6 +4,7 @@ use crate::actors::{self, Fixed, Hero, Outline, Placed};
 use crate::physics::{Kind, Polygon, Solid};
 use crate::character::{find, player_color};
 use crate::doors::{self, Door, Leads, Portal};
+use crate::equipment;
 use crate::objects::{self, State};
 use crate::scene::{Mode, Vertex};
 use crate::tdict::{self, Bounds};
@@ -62,7 +63,17 @@ struct Image {
     centroid: (f32, f32),
 }
 
+/// Arme ou bouclier posé dans le niveau.
+pub struct Item {
+    id: i32,
+    pub classfile: String,
+    /// Centre en pixels, taille en unités du monde.
+    pub position: (f32, f32),
+    pub size: (f32, f32),
+}
+
 pub struct Level {
+    pub items: Vec<Item>,
     /// Dans l'ordre de dessin.
     pieces: Vec<Piece>,
     images: HashMap<String, Image>,
@@ -161,6 +172,7 @@ struct Parser<'a> {
     solids: Vec<Solid>,
     doors: Vec<Door>,
     portals: Vec<Portal>,
+    items: Vec<Item>,
     skipped: HashMap<String, usize>,
 }
 
@@ -356,6 +368,7 @@ impl Parser<'_> {
         let send_to_back = class.flag("SendToBack") && layer == GAME;
         let (w, h) = (number(e, "Width"), number(e, "Height"));
         let flag = |name| text(e, name) == Some("true");
+        let wearable = equipment::slot(class.kind(), "", "").is_some() && layer == GAME;
         if door {
             let solid = self.solids.len();
             self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, Kind::Plain, false);
@@ -365,6 +378,12 @@ impl Parser<'_> {
                     self.doors.push(Door { id, solid, side, length: h, opening: false, risen: 0.0 });
                 }
             }
+        }
+        if wearable {
+            // Boîte englobante : les armes de râtelier sont couchées.
+            let (s, c) = rotation.sin_cos();
+            let size = ((c * w).abs() + (s * h).abs(), (s * w).abs() + (c * h).abs());
+            self.items.push(Item { id, classfile: classfile.to_string(), position, size });
         }
         if let Some(leads) = leads {
             self.portals.push(Portal {
@@ -401,6 +420,7 @@ impl Level {
             solids: Vec::new(),
             doors: Vec::new(),
             portals: Vec::new(),
+            items: Vec::new(),
             skipped: HashMap::new(),
         };
 
@@ -502,7 +522,7 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, actors, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals })
+        Ok(Level { pieces: ordered, images, textures, color, skipped, actors, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -519,6 +539,17 @@ impl Level {
             }
         }
         false
+    }
+
+    /// Retire et renvoie l'arme ou le bouclier le plus proche que touche le joueur.
+    pub fn take_item(&mut self, player: (f32, f32), body: (f32, f32), accept: impl Fn(&Item) -> bool) -> Option<Item> {
+        let distance = |i: &Item| (i.position.0 - player.0).hypot(i.position.1 - player.1);
+        let index = (0..self.items.len())
+            .filter(|&i| doors::overlaps(player, body, self.items[i].position, self.items[i].size) && accept(&self.items[i]))
+            .min_by(|&a, &b| distance(&self.items[a]).total_cmp(&distance(&self.items[b])))?;
+        let item = self.items.remove(index);
+        self.pieces.retain(|p| p.id != item.id);
+        Some(item)
     }
 
     /// Fait avancer les portes : le solide se déplace, l'image se rétracte par le bas.

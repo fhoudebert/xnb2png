@@ -1,8 +1,10 @@
 //! Le joueur en mouvement : CFunc.Movement (course, marche, saut) sur la physique portée.
 use crate::actors::{Fixed, Hero, Outline};
+use crate::equipment::Equipment;
+use crate::scene::Frame;
 use crate::level::UNIT;
 use crate::physics::{Body, Intent, Kind, Solid, STEP};
-use crate::player::Player;
+use crate::player::{Overlay, Player};
 
 // Valeurs par défaut de CharacterClass, que Player.xml ne change pas.
 const FORCE: f32 = 4465.0;
@@ -39,6 +41,18 @@ pub struct Input {
     pub walk: bool,
     /// Vrai au seul pas où la touche de saut vient d'être enfoncée.
     pub jump: bool,
+    /// Bouclier levé tant que la touche est tenue.
+    pub shield: bool,
+    /// Le coup se prépare tant que la touche est tenue et part au relâchement.
+    pub attack: bool,
+}
+
+/// Haut du corps : animation superposée et étape du coup.
+#[derive(Default)]
+struct Upper<'a> {
+    overlay: Option<Overlay<'a>>,
+    charging: bool,
+    strike_until: f32,
 }
 
 pub struct Play<'a> {
@@ -60,6 +74,11 @@ pub struct Play<'a> {
     drop_until: f32,
     next_jump: f32,
     last_velocity_x: f32,
+    upper: Upper<'a>,
+    /// Suffixe d'animation de l'arme tenue, et ce que le joueur porte.
+    pub style: String,
+    pub armed: bool,
+    pub shielded: bool,
 }
 
 impl<'a> Play<'a> {
@@ -85,6 +104,10 @@ impl<'a> Play<'a> {
             drop_until: 0.0,
             next_jump: 0.0,
             last_velocity_x: 0.0,
+            upper: Upper::default(),
+            style: String::new(),
+            armed: false,
+            shielded: false,
         })
     }
 
@@ -256,14 +279,60 @@ impl<'a> Play<'a> {
         } else {
             STAND
         };
-        self.animation.transition_to(wanted, 0.1);
+        // Avec une arme : « idle », « walk-spear »... quand ces animations existent.
+        let named = match wanted {
+            STAND if self.armed => self.named("idle"),
+            WALK if self.armed => self.named("walk"),
+            RUN if self.armed => self.named("run"),
+            _ => None,
+        };
+        self.animation.transition_to(named.unwrap_or(wanted), 0.1);
+        self.upper_body(input);
+    }
+
+    /// L'animation `base-<style>` si elle existe, sinon `base`.
+    fn named(&self, base: &str) -> Option<usize> {
+        let styled = (!self.style.is_empty()).then(|| self.hero.animation(&format!("{base}-{}", self.style))).flatten();
+        styled.or_else(|| self.hero.animation(base))
+    }
+
+    fn upper_body(&mut self, input: Input) {
+        let free = self.wall == 0.0;
+        let attacking = input.attack && self.armed && free;
+        let released = !attacking && self.upper.charging;
+        self.upper.charging = attacking;
+        let wanted = if attacking {
+            self.named("torso-meleethrust-charge")
+        } else if released {
+            let strike = self.named("torso-meleethrust-release");
+            self.upper.strike_until = self.time + strike.map_or(0.0, |i| self.hero.anims[i].duration().max(0.2));
+            strike
+        } else if self.upper.strike_until > self.time {
+            return;
+        } else if input.shield && self.shielded && free {
+            self.hero.animation("torso-shield-block")
+        } else {
+            None
+        };
+        match (wanted, &mut self.upper.overlay) {
+            (Some(target), Some(o)) => o.request(target, 0.1),
+            (Some(target), None) => self.upper.overlay = Some(Overlay::new(&self.animation, target, 0.1)),
+            // HumanAnimationRemoveBlended : retour en 0,5 s.
+            (None, Some(o)) => o.release(0.5),
+            (None, None) => {}
+        }
     }
 
     /// Avance l'animation de dt secondes et renvoie le dessin du joueur.
-    pub fn draw(&mut self, dt: f32) -> Vec<Fixed> {
+    pub fn draw(&mut self, dt: f32, gear: &Equipment) -> Vec<Fixed> {
         let (animation, k, local) = self.animation.update(dt);
-        let poses = animation.world(k, &local);
-        self.hero.draw(animation, k, &poses, self.position(), self.facing_left)
+        let blend = self.upper.overlay.as_mut().and_then(|o| o.update(dt, (animation, k, &local)));
+        if blend.is_none() {
+            self.upper.overlay = None;
+        }
+        let main = Frame { anim: animation, k, poses: animation.world(k, &local) };
+        let blend = blend.map(|(anim, k, local)| Frame { anim, k, poses: anim.world(k, &local) });
+        self.hero.draw(gear, &main, blend.as_ref(), self.position(), self.facing_left)
     }
 
     /// Contour du corps physique.

@@ -1,7 +1,8 @@
 //! Affiche un niveau et, avec --play, permet de le parcourir.
 //! C : collisions. P : cadrer le joueur. Origine : tout le niveau.
 //! --play : flèches pour courir, Maj pour marcher, Espace pour sauter, Bas pour s'accroupir,
-//! Haut et Bas pour escalader, Bas + Espace pour descendre d'une plateforme, E pour les portes.
+//! Haut et Bas pour escalader, Bas + Espace pour descendre d'une plateforme, E pour les portes et
+//! pour ramasser, J pour frapper (tenir puis relâcher), K pour lever le bouclier.
 #[path = "../gpu.rs"]
 #[allow(dead_code)]
 mod gpu;
@@ -16,6 +17,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 use xnb2png::actors::Hero;
 use xnb2png::doors::{self, Leads};
+use xnb2png::equipment::{Equipment, Slot};
 use xnb2png::game::{Input, Play};
 use xnb2png::level::{self, Camera, Level};
 use xnb2png::physics::STEP;
@@ -27,11 +29,13 @@ struct Scene {
     name: String,
     level: Level,
     hero: Option<Hero>,
+    gear: Equipment,
 }
 
 impl Scene {
     /// `from` : niveau quitté et identifiant de la porte empruntée.
-    fn load(content: &Path, name: &str, from: Option<(&str, &str)>) -> Result<Self, Box<dyn Error>> {
+    /// `carried` : classes des objets portés, conservés d'un niveau à l'autre.
+    fn load(content: &Path, name: &str, from: Option<(&str, &str)>, carried: &[String]) -> Result<Self, Box<dyn Error>> {
         let mut level = Level::load(content, name)?;
         let mut hero = level.hero.take();
         if let (Some(hero), Some((last, door))) = (&mut hero, from) {
@@ -41,7 +45,13 @@ impl Scene {
             }
         }
         println!("{name} : {} textures ; non affichés : {:?}", level.textures.len(), level.skipped);
-        Ok(Scene { name: name.to_string(), level, hero })
+        let mut gear = Equipment::default();
+        for classfile in carried {
+            if let Err(e) = gear.equip(content, classfile, &mut level.textures) {
+                eprintln!("{e}");
+            }
+        }
+        Ok(Scene { name: name.to_string(), level, hero, gear })
     }
 
     fn show(&self, gpu: &mut Gpu) {
@@ -49,14 +59,14 @@ impl Scene {
         gpu.background = wgpu::Color { r, g, b, a: 1.0 };
         gpu.set_level_color(self.level.color);
     }
+}
 
-    /// Caméra de départ : tout le niveau, ou un gros plan sur le joueur.
-    fn camera(&self, screen: (f32, f32), at_player: bool) -> Camera {
-        match self.hero.as_ref().filter(|h| at_player && h.placed) {
-            // Environ 27 unités de haut à l'écran.
-            Some(hero) => Camera { center: hero.spawn.position, zoom: screen.1 / (27.0 * level::UNIT) },
-            None => self.level.fit(screen),
-        }
+/// Caméra de départ : tout le niveau, ou un gros plan sur le joueur.
+fn start(level: &Level, hero: Option<&Hero>, screen: (f32, f32), at_player: bool) -> Camera {
+    match hero.filter(|h| at_player && h.placed) {
+        // Environ 27 unités de haut à l'écran.
+        Some(hero) => Camera { center: hero.spawn.position, zoom: screen.1 / (27.0 * level::UNIT) },
+        None => level.fit(screen),
     }
 }
 
@@ -65,13 +75,39 @@ enum Action {
     None,
     Message(&'static str),
     Travel { to: String, door: String },
+    /// Un objet a été ramassé : les textures ont changé.
+    Equipped,
 }
 
-fn interact(level: &mut Level, play: &mut Play, size: (f32, f32)) -> Action {
+/// Ramasse l'arme ou le bouclier que touche le joueur.
+fn pick_up(content: &Path, scene: &mut Scene, position: (f32, f32), size: (f32, f32), carried: &mut Vec<String>) -> Option<Action> {
+    let wearable = |classfile: &str| {
+        let mut probe = Equipment::default();
+        probe.equip(content, classfile, &mut Vec::new()).ok().filter(|s| *s != Slot::Ranged)
+    };
+    let item = scene.level.take_item(position, size, |i| wearable(&i.classfile).is_some() && !carried.contains(&i.classfile))?;
+    let slot = wearable(&item.classfile)?;
+    // Un seul objet par emplacement : le nouveau remplace l'ancien.
+    carried.retain(|c| wearable(c) != Some(slot));
+    carried.push(item.classfile.clone());
+    match scene.gear.equip(content, &item.classfile, &mut scene.level.textures) {
+        Ok(_) => Some(Action::Equipped),
+        Err(e) => {
+            eprintln!("{e}");
+            Some(Action::None)
+        }
+    }
+}
+
+fn interact(content: &Path, scene: &mut Scene, play: &mut Play, size: (f32, f32), carried: &mut Vec<String>) -> Action {
     let position = play.position();
-    if level.open_door(position, size) {
+    if scene.level.open_door(position, size) {
         return Action::None;
     }
+    if let Some(action) = pick_up(content, scene, position, size, carried) {
+        return action;
+    }
+    let level = &mut scene.level;
     let Some(i) = level.portals.iter().position(|p| doors::overlaps(position, size, p.position, p.size)) else {
         return Action::None;
     };
@@ -103,6 +139,8 @@ struct Options {
     playing: bool,
     /// « --script right:1,use:0.1 » : rejoué avant la capture, pour les vérifications.
     script: Option<String>,
+    /// --weapon et --shield : classes de GameObjects portées au départ.
+    carried: Vec<String>,
 }
 
 fn options() -> Result<Options, Box<dyn Error>> {
@@ -112,29 +150,36 @@ fn options() -> Result<Options, Box<dyn Error>> {
         (i + 1 < args.len()).then(|| args.drain(i..i + 2).nth(1)).flatten()
     };
     let (capture, script) = (value("--capture").map(PathBuf::from), value("--script"));
+    let carried = [value("--weapon"), value("--shield")].into_iter().flatten().collect();
     let mut take = |flag: &str| args.iter().position(|a| a == flag).map(|i| args.remove(i)).is_some();
     let (collisions, playing) = (take("--collisions"), take("--play"));
     let at_player = take("--player") || playing;
     let [content, name] = &args[..] else {
-        return Err("usage : level <Content> <niveau> [--play] [--player] [--collisions] [--capture <sortie.png>]".into());
+        return Err("usage : level <Content> <niveau> [--play] [--player] [--collisions] [--weapon <classe>] [--shield <classe>] [--capture <sortie.png>]".into());
     };
-    Ok(Options { content: content.into(), name: name.clone(), capture, collisions, at_player, playing, script })
+    Ok(Options { content: content.into(), name: name.clone(), capture, collisions, at_player, playing, script, carried })
 }
 
 fn body_size(scene: &Scene) -> (f32, f32) {
     scene.hero.as_ref().map_or((3.5, 7.25), |h| h.spawn.size)
 }
 
-/// Rejoue « action:durée,... » (left, right, up, down, walk, jump, use, wait).
+/// Indique au joueur ce qu'il porte.
+fn arm(play: &mut Play, gear: &Equipment) {
+    play.style.clone_from(&gear.style);
+    (play.armed, play.shielded) = (gear.weapon.is_some(), gear.shield.is_some());
+}
+
+/// Rejoue « action:durée,... » (left, right, up, down, walk, jump, use, shield, attack, wait).
 fn run_script(options: &Options, mut scene: Scene) -> Result<(Scene, Vec<xnb2png::actors::Fixed>, Option<(f32, f32)>), Box<dyn Error>> {
     let script = options.script.as_deref().unwrap_or("wait:1");
     let mut parts = script.split(',').peekable();
+    let mut carried = options.carried.clone();
     loop {
         let size = body_size(&scene);
-        let Some(hero) = scene.hero.as_ref().filter(|h| h.placed) else {
-            return Ok((scene, vec![], None));
-        };
-        let Some(mut play) = Play::new(hero) else {
+        let hero = scene.hero.take();
+        let Some(mut play) = hero.as_ref().filter(|h| h.placed).and_then(Play::new) else {
+            scene.hero = hero;
             return Ok((scene, vec![], None));
         };
         let mut travel = None;
@@ -148,12 +193,16 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<(Scene, Vec<xnb2png
                     down: action.contains("down"),
                     walk: action.contains("walk"),
                     jump: action.contains("jump") && i == 0,
+                    shield: action.contains("shield"),
+                    attack: action.contains("attack"),
                 };
+                arm(&mut play, &scene.gear);
                 play.update(&scene.level.solids, input);
                 scene.level.animate(STEP);
-                play.draw(STEP);
+                play.draw(STEP, &scene.gear);
                 if action == "use" && i == 0 {
-                    match interact(&mut scene.level, &mut play, size) {
+                    match interact(&options.content, &mut scene, &mut play, size, &mut carried) {
+                        Action::Equipped => println!("ramassé : {}", carried.join(", ")),
                         Action::Message(text) => println!("{text}"),
                         Action::Travel { to, door } => travel = Some((to, door)),
                         Action::None => {}
@@ -170,23 +219,24 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<(Scene, Vec<xnb2png
             }
         }
         if let Some((to, door)) = travel {
-            drop(play);
-            scene = Scene::load(&options.content, &to, Some((&scene.name, &door)))?;
+            scene = Scene::load(&options.content, &to, Some((&scene.name, &door)), &carried)?;
             continue;
         }
-        let mut drawn = play.draw(0.0);
+        let mut drawn = play.draw(0.0, &scene.gear);
         if options.collisions {
             drawn.extend(play.outline(scene.level.white));
         }
         let position = play.position();
+        // La caméra de capture a besoin du joueur.
         drop(play);
+        scene.hero = hero;
         return Ok((scene, drawn, Some(position)));
     }
 }
 
 fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
-    let mut scene = Scene::load(&options.content, &options.name, None)?;
-    let mut drawn = scene.hero.as_ref().filter(|h| h.placed).map_or_else(Vec::new, Hero::standing);
+    let mut scene = Scene::load(&options.content, &options.name, None, &options.carried)?;
+    let mut drawn = scene.hero.as_ref().filter(|h| h.placed).map_or_else(Vec::new, |h| h.standing(&scene.gear));
     let mut center = None;
     if options.playing {
         (scene, drawn, center) = run_script(options, scene)?;
@@ -196,7 +246,7 @@ fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
     let mut gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8Unorm, &scene.level.textures, wgpu::AddressMode::Repeat)?;
     scene.show(&mut gpu);
     let screen = (CAPTURE.0 as f32, CAPTURE.1 as f32);
-    let mut camera = scene.camera(screen, options.at_player);
+    let mut camera = start(&scene.level, scene.hero.as_ref(), screen, options.at_player);
     if let Some(center) = center {
         camera.center = center;
     }
@@ -214,7 +264,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     if let Some(path) = &options.capture {
         return capture(&options, path);
     }
-    let mut scene = Scene::load(&options.content, &options.name, None)?;
+    let mut scene = Scene::load(&options.content, &options.name, None, &options.carried)?;
+    let mut carried = options.carried.clone();
 
     let sdl = sdl3::init()?;
     let window = sdl.video()?.window("Apotheon - niveau", 1280, 720).position_centered().resizable().high_pixel_density().build()?;
@@ -236,7 +287,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     'level: loop {
         scene.show(&mut gpu);
         let size = body_size(&scene);
-        let mut play = scene.hero.as_ref().filter(|h| options.playing && h.placed).and_then(Play::new);
+        // Le joueur est sorti de la scène : ramasser un objet la modifie.
+        let hero = scene.hero.take();
+        let mut play = hero.as_ref().filter(|h| options.playing && h.placed).and_then(Play::new);
         let mut camera: Option<Camera> = None;
         let (mut accumulator, mut jump, mut action) = (0.0_f32, false, false);
         let mut last = Instant::now();
@@ -262,7 +315,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 continue;
             }
             let screen = (width as f32, height as f32);
-            let view = camera.get_or_insert_with(|| scene.camera(screen, follow));
+            let view = camera.get_or_insert_with(|| start(&scene.level, hero.as_ref(), screen, follow));
             let keys = events.keyboard_state();
             let held = |k| keys.is_scancode_pressed(k);
             let mut dynamic = Vec::new();
@@ -278,12 +331,16 @@ fn run() -> Result<(), Box<dyn Error>> {
                         down: held(Scancode::Down),
                         walk: held(Scancode::LShift) || held(Scancode::RShift),
                         jump: std::mem::take(&mut jump),
+                        shield: held(Scancode::K),
+                        attack: held(Scancode::J),
                     };
+                    arm(play, &scene.gear);
                     play.update(&scene.level.solids, input);
                     scene.level.animate(STEP);
                 }
                 if std::mem::take(&mut action) {
-                    match interact(&mut scene.level, play, size) {
+                    match interact(&options.content, &mut scene, play, size, &mut carried) {
+                        Action::Equipped => gpu.set_textures(&scene.level.textures),
                         Action::Message(text) => {
                             println!("{text}");
                             window.set_title(&format!("Apotheon - {text}"))?;
@@ -293,7 +350,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 view.center = play.position();
-                dynamic = play.draw(dt);
+                dynamic = play.draw(dt, &scene.gear);
                 if collisions {
                     dynamic.extend(play.outline(scene.level.white));
                 }
@@ -303,8 +360,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let step = 600.0 * dt / view.zoom;
                 view.center.0 += axis(Scancode::Left, Scancode::Right) * step;
                 view.center.1 += axis(Scancode::Up, Scancode::Down) * step;
-                if let Some(hero) = scene.hero.as_ref().filter(|h| h.placed) {
-                    dynamic = hero.standing();
+                if let Some(hero) = hero.as_ref().filter(|h| h.placed) {
+                    dynamic = hero.standing(&scene.gear);
                 }
             }
             let zoom = i8::from(held(Scancode::PageUp)) - i8::from(held(Scancode::PageDown));
@@ -329,15 +386,18 @@ fn run() -> Result<(), Box<dyn Error>> {
             gpu.draw(&frame.texture.create_view(&Default::default()), &quads);
             gpu.queue.present(frame);
         };
-        drop(play);
-        match Scene::load(&options.content, &to, Some((&scene.name, &door))) {
+        match Scene::load(&options.content, &to, Some((&scene.name, &door)), &carried) {
             Ok(next) => {
                 scene = next;
                 gpu.set_textures(&scene.level.textures);
                 window.set_title(&format!("Apotheon - {to}"))?;
             }
             // Niveau absent : on reste où l'on est.
-            Err(e) => eprintln!("Impossible d'ouvrir {to} : {e}"),
+            Err(e) => {
+                eprintln!("Impossible d'ouvrir {to} : {e}");
+                drop(play);
+                scene.hero = hero;
+            }
         }
     }
     Ok(())

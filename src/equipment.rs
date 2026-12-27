@@ -1,0 +1,85 @@
+//! Arme et bouclier tenus (AnimationPlayer.WeaponTexture / ShieldTexture).
+use crate::character::find;
+use crate::objects;
+use crate::xnb::{self, Texture};
+use std::fs;
+use std::path::Path;
+
+/// Texture d'un objet tenu, dessinée à sa taille et centrée sur l'os.
+#[derive(Clone, Copy)]
+pub struct Gear {
+    pub image: usize,
+    pub size: (f32, f32),
+}
+
+#[derive(Default)]
+pub struct Equipment {
+    pub weapon: Option<Gear>,
+    /// AnimationClass de l'arme : suffixe des animations (« spear »), vide pour une épée.
+    pub style: String,
+    pub shield: Option<Gear>,
+    /// Vue de profil, pour les os dont la texture est « shield-b ».
+    pub shield_side: Option<Gear>,
+}
+
+/// Ce qu'est un objet ramassable.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Slot {
+    Weapon,
+    Shield,
+    /// Arcs, javelots... : pas encore gérés.
+    Ranged,
+}
+
+pub fn slot(kind: &str, ai: &str, style: &str) -> Option<Slot> {
+    match kind {
+        "SHIELD" => Some(Slot::Shield),
+        "WEAPON" if ai == "THROW" || matches!(style, "bow" | "javelin" | "sling") => Some(Slot::Ranged),
+        "WEAPON" => Some(Slot::Weapon),
+        _ => None,
+    }
+}
+
+fn gear(content: &Path, texture: &str, textures: &mut Vec<Texture>) -> Option<Gear> {
+    let relative = format!("GameObjects/{}.xnb", texture.replace('\\', "/").replace("//", "/"));
+    let t = xnb::read_texture(&fs::read(find(content, &relative)?).ok()?).ok()?;
+    let size = (t.width as f32, t.height as f32);
+    textures.push(t);
+    Some(Gear { image: textures.len() - 1, size })
+}
+
+impl Equipment {
+    /// Équipe l'objet de classe `classfile`. Les textures sont ajoutées à `textures`.
+    pub fn equip(&mut self, content: &Path, classfile: &str, textures: &mut Vec<Texture>) -> Result<Slot, String> {
+        let class = objects::load_class(content, &classfile.replace('\\', "/")).ok_or_else(|| format!("classe introuvable : {classfile}"))?;
+        let style = class.text("AnimationClass").unwrap_or("");
+        let slot = slot(class.kind(), class.text("WeaponAIType").unwrap_or(""), style).ok_or_else(|| format!("{classfile} ne se porte pas"))?;
+        let texture = class.text("Texture").ok_or_else(|| format!("{classfile} n'a pas de texture"))?;
+        let mut load = |name: &str| gear(content, name, textures);
+        match slot {
+            Slot::Weapon => {
+                self.weapon = Some(load(texture).ok_or_else(|| format!("texture introuvable : {texture}"))?);
+                self.style = style.to_string();
+            }
+            Slot::Shield => {
+                self.shield = Some(load(texture).ok_or_else(|| format!("texture introuvable : {texture}"))?);
+                self.shield_side = load(&format!("{texture}-b"));
+            }
+            Slot::Ranged => {}
+        }
+        Ok(slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emplacements() {
+        assert_eq!(slot("SHIELD", "", ""), Some(Slot::Shield));
+        assert_eq!(slot("WEAPON", "MELEETHROW", "spear"), Some(Slot::Weapon));
+        assert_eq!(slot("WEAPON", "THROW", "bow"), Some(Slot::Ranged));
+        assert_eq!(slot("DOOR", "", ""), None);
+    }
+}
