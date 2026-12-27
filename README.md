@@ -44,3 +44,5 @@ Content/Brushes est utilisé s’il est présent ; sinon les textures viennent d
 ## Reste à faire
 Éclairage des niveaux, armes et animations des personnages du niveau, animaux, objets cassés, cordes, crochetage et portes scellées, état des portes conservé d’un niveau à l’autre, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
+
+En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles demandent Content/font.xnb.

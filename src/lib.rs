@@ -3,6 +3,7 @@ pub mod anim;
 pub mod character;
 pub mod doors;
 pub mod equipment;
+pub mod font;
 pub mod game;
 pub mod level;
 pub mod objects;

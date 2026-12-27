@@ -14,6 +14,8 @@ const JUMP: f32 = 5.5;
 const TURN: f32 = 2.0;
 const CLIMB: f32 = 2.5;
 const MAX_RUN: f32 = 15.0;
+const SPRINT: f32 = 0.2;
+const MAX_SPRINT: f32 = 45.0;
 const MAX_WALK: f32 = 7.0;
 const MAX_CROUCH: f32 = 7.0;
 const MAX_AIR: f32 = 10.0;
@@ -41,6 +43,8 @@ pub struct Input {
     pub walk: bool,
     /// Vrai au seul pas où la touche de saut vient d'être enfoncée.
     pub jump: bool,
+    /// La touche de saut est tenue (pour descendre d'une plateforme).
+    pub jump_held: bool,
     /// Bouclier levé tant que la touche est tenue.
     pub shield: bool,
     /// Le coup se prépare tant que la touche est tenue et part au relâchement.
@@ -74,6 +78,11 @@ pub struct Play<'a> {
     drop_until: f32,
     next_jump: f32,
     last_velocity_x: f32,
+    /// Accroupissement imposé par un plafond.
+    forced_until: f32,
+    under_ceiling: bool,
+    /// PlaySpeedMultiplier de l'animation des jambes.
+    pace: f32,
     upper: Upper<'a>,
     /// Suffixe d'animation de l'arme tenue, et ce que le joueur porte.
     pub style: String,
@@ -104,6 +113,9 @@ impl<'a> Play<'a> {
             drop_until: 0.0,
             next_jump: 0.0,
             last_velocity_x: 0.0,
+            forced_until: 0.0,
+            under_ceiling: false,
+            pace: 1.0,
             upper: Upper::default(),
             style: String::new(),
             armed: false,
@@ -142,8 +154,10 @@ impl<'a> Play<'a> {
         let holding_wall = (self.wall < 0.0 && input.left) || (self.wall > 0.0 && input.right);
 
         // Bas + saut : on se laisse tomber à travers plateformes et échelles.
-        if input.jump && input.down {
-            if !self.jumping_down && (self.on_ground || self.wall != 0.0) {
+        // Le jeu lit la touche tenue : l'appui compte même si le sol manque un instant.
+        if (input.jump || input.jump_held) && input.down {
+            let grounded = self.on_ground || self.wall != 0.0 || self.time - self.last_ground <= 0.2;
+            if !self.jumping_down && grounded {
                 self.drop_until = self.time + 0.25;
                 self.on_ground = false;
                 self.wall = 0.0;
@@ -153,7 +167,12 @@ impl<'a> Play<'a> {
             self.jumping_down = false;
         }
 
-        let crouching = self.on_ground && (input.down || (self.body.crouched && self.body.head_blocked(solids, self.size.0)));
+        // CFunc : sous un plafond trop bas, on s'accroupit de soi-même.
+        if self.on_ground && (self.under_ceiling || (self.body.crouched && self.body.head_blocked(solids, self.size.0))) {
+            self.forced_until = self.time + 0.25;
+        }
+        let forced = self.forced_until > self.time;
+        let crouching = self.on_ground && (input.down || forced);
         let v = self.body.velocity;
         let mut force = (0.0_f32, 0.0_f32);
         for (held, dir) in [(input.left, -1.0_f32), (input.right, 1.0)] {
@@ -169,6 +188,9 @@ impl<'a> Play<'a> {
                 limited(MAX_CROUCH)
             } else if input.walk {
                 limited(MAX_WALK)
+            } else if along > 0.0 && v.0.hypot(v.1) > MAX_RUN {
+                // Sprint : toujours actif au clavier, il accélère tant qu'on insiste.
+                if v.0.hypot(v.1) < MAX_SPRINT { FORCE * SPRINT } else { 0.0 }
             } else if along < -8.0 {
                 FORCE * TURN
             } else if along < MAX_RUN {
@@ -192,7 +214,7 @@ impl<'a> Play<'a> {
             }
         }
         // AllowJump reste vrai 0,2 s après avoir quitté le sol ou le mur.
-        if input.jump && !self.jumping_down && self.time - self.last_ground <= 0.2 && self.next_jump < self.time {
+        if input.jump && !forced && !self.jumping_down && self.time - self.last_ground <= 0.2 && self.next_jump < self.time {
             self.body.velocity.1 = 0.0;
             force.1 = -FORCE * JUMP;
             if self.wall != 0.0 {
@@ -238,6 +260,11 @@ impl<'a> Play<'a> {
         self.movement(solids, input);
         self.last_velocity_x = self.body.velocity.0;
         let touches = self.body.step(solids, STEP);
+
+        // Plafond : contact venu du dessus, ou sur le côté de la tête.
+        let head = self.body.position.1 - self.size.1 / 4.0;
+        self.under_ceiling = touches.iter().any(|t| t.normal.1 > 0.5 && t.point.1 < self.body.position.1)
+            || (touches.iter().any(|t| t.normal.0.abs() > 0.3 && t.point.1 < head) && self.body.head_blocked(solids, self.size.0));
 
         // Mur : contact franc sur le côté, à mi-corps, avec un solide escaladable.
         for t in &touches {
@@ -286,7 +313,24 @@ impl<'a> Play<'a> {
             RUN if self.armed => self.named("run"),
             _ => None,
         };
-        self.animation.transition_to(named.unwrap_or(wanted), 0.1);
+        let mut next = named.unwrap_or(wanted);
+        // Cadence des pas selon la vitesse, et foulée de sprint (Human.cs).
+        self.pace = 1.0;
+        if wanted == WALK {
+            self.pace = speed / MAX_WALK;
+        } else if wanted == CROUCH_WALK {
+            self.pace = speed / MAX_CROUCH;
+        } else if wanted == RUN {
+            self.pace = speed / MAX_RUN;
+            if let Some(sprint) = self.hero.animation("sprint") {
+                let threshold = if self.animation.target() == sprint { 1.25 } else { 2.0 };
+                if self.pace > threshold {
+                    self.pace -= 1.0;
+                    next = sprint;
+                }
+            }
+        }
+        self.animation.transition_to(next, 0.1);
         self.upper_body(input);
     }
 
@@ -325,7 +369,7 @@ impl<'a> Play<'a> {
 
     /// Avance l'animation de dt secondes et renvoie le dessin du joueur.
     pub fn draw(&mut self, dt: f32, gear: &Equipment) -> Vec<Fixed> {
-        let (animation, k, local) = self.animation.update(dt);
+        let (animation, k, local) = self.animation.update_at(dt, self.pace);
         let blend = self.upper.overlay.as_mut().and_then(|o| o.update(dt, (animation, k, &local)));
         if blend.is_none() {
             self.upper.overlay = None;

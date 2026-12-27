@@ -19,11 +19,18 @@ pub struct Player<'a> {
 }
 
 fn lerp(a: Pose, b: Pose, u: f32) -> Pose {
-    // Comme le jeu (MathHelper.Lerp) : les angles ne sont pas repliés.
+    // Les animations notent parfois le même angle à un tour près (épaule : 0,4 ou -6,3), et
+    // le bras faisait alors un moulinet. On n'ôte ce tour que s'il est évident : au-delà de
+    // trois quarts de tour, le sens écrit est voulu (bras qui passe par le bas à la frappe).
+    let turn = std::f32::consts::TAU;
+    let mut delta = b.rotation - a.rotation;
+    while delta.abs() > 0.75 * turn {
+        delta -= turn.copysign(delta);
+    }
     Pose {
         x: a.x + (b.x - a.x) * u,
         y: a.y + (b.y - a.y) * u,
-        rotation: a.rotation + (b.rotation - a.rotation) * u,
+        rotation: a.rotation + delta * u,
     }
 }
 
@@ -70,6 +77,15 @@ impl<'a> Player<'a> {
         } else {
             t.min(a.duration())
         }
+    }
+
+    pub fn current(&self) -> usize {
+        self.current
+    }
+
+    /// Comme `update`, avec PlaySpeedMultiplier hors transition.
+    pub fn update_at(&mut self, dt: f32, speed: f32) -> (&'a Animation, usize, Vec<Pose>) {
+        self.update(if self.transition.is_some() { dt } else { dt * speed })
     }
 
     /// Avance de dt secondes et renvoie (animation, image clé, pose locale) à dessiner.
@@ -186,6 +202,16 @@ mod tests {
         assert!((x(&mut p, 0.1) - 5.0).abs() < 1e-4);
         // 0,1 s pour finir la transition, puis 0,5 s dans la nouvelle animation.
         assert!((x(&mut p, 0.6) - 15.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn angle_par_le_plus_court_chemin() {
+        let pose = |rotation| Pose { x: 0.0, y: 0.0, rotation };
+        let mid = lerp(pose(0.4), pose(0.4 - std::f32::consts::TAU - 0.2), 0.5);
+        assert!((mid.rotation - 0.3).abs() < 1e-4, "{}", mid.rotation);
+        // 1,6 vers -2,6 : moins de trois quarts de tour, on garde le sens écrit.
+        let mid = lerp(pose(1.6), pose(-2.6), 0.5);
+        assert!((mid.rotation + 0.5).abs() < 1e-4, "{}", mid.rotation);
     }
 
     #[test]

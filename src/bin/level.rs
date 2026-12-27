@@ -18,6 +18,8 @@ use std::time::Instant;
 use xnb2png::actors::Hero;
 use xnb2png::doors::{self, Leads};
 use xnb2png::equipment::{Equipment, Slot};
+use xnb2png::character::find;
+use xnb2png::font::{self, Font};
 use xnb2png::game::{Input, Play};
 use xnb2png::level::{self, Camera, Level};
 use xnb2png::physics::STEP;
@@ -30,6 +32,8 @@ struct Scene {
     level: Level,
     hero: Option<Hero>,
     gear: Equipment,
+    /// Police des info-bulles et indice de sa texture.
+    font: Option<(Font, usize)>,
 }
 
 impl Scene {
@@ -51,7 +55,17 @@ impl Scene {
                 eprintln!("{e}");
             }
         }
-        Ok(Scene { name: name.to_string(), level, hero, gear })
+        let font = find(content, "font.xnb").and_then(|p| fs::read(p).ok()).and_then(|data| match font::read(&data) {
+            Ok((font, texture)) => {
+                level.textures.push(texture);
+                Some((font, level.textures.len() - 1))
+            }
+            Err(e) => {
+                eprintln!("font.xnb : {e}");
+                None
+            }
+        });
+        Ok(Scene { name: name.to_string(), level, hero, gear, font })
     }
 
     fn show(&self, gpu: &mut Gpu) {
@@ -77,6 +91,38 @@ enum Action {
     Travel { to: String, door: String },
     /// Un objet a été ramassé : les textures ont changé.
     Equipped,
+}
+
+/// Ce que ferait la touche d'action ici : texte de l'info-bulle et point désigné (pixels).
+fn hint(scene: &Scene, position: (f32, f32), size: (f32, f32), carried: &[String]) -> Option<(String, (f32, f32))> {
+    let level = &scene.level;
+    if let Some((_, at)) = level.door_at(position, size) {
+        return Some(("E : ouvrir".to_string(), at));
+    }
+    let item = level.items.iter().find(|i| doors::overlaps(position, size, i.position, i.size) && !carried.contains(&i.classfile));
+    if let Some(item) = item {
+        let above = (item.position.0, item.position.1 - item.size.1 / 2.0 * level::UNIT);
+        return Some((format!("E : prendre {}", item.name), above));
+    }
+    let portal = level.portals.iter().find(|p| doors::overlaps(position, size, p.position, p.size))?;
+    let text = if portal.sealed {
+        "Porte scellée"
+    } else if portal.locked {
+        "Porte verrouillée"
+    } else {
+        "E : passer la porte"
+    };
+    Some((text.to_string(), (portal.position.0, portal.position.1 - portal.size.1 / 2.0 * level::UNIT)))
+}
+
+/// Ajoute l'info-bulle aux triangles de la scène.
+fn add_bubble(quads: &mut Vec<(usize, [xnb2png::scene::Vertex; 6])>, scene: &Scene, hint: Option<(String, (f32, f32))>, head: f32, camera: &Camera, screen: (f32, f32)) {
+    let (Some((font, image)), Some((text, at))) = (&scene.font, hint) else { return };
+    // Jamais devant le joueur : au plus bas, juste au-dessus de sa tête.
+    let at = (at.0, at.1.min(head));
+    let anchor = ((at.0 - camera.center.0) * camera.zoom + screen.0 / 2.0, (at.1 - camera.center.1) * camera.zoom + screen.1 / 2.0);
+    let scale = (screen.1 / 720.0 * 1.25).max(1.0);
+    quads.extend(font::bubble(font, &text, anchor, screen, scale, *image, scene.level.white));
 }
 
 /// Ramasse l'arme ou le bouclier que touche le joueur.
@@ -193,6 +239,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<(Scene, Vec<xnb2png
                     down: action.contains("down"),
                     walk: action.contains("walk"),
                     jump: action.contains("jump") && i == 0,
+                    jump_held: action.contains("jump"),
                     shield: action.contains("shield"),
                     attack: action.contains("attack"),
                 };
@@ -250,7 +297,11 @@ fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
     if let Some(center) = center {
         camera.center = center;
     }
-    let quads = scene.level.build(&camera, screen, options.collisions, &drawn);
+    let mut quads = scene.level.build(&camera, screen, options.collisions, &drawn);
+    if let Some(center) = center {
+        let hint = hint(&scene, center, body_size(&scene), &options.carried);
+        add_bubble(&mut quads, &scene, hint, center.1 - body_size(&scene).1 / 2.0 * level::UNIT, &camera, screen);
+    }
     println!("{} éléments dessinés", quads.len());
     let mut enc = png::Encoder::new(fs::File::create(path)?, CAPTURE.0, CAPTURE.1);
     enc.set_color(png::ColorType::Rgba);
@@ -331,6 +382,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                         down: held(Scancode::Down),
                         walk: held(Scancode::LShift) || held(Scancode::RShift),
                         jump: std::mem::take(&mut jump),
+                        jump_held: held(Scancode::Space),
                         shield: held(Scancode::K),
                         attack: held(Scancode::J),
                     };
@@ -382,7 +434,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                     continue;
                 }
             };
-            let quads = scene.level.build(view, screen, collisions, &dynamic);
+            let mut quads = scene.level.build(view, screen, collisions, &dynamic);
+            if let Some(play) = &play {
+                let hint = hint(&scene, play.position(), size, &carried);
+                add_bubble(&mut quads, &scene, hint, play.position().1 - size.1 / 2.0 * level::UNIT, view, screen);
+            }
             gpu.draw(&frame.texture.create_view(&Default::default()), &quads);
             gpu.queue.present(frame);
         };

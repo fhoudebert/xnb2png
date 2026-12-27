@@ -148,10 +148,10 @@ fn draw(assets: &Human, look: &Look, gear: &Equipment, main: &Frame, blend: Opti
 }
 
 /// Animations du joueur ; celles qui manquent sont simplement ignorées.
-const HERO_ANIMATIONS: [&str; 18] = [
+const HERO_ANIMATIONS: [&str; 19] = [
     "base-stand", "walk", "run", "jump-up", "jump-down", "climb", "climb-idle", "crouch-idle", "crouch-walk",
     "idle", "idle-spear", "walk-spear", "torso-shield-block", "torso-shield-bash", "torso-meleethrust-charge",
-    "torso-meleethrust-release", "torso-meleethrust-release-spear", "torso-meleethrust-charge-spear",
+    "torso-meleethrust-release", "torso-meleethrust-release-spear", "torso-meleethrust-charge-spear", "sprint",
 ];
 
 /// Le personnage « Player » du niveau, avec de quoi l'animer.

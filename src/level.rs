@@ -32,8 +32,10 @@ enum Origin {
     Outline(f32, f32),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Shape {
+    /// Brosse polygonale : sommets en pixels autour du centre, texture étirée sur `size`.
+    Polygon { points: std::rc::Rc<[(f32, f32)]>, size: (f32, f32) },
     /// Rectangle centré, texture répétée (brosses et objets Tile) ou étirée une fois.
     Area { size: (f32, f32), stretch: bool, scale: f32 },
     /// Objet redimensionnable : texture entière étirée autour de son origine.
@@ -67,6 +69,8 @@ struct Image {
 pub struct Item {
     id: i32,
     pub classfile: String,
+    /// Nom affiché dans l'info-bulle.
+    pub name: String,
     /// Centre en pixels, taille en unités du monde.
     pub position: (f32, f32),
     pub size: (f32, f32),
@@ -230,10 +234,6 @@ impl Parser<'_> {
 
     fn brush(&mut self, e: Node, layer: usize, position: (f32, f32)) -> Option<Piece> {
         self.brush_collision(e, position);
-        if child(e, "PolygonPoints").is_some() {
-            self.skip("brosse polygonale");
-            return None;
-        }
         let Some(texture) = text(e, "TextureName") else {
             self.skip("brosse sans texture");
             return None;
@@ -254,10 +254,19 @@ impl Parser<'_> {
             color,
             // Le plan GAME passe par GameObjectShader, brosses comprises.
             mode: if layer == GAME { Mode::Object } else { Mode::Plain },
-            shape: Shape::Area {
-                size: (number(e, "Width") * UNIT, number(e, "Height") * UNIT),
-                stretch: text(e, "Stretch") == Some("true"),
-                scale: text(e, "Scale").and_then(|t| t.parse().ok()).filter(|s| *s > 0.0).unwrap_or(1.0),
+            shape: {
+                let size = (number(e, "Width") * UNIT, number(e, "Height") * UNIT);
+                match child(e, "PolygonPoints") {
+                    Some(list) => Shape::Polygon {
+                        points: list.children().filter(|p| p.is_element()).map(|p| (number(p, "X") * UNIT, number(p, "Y") * UNIT)).collect(),
+                        size,
+                    },
+                    None => Shape::Area {
+                        size,
+                        stretch: text(e, "Stretch") == Some("true"),
+                        scale: text(e, "Scale").and_then(|t| t.parse().ok()).filter(|s| *s > 0.0).unwrap_or(1.0),
+                    },
+                }
             },
         })
     }
@@ -280,6 +289,8 @@ impl Parser<'_> {
         let on = |name| text(e, name) == Some("true");
         let door = matches!(class.kind(), "DOOR" | "ACHERON_DOOR") && class.flag("Solid");
         let side = class.flag("SideDoor");
+        // Lu ici : `class` n'est plus emprunté quand on ajoute les solides.
+        let display_name = class.text("Displayname").unwrap_or(classfile).to_string();
         let leads = match class.kind() {
             // Levels.cs : sans ToLevelname, Trigger donne le niveau.
             "LEVELDOOR" => text(e, "ToLevelname").or_else(|| text(e, "Trigger")).map(|t| Leads::Level(t.to_string())),
@@ -383,7 +394,7 @@ impl Parser<'_> {
             // Boîte englobante : les armes de râtelier sont couchées.
             let (s, c) = rotation.sin_cos();
             let size = ((c * w).abs() + (s * h).abs(), (s * w).abs() + (c * h).abs());
-            self.items.push(Item { id, classfile: classfile.to_string(), position, size });
+            self.items.push(Item { id, classfile: classfile.to_string(), name: display_name, position, size });
         }
         if let Some(leads) = leads {
             self.portals.push(Portal {
@@ -527,18 +538,11 @@ impl Level {
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
     pub fn open_door(&mut self, player: (f32, f32), body: (f32, f32)) -> bool {
-        for door in self.doors.iter_mut().filter(|d| !d.opening) {
-            let Some(piece) = self.pieces.iter().find(|p| p.id == door.id) else { continue };
-            let Shape::Area { size: (w, h), .. } = piece.shape else { continue };
-            let (s, c) = piece.rotation.sin_cos();
-            // Boîte englobante de la porte, élargie d'une unité.
-            let size = (((c * w).abs() + (s * h).abs()) / UNIT + 1.0, ((s * w).abs() + (c * h).abs()) / UNIT + 1.0);
-            if doors::overlaps(player, body, piece.position, size) {
-                door.opening = true;
-                return true;
-            }
+        let found = self.door_at(player, body);
+        if let Some((i, _)) = found {
+            self.doors[i].opening = true;
         }
-        false
+        found.is_some()
     }
 
     /// Retire et renvoie l'arme ou le bouclier le plus proche que touche le joueur.
@@ -550,6 +554,18 @@ impl Level {
         let item = self.items.remove(index);
         self.pieces.retain(|p| p.id != item.id);
         Some(item)
+    }
+
+    /// Centre (pixels) de la porte battante fermée que touche le joueur.
+    pub fn door_at(&self, player: (f32, f32), body: (f32, f32)) -> Option<(usize, (f32, f32))> {
+        self.doors.iter().enumerate().filter(|(_, d)| !d.opening).find_map(|(i, door)| {
+            let piece = self.pieces.iter().find(|p| p.id == door.id)?;
+            let Shape::Area { size: (w, h), .. } = piece.shape else { return None };
+            let (s, c) = piece.rotation.sin_cos();
+            // Boîte englobante de la porte, élargie d'une unité.
+            let size = (((c * w).abs() + (s * h).abs()) / UNIT + 1.0, ((s * w).abs() + (c * h).abs()) / UNIT + 1.0);
+            doors::overlaps(player, body, piece.position, size).then_some((i, piece.position))
+        })
     }
 
     /// Fait avancer les portes : le solide se déplace, l'image se rétracte par le bas.
@@ -581,6 +597,11 @@ impl Level {
             Origin::Outline(x, y) => (image.centroid.0 + x, image.centroid.1 + y),
         };
         match piece.shape {
+            Shape::Polygon { ref points, .. } => {
+                let min = points.iter().fold((f32::MAX, f32::MAX), |m, p| (m.0.min(p.0), m.1.min(p.1)));
+                let max = points.iter().fold((f32::MIN, f32::MIN), |m, p| (m.0.max(p.0), m.1.max(p.1)));
+                (min, max, (1.0, 1.0))
+            }
             Shape::Area { size: (w, h), stretch, scale } => {
                 let tiles = if stretch { (1.0, 1.0) } else { (w / scale / tw, h / scale / th) };
                 ((-w / 2.0, -h / 2.0), (w / 2.0, h / 2.0), tiles)
@@ -627,6 +648,25 @@ impl Level {
             let (a, b, tiles) = self.local_rect(p, image);
             let (s, c) = p.rotation.sin_cos();
             let parallax = 1.0 - LAYERS[p.layer].1;
+            if let Shape::Polygon { points, size } = &p.shape {
+                // TexturePolygon : triangles en éventail depuis le premier sommet.
+                let vertex = |&(lx, ly): &(f32, f32)| {
+                    let x = p.position.0 + lx * c - ly * s - camera.center.0 * parallax;
+                    let y = p.position.1 + lx * s + ly * c - camera.center.1 * parallax;
+                    Vertex {
+                        position: [x * camera.zoom * 2.0 / screen.0, -y * camera.zoom * 2.0 / screen.1],
+                        uv: [((lx + size.0 / 2.0) / size.0).abs(), ((ly + size.1 / 2.0) / size.1).abs()],
+                        color: p.color,
+                        mode: p.mode as u32,
+                    }
+                };
+                let corners: Vec<Vertex> = points.iter().map(vertex).collect();
+                for pair in corners.windows(2).skip(1) {
+                    let (a, b, d) = (corners[0], pair[0], pair[1]);
+                    quads.push((image.index, [a, b, d, d, d, d]));
+                }
+                continue;
+            }
             // cx et cy valent 0 ou 1 : les quatre coins.
             let corner = |cx: f32, cy: f32| {
                 let lx = a.0 + (b.0 - a.0) * cx;
