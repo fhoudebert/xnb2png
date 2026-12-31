@@ -1,9 +1,12 @@
 ## Améliorations
-lorsque l’on frappe avec la lance du bras gauche, le bras droit fait un moulinet à tort (tour complet au lieu d’un recul pour équilibrer le mouvement)
-une zone entièrement fermée devrait être noire (par ex sous la porte de la forêt d'artemis) : https://biscandine.fr/ap/artemis.png
 
-lorsque l’on descend une plateforme inclinée (pente noire) avec 'fleche bas+ espace', il faut insister plusieurs fois que ça marche
-dans la maison du chasseur, en haut à gauche, lorsque la tête touche le toit en pente , on devrait s'accroupir automatiquement pour ne pas se bloquer
-lorsque l’on maintient le déplacement dans une direction, on devrait accélérer pour courir
+Il faudrait pouvoir accélérer même en montant une pente
+Il ne faudrait pas que les murs craquelés puissent être utilisés comme des plateformes. Ils devraient passer au second plan par rapport aux murs en terme d’affichage   (mursCraqueles.png)
+De la même facon, il faudrait que les murs aient la priorité visuelle sur tout (portes,murs...)   (priorite.png)
+Il ne faudrait pas que le personnage soit en suspension si on le fait avancer sur un mur un tout petit peu incliné ou un bord   (appuisContreMur.png)
+Il ne faudrait pas que le personnage se hisse en ayant une sorte de saut si il n’est pas vraiment une plateforme   (sautPlateforme.png)
+Le personnage bug à tort quand il monte l’échelle du sanctuaire des nymphes   (grimper.png)
+On devrait pouvoir ramasser les fleches dans le sanctuaire des nymphes   (fleche.png) 
 
-dans la maison du chasseur, on pourrait afficher des info-bulles sur les portes ou les objects avec lesquels interagir : https://biscandine.fr/ap/chasseur.png
+
+
