@@ -162,16 +162,13 @@ pub fn bubble(
         (image, [q[0], q[1], q[2], q[2], q[1], q[3]])
     };
     let flat = [0.5, 0.5, 0.0, 0.0];
-    let border = 2.0 * scale.max(1.0);
-    let mut quads = vec![
-        quad(white, [left - border, top - border, w + 2.0 * border, h + 2.0 * border], flat, [0.75, 0.6, 0.3, 1.0]),
-        quad(white, [left, top, w, h], flat, [0.05, 0.04, 0.03, 1.0]),
-    ];
+    // Comme le jeu : un fond sombre translucide, sans cadre (couleurs prémultipliées).
+    let mut quads = vec![quad(white, [left, top, w, h], flat, [0.04, 0.035, 0.02, 0.65])];
     for (g, x) in letters {
         let [rx, ry, rw, rh] = g.rect;
         let at = [left + (8.0 + x + g.crop[0]) * scale, top + (4.0 + g.crop[1]) * scale, rw * scale, rh * scale];
         let uv = [rx / font.size.0, ry / font.size.1, rw / font.size.0, rh / font.size.1];
-        quads.push(quad(image, at, uv, [1.0; 4]));
+        quads.push(quad(image, at, uv, [1.0, 0.98, 0.85, 1.0]));
     }
     quads
 }

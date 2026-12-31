@@ -1,5 +1,6 @@
 //! Personnages immobiles d'un niveau et formes de collision, en coordonnées du monde.
 use crate::anim::{self, Animation};
+use crate::player::Player;
 use crate::equipment::Equipment;
 use crate::scene::{self, Frame};
 use crate::character::{self, find, player_color};
@@ -29,6 +30,8 @@ pub struct Placed {
     pub position: (f32, f32),
     pub facing_left: bool,
     pub skinfile: Option<String>,
+    /// CharacterState enregistré : UP, ONCHAIR, SITTING...
+    pub state: String,
     /// Largeur et hauteur du corps, en unités du monde.
     pub size: (f32, f32),
 }
@@ -38,7 +41,6 @@ const ART_GREEN: [f32; 3] = [64.0 / 255.0, 87.0 / 255.0, 53.0 / 255.0];
 
 struct Human {
     atlas_size: (f32, f32),
-    stand: Animation,
     straight: Animation,
     dict: tdict::TextureDictionary,
     image: usize,
@@ -62,7 +64,7 @@ fn human_assets(content: &Path, textures: &mut Vec<Texture>) -> Result<Human, Bo
     let atlas = xnb::read_texture(&fs::read(atlas)?)?;
     let atlas_size = (atlas.width as f32, atlas.height as f32);
     textures.push(atlas);
-    Ok(Human { atlas_size, stand: animation("base-stand.xnb")?, straight: animation("straight.xnb")?, dict, image })
+    Ok(Human { atlas_size, straight: animation("straight.xnb")?, dict, image })
 }
 
 /// Apparence d'un personnage.
@@ -70,6 +72,7 @@ struct Look {
     replacements: skin::Skin,
     color: [f32; 4],
     scale: f32,
+    items: Vec<String>,
 }
 
 fn look(content: &Path, assets: &Human, actor: &Placed, colors_xml: &str) -> Result<Look, String> {
@@ -89,7 +92,7 @@ fn look(content: &Path, assets: &Human, actor: &Placed, colors_xml: &str) -> Res
         .map(|xml| skin::human(&skin::parse(&xml), &assets.straight, &assets.dict))
         .unwrap_or_default();
     let [r, g, b] = player_color(colors_xml, &sheet.color).map_or(ART_GREEN, |c| c.map(|v| f32::from(v) / 255.0));
-    Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale })
+    Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale, items: sheet.items })
 }
 
 /// Dessine une pose (et le haut du corps superposé) avec l'équipement, comme DrawBone.
@@ -147,12 +150,71 @@ fn draw(assets: &Human, look: &Look, gear: &Equipment, main: &Frame, blend: Opti
     out
 }
 
-/// Animations du joueur ; celles qui manquent sont simplement ignorées.
-const HERO_ANIMATIONS: [&str; 19] = [
+/// Animations du joueur et des personnages ; celles qui manquent sont ignorées.
+const ANIMATIONS: [&str; 22] = [
     "base-stand", "walk", "run", "jump-up", "jump-down", "climb", "climb-idle", "crouch-idle", "crouch-walk",
     "idle", "idle-spear", "walk-spear", "torso-shield-block", "torso-shield-bash", "torso-meleethrust-charge",
     "torso-meleethrust-release", "torso-meleethrust-release-spear", "torso-meleethrust-charge-spear", "sprint",
+    "onchair_idle", "sitting_idle", "prone-back-idle",
 ];
+
+/// Un personnage non joueur, avec son apparence et ce qu'il porte.
+pub struct Npc {
+    pub spawn: Placed,
+    look: Look,
+    gear: Equipment,
+}
+
+impl Npc {
+    /// Animation de repos selon la posture, dans l'ordre de préférence.
+    fn rest(&self) -> [String; 3] {
+        let pose = match self.spawn.state.as_str() {
+            "ONCHAIR" => "onchair_idle".to_string(),
+            "SITTING" => "sitting_idle".to_string(),
+            "DEAD" | "GROUND" => "prone-back-idle".to_string(),
+            _ if !self.gear.style.is_empty() => format!("idle-{}", self.gear.style),
+            _ => "idle".to_string(),
+        };
+        [pose, "idle".to_string(), "base-stand".to_string()]
+    }
+}
+
+/// Les animations en cours des personnages d'un niveau.
+pub struct Crowd<'a> {
+    hero: &'a Hero,
+    players: Vec<Player<'a>>,
+}
+
+impl<'a> Crowd<'a> {
+    pub fn new(hero: &'a Hero, npcs: &[Npc]) -> Self {
+        let players = npcs
+            .iter()
+            .enumerate()
+            .map(|(i, npc)| {
+                let start = npc.rest().iter().find_map(|n| hero.animation(n)).unwrap_or(0);
+                let mut player = Player::new(&hero.anims, start);
+                // Décalage : tous ne respirent pas en même temps.
+                let duration = hero.anims[start].duration();
+                if duration > 0.0 {
+                    player.update((i as f32 * 0.37) % duration);
+                }
+                player
+            })
+            .collect();
+        Crowd { hero, players }
+    }
+
+    /// Avance de dt secondes et dessine tout le monde. `npcs` : la liste donnée à `new`.
+    pub fn draw(&mut self, dt: f32, npcs: &[Npc]) -> Vec<Fixed> {
+        let mut out = Vec::new();
+        for (player, npc) in self.players.iter_mut().zip(npcs) {
+            let (anim, k, local) = player.update(dt);
+            let frame = Frame { anim, k, poses: anim.world(k, &local) };
+            out.extend(draw(&self.hero.assets, &npc.look, &npc.gear, &frame, None, npc.spawn.position, npc.spawn.facing_left));
+        }
+        out
+    }
+}
 
 /// Le personnage « Player » du niveau, avec de quoi l'animer.
 pub struct Hero {
@@ -181,14 +243,14 @@ impl Hero {
     }
 }
 
-/// Les humains du niveau : le joueur à part, les autres debout.
+/// Les humains du niveau : le joueur à part, les autres avec leur équipement.
 pub fn humans(
     content: &Path,
     mut placed: Vec<Placed>,
     colors_xml: &str,
     textures: &mut Vec<Texture>,
     skipped: &mut impl FnMut(String),
-) -> (Vec<Fixed>, Option<Hero>) {
+) -> (Vec<Npc>, Option<Hero>) {
     let assets = match human_assets(content, textures) {
         Ok(a) => a,
         Err(e) => {
@@ -199,15 +261,32 @@ pub fn humans(
     let found = placed.iter().position(|p| p.class == "Player").map(|i| placed.remove(i));
     let in_level = found.is_some();
     let player = found.or_else(|| {
-        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, size: (3.5, 7.25) })
+        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (3.5, 7.25) })
     });
-    let (k, poses) = assets.stand.pose(0.0);
-    let mut others = Vec::new();
-    for actor in &placed {
-        match look(content, &assets, actor, colors_xml) {
+    let mut npcs = Vec::new();
+    for spawn in placed {
+        match look(content, &assets, &spawn, colors_xml) {
             Ok(look) => {
-                let frame = Frame { anim: &assets.stand, k, poses: poses.clone() };
-                others.extend(draw(&assets, &look, &Equipment::default(), &frame, None, actor.position, actor.facing_left));
+                // La première arme et le premier bouclier de la fiche.
+                let mut gear = Equipment::default();
+                for item in &look.items {
+                    let taken = gear.weapon.is_some() && gear.shield.is_some();
+                    let mut one = Equipment::default();
+                    match (!taken).then(|| one.equip(content, item, textures)) {
+                        Some(Ok(_)) => {
+                            if gear.weapon.is_none() {
+                                gear.style = one.style;
+                                gear.weapon = one.weapon;
+                            }
+                            if gear.shield.is_none() {
+                                gear.shield = one.shield;
+                                gear.shield_side = one.shield_side;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                npcs.push(Npc { spawn, look, gear });
             }
             Err(why) => skipped(why),
         }
@@ -219,9 +298,9 @@ pub fn humans(
             a.offset_hips(anim::HUMAN_HIP_OFFSET);
             Some(a)
         };
-        let (names, anims): (Vec<&str>, Vec<Animation>) = HERO_ANIMATIONS.iter().filter_map(|&n| Some((n, load(n)?))).unzip();
+        let (names, anims): (Vec<&str>, Vec<Animation>) = ANIMATIONS.iter().filter_map(|&n| Some((n, load(n)?))).unzip();
         // Les neuf premières sont indispensables.
-        let anims = (names.iter().take(9).eq(HERO_ANIMATIONS.iter().take(9))).then_some(anims);
+        let anims = (names.iter().take(9).eq(ANIMATIONS.iter().take(9))).then_some(anims);
         match (anims, look(content, &assets, &spawn, colors_xml)) {
             (Some(anims), Ok(look)) => Some(Hero { spawn, placed: in_level, anims, names, assets, look }),
             _ => {
@@ -230,7 +309,7 @@ pub fn humans(
             }
         }
     });
-    (others, hero)
+    (npcs, hero)
 }
 
 /// Forme de collision : contour fermé en pixels et sa couleur.

@@ -1,6 +1,6 @@
 //! Niveau immobile : brosses (Brushes.DrawBrush, UseTextureDictionary à false) et objets
 //! (OFunc.DrawGameObject) de Content/Levels/<nom>.xml.
-use crate::actors::{self, Fixed, Hero, Outline, Placed};
+use crate::actors::{self, Fixed, Hero, Npc, Outline, Placed};
 use crate::physics::{Kind, Polygon, Solid};
 use crate::character::{find, player_color};
 use crate::doors::{self, Door, Leads, Portal};
@@ -81,8 +81,8 @@ pub struct Level {
     /// Dans l'ordre de dessin.
     pieces: Vec<Piece>,
     images: HashMap<String, Image>,
-    /// Personnages, dessinés après le plan de jeu.
-    actors: Vec<Fixed>,
+    /// Personnages non joueurs, animés par actors::Crowd.
+    pub npcs: Vec<Npc>,
     /// Traits des formes de collision, dessinés en dernier sur demande.
     collisions: Vec<Fixed>,
     pub hero: Option<Hero>,
@@ -458,6 +458,7 @@ impl Level {
                     position,
                     facing_left: text(e, "FacingLeft") == Some("true"),
                     size: (w, h),
+                    state: text(e, "State").unwrap_or("UP").to_string(),
                     skinfile: text(e, "Skinfile").filter(|t| !t.is_empty()).map(|t| t.replace('\\', "/")),
                 });
                 continue;
@@ -525,7 +526,7 @@ impl Level {
             *parser.skipped.entry(format!("texture introuvable {}", piece.texture)).or_default() += 1;
         }
         let mut skipped = parser.skipped;
-        let (actors, hero) = {
+        let (npcs, hero) = {
             actors::humans(content, placed, &parser.colors_xml, &mut textures, &mut |what| {
                 *skipped.entry(what).or_default() += 1;
             })
@@ -533,7 +534,7 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, actors, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items })
+        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -690,7 +691,8 @@ impl Level {
             }
         }
         let overlay = if collisions { &self.collisions[..] } else { &[] };
-        for f in self.actors.iter().chain(overlay).chain(dynamic) {
+        // Les collisions passent sous ce qui bouge.
+        for f in overlay.iter().chain(dynamic) {
             let q = f.corners.map(|((x, y), (u, v))| Vertex {
                 position: [
                     (x - camera.center.0) * camera.zoom * 2.0 / screen.0,

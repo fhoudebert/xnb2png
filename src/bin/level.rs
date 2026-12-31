@@ -15,7 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
-use xnb2png::actors::Hero;
+use xnb2png::actors::{Crowd, Hero};
 use xnb2png::doors::{self, Leads};
 use xnb2png::equipment::{Equipment, Slot};
 use xnb2png::character::find;
@@ -34,6 +34,8 @@ struct Scene {
     gear: Equipment,
     /// Police des info-bulles et indice de sa texture.
     font: Option<(Font, usize)>,
+    /// Settings/Singleplayer.xml : nom affiché de chaque niveau.
+    maps: Vec<(String, String)>,
 }
 
 impl Scene {
@@ -55,7 +57,8 @@ impl Scene {
                 eprintln!("{e}");
             }
         }
-        let font = find(content, "font.xnb").and_then(|p| fs::read(p).ok()).and_then(|data| match font::read(&data) {
+        let maps = find(content, "Settings/Singleplayer.xml").and_then(|p| fs::read_to_string(p).ok()).map_or_else(Vec::new, |xml| map_names(&xml));
+        let font = find(content, "dialogueFont.xnb").or_else(|| find(content, "font.xnb")).and_then(|p| fs::read(p).ok()).and_then(|data| match font::read(&data) {
             Ok((font, texture)) => {
                 level.textures.push(texture);
                 Some((font, level.textures.len() - 1))
@@ -65,7 +68,7 @@ impl Scene {
                 None
             }
         });
-        Ok(Scene { name: name.to_string(), level, hero, gear, font })
+        Ok(Scene { name: name.to_string(), level, hero, gear, font, maps })
     }
 
     fn show(&self, gpu: &mut Gpu) {
@@ -78,8 +81,8 @@ impl Scene {
 /// Caméra de départ : tout le niveau, ou un gros plan sur le joueur.
 fn start(level: &Level, hero: Option<&Hero>, screen: (f32, f32), at_player: bool) -> Camera {
     match hero.filter(|h| at_player && h.placed) {
-        // Environ 27 unités de haut à l'écran.
-        Some(hero) => Camera { center: hero.spawn.position, zoom: screen.1 / (27.0 * level::UNIT) },
+        // Camera2D : zoom 1 sur un écran de 1080 lignes.
+        Some(hero) => Camera { center: hero.spawn.position, zoom: screen.1 / 1080.0 },
         None => level.fit(screen),
     }
 }
@@ -93,26 +96,39 @@ enum Action {
     Equipped,
 }
 
+/// Couples (fichier, nom affiché) des <Map> de Singleplayer.xml.
+fn map_names(xml: &str) -> Vec<(String, String)> {
+    let field = |block: &str, tag: &str| Some(block.split_once(&format!("<{tag}>"))?.1.split_once('<')?.0.trim().to_string());
+    xml.split("<Map>").skip(1).filter_map(|b| Some((field(b, "FileName")?, field(b, "Name")?))).collect()
+}
+
 /// Ce que ferait la touche d'action ici : texte de l'info-bulle et point désigné (pixels).
 fn hint(scene: &Scene, position: (f32, f32), size: (f32, f32), carried: &[String]) -> Option<(String, (f32, f32))> {
     let level = &scene.level;
     if let Some((_, at)) = level.door_at(position, size) {
-        return Some(("E : ouvrir".to_string(), at));
+        return Some(("E  Open".to_string(), at));
     }
     let item = level.items.iter().find(|i| doors::overlaps(position, size, i.position, i.size) && !carried.contains(&i.classfile));
     if let Some(item) = item {
         let above = (item.position.0, item.position.1 - item.size.1 / 2.0 * level::UNIT);
-        return Some((format!("E : prendre {}", item.name), above));
+        return Some((format!("E  Take {}", item.name), above));
     }
     let portal = level.portals.iter().find(|p| doors::overlaps(position, size, p.position, p.size))?;
+    // Textes du jeu (ApotheonGame).
     let text = if portal.sealed {
-        "Porte scellée"
+        "Sealed".to_string()
     } else if portal.locked {
-        "Porte verrouillée"
+        "Locked".to_string()
     } else {
-        "E : passer la porte"
+        match &portal.leads {
+            Leads::Level(to) => {
+                let name = scene.maps.iter().find(|(file, _)| file.eq_ignore_ascii_case(to)).map_or(to.as_str(), |m| &m.1);
+                format!("E  Enter {name}")
+            }
+            Leads::Here => "E  Use Censer".to_string(),
+        }
     };
-    Some((text.to_string(), (portal.position.0, portal.position.1 - portal.size.1 / 2.0 * level::UNIT)))
+    Some((text, (portal.position.0, portal.position.1 - portal.size.1 / 2.0 * level::UNIT)))
 }
 
 /// Ajoute l'info-bulle aux triangles de la scène.
@@ -297,6 +313,12 @@ fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
     if let Some(center) = center {
         camera.center = center;
     }
+    // Les autres personnages passent derrière le joueur.
+    if let Some(hero) = &scene.hero {
+        let mut all = Crowd::new(hero, &scene.level.npcs).draw(0.0, &scene.level.npcs);
+        all.append(&mut drawn);
+        drawn = all;
+    }
     let mut quads = scene.level.build(&camera, screen, options.collisions, &drawn);
     if let Some(center) = center {
         let hint = hint(&scene, center, body_size(&scene), &options.carried);
@@ -341,6 +363,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         // Le joueur est sorti de la scène : ramasser un objet la modifie.
         let hero = scene.hero.take();
         let mut play = hero.as_ref().filter(|h| options.playing && h.placed).and_then(Play::new);
+        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &scene.level.npcs));
         let mut camera: Option<Camera> = None;
         let (mut accumulator, mut jump, mut action) = (0.0_f32, false, false);
         let mut last = Instant::now();
@@ -416,6 +439,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                     dynamic = hero.standing(&scene.gear);
                 }
             }
+            if let Some(crowd) = &mut crowd {
+                let mut all = crowd.draw(dt, &scene.level.npcs);
+                all.append(&mut dynamic);
+                dynamic = all;
+            }
             let zoom = i8::from(held(Scancode::PageUp)) - i8::from(held(Scancode::PageDown));
             view.zoom = (view.zoom * 2.0_f32.powf(f32::from(zoom) * dt)).clamp(0.02, 8.0);
 
@@ -451,7 +479,6 @@ fn run() -> Result<(), Box<dyn Error>> {
             // Niveau absent : on reste où l'on est.
             Err(e) => {
                 eprintln!("Impossible d'ouvrir {to} : {e}");
-                drop(play);
                 scene.hero = hero;
             }
         }

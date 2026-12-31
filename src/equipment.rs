@@ -65,7 +65,14 @@ impl Equipment {
                 self.shield = Some(load(texture).ok_or_else(|| format!("texture introuvable : {texture}"))?);
                 self.shield_side = load(&format!("{texture}-b"));
             }
-            Slot::Ranged => {}
+            // Arme à distance : la munition dans une main, ShieldTexture (l'arc) dans l'autre.
+            Slot::Ranged => {
+                self.weapon = load(texture);
+                if let Some(bow) = class.text("ShieldTexture") {
+                    self.shield = load(bow);
+                    self.shield_side = None;
+                }
+            }
         }
         Ok(slot)
     }
