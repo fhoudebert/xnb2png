@@ -5,7 +5,7 @@
 //! Haut et Bas pour escalader, Bas + Espace pour descendre d'une plateforme, E pour les portes et
 //! pour ramasser, J pour frapper (Haut ou Bas orientent le coup), K pour lever le bouclier,
 //! tenir J avec un arc, un javelot ou une bombe pour viser (Haut, Bas) et relâcher pour tirer,
-//! I pour lancer l'arme en main, 1 armes, 2 flèches, 3 bombes, 4 fioles, C pour fabriquer, Q pour changer de bouclier, F pour boire un nectar. L : éclairage.
+//! I pour lancer l'arme en main, 1 armes, 2 flèches, 3 bombes, 4 fioles, C pour fabriquer, V pour choisir l'armure visible, Q pour changer de bouclier, F pour boire un nectar. L : éclairage.
 #[path = "../gpu.rs"]
 #[allow(dead_code)]
 mod gpu;
@@ -20,7 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
-use xnb2png::actors::{Fixed, Hero, Npc};
+use xnb2png::actors::{self, Fixed, Hero, Npc};
 use xnb2png::crowd::Crowd;
 use xnb2png::doors::{self, Leads};
 use xnb2png::equipment::Equipment;
@@ -34,6 +34,7 @@ use xnb2png::loot::{Gain, Loot, Spill};
 use xnb2png::physics::{Vec2, STEP};
 use xnb2png::scene::{Mode, Vertex};
 use xnb2png::shots::Shots;
+use xnb2png::skin::Skin;
 use xnb2png::trade::{self, Catalog, Desk, Offer, Panel, Purse};
 use xnb2png::xnb;
 
@@ -52,9 +53,18 @@ struct Keep {
     purse: Purse,
     /// Secondes d'effet qui restent aux fioles.
     potions: [f32; 3],
+    /// Points d'armure ; None pour une armure entière.
+    armor: Option<f32>,
 }
 
 const POTIONS: [Potion; 3] = [Potion::Power, Potion::Dexterity, Potion::Ward];
+
+/// Un marchand : son nom, ses marchandises et, pour un armurier, le niveau le plus haut qu'il vend.
+struct Shop {
+    name: String,
+    sells: Vec<Offer>,
+    armorer: Option<u32>,
+}
 
 /// Un niveau chargé, avec son joueur à part pour pouvoir modifier les portes.
 struct Scene {
@@ -78,7 +88,9 @@ struct Scene {
     /// Marchandises entamées, par rang du marchand.
     stocks: HashMap<usize, Vec<Offer>>,
     /// Nom et marchandises de chaque personnage (les personnages sortent de la scène en jeu).
-    shops: Vec<(String, Vec<Offer>)>,
+    shops: Vec<Shop>,
+    /// Habillage de chaque pièce d'armure.
+    skins: HashMap<String, Skin>,
     /// Boutique, atelier ou coffre ouvert.
     panel: Option<Panel>,
     /// Dernier message, et le temps qu'il reste affiché.
@@ -122,8 +134,9 @@ impl Scene {
         let spills: Vec<Spill> = level.spills().cloned().chain(level.npcs.iter().map(Npc::spill)).collect();
         let color = hero.as_ref().map_or([1.0; 4], Hero::color);
         let loot = Loot::load(content, name, &spills, color, &mut level.textures, seed);
-        let shops = level.npcs.iter().map(|n| (n.look.name.clone(), n.look.sells.clone())).collect();
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, catalog: Catalog::default(), stocks: HashMap::new(), panel: None, note: (String::new(), 0.0), shield_key: "Q".to_string() };
+        let shops = level.npcs.iter().map(|n| Shop { name: n.look.name.clone(), sells: n.look.sells.clone(), armorer: n.look.armorer }).collect();
+        let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks: HashMap::new(), panel: None, note: (String::new(), 0.0), shield_key: "Q".to_string() };
         scene.equip(content, bag);
         Ok(scene)
     }
@@ -167,6 +180,7 @@ impl Scene {
         if let Some(guard) = &mut self.gear.guard {
             guard.strength = bag.shield().strengths[0];
         }
+        self.gear.skin = bag.worn().filter_map(|w| self.skins.get(w)).flatten().map(|(k, v)| (k.clone(), v.clone())).collect();
         self.level.textures.len() > before
     }
 
@@ -180,11 +194,12 @@ impl Scene {
         quads.extend(hud.trajectory(&play.trajectory(&self.level.solids), camera, screen));
         quads.extend(hud.draw(&play.fighter, &keep.bag, &keep.purse, &self.shield_key, fades, screen));
         if let Some(panel) = &self.panel {
-            let shop = self.shops.get(panel.owner).map_or("", |s| &s.0);
+            let shop = self.shops.get(panel.owner).map_or("", |s| &s.name);
             let (title, help) = match panel.desk {
                 Desk::Buy => (shop, "Haut, Bas : choisir   Entrée : acheter   Tab : vendre   Échap : fermer"),
                 Desk::Sell => (shop, "Haut, Bas : choisir   Entrée : vendre   Tab : acheter   Échap : fermer"),
                 Desk::Craft => ("Fabrication", "Haut, Bas : choisir   Entrée : fabriquer   Échap : fermer"),
+                Desk::Wear => ("Armures", "Haut, Bas : choisir   Entrée : montrer cette pièce   Échap : fermer"),
                 Desk::Chest => ("Coffre", "Haut, Bas : choisir   Entrée : prendre   Échap : fermer"),
             };
             quads.extend(hud.panel(panel, title, help, &self.catalog, &keep.bag, &keep.purse, screen));
@@ -343,6 +358,7 @@ fn receive(play: &mut Play, keep: &mut Keep, fades: &mut Fades, gain: Gain) {
             fades.coins = 5.0;
         }
         Gain::Meal(heal) => play.fighter.health = (play.fighter.health + heal).min(play.fighter.max_health.max(play.fighter.health)),
+        Gain::Mend(n) => play.fighter.armor += n,
         Gain::Ware(ware, count) => keep.bag.add(ware, count),
     }
 }
@@ -351,19 +367,30 @@ fn receive(play: &mut Play, keep: &mut Keep, fades: &mut Fades, gain: Gain) {
 fn use_item(scene: &mut Scene, play: &mut Play, bag: &mut Inventory) -> bool {
     let ware = bag.weapon().ware.clone();
     let used = if let Some((potion, seconds)) = ware.potion {
-        let sipped = play.fighter.sip();
+        let sipped = play.fighter.handle("torso-item-drink");
         if sipped {
             play.fighter.enchant(potion, seconds);
         }
         sipped
     } else if ware.heal > 0.0 {
         play.fighter.drink(ware.heal)
+    } else if ware.mend > 0.0 {
+        mend(play, ware.mend)
     } else {
         scene.say(&format!("{} : effet pas encore porté", ware.name));
         false
     };
     if used {
         bag.remove(&ware.classfile, 1);
+    }
+    used
+}
+
+/// Répare l'armure, si elle en a besoin et que les mains sont libres.
+fn mend(play: &mut Play, points: f32) -> bool {
+    let used = play.fighter.armor < play.fighter.max_armor && play.fighter.handle("torso-item-repair");
+    if used {
+        play.fighter.armor += points;
     }
     used
 }
@@ -382,17 +409,23 @@ enum Press {
 
 /// Ouvre la boutique du marchand de rang `who`, pour acheter ou pour vendre.
 fn open_shop(content: &Path, scene: &mut Scene, keep: &Keep, who: usize, desk: Desk) {
-    let Some((_, sells)) = scene.shops.get(who) else { return };
+    let Some(Shop { sells, armorer, .. }) = scene.shops.get(who) else { return };
+    if armorer.is_some() {
+        scene.catalog.learn_armors(content);
+    }
     for offer in sells {
         scene.catalog.learn(content, &offer.classfile);
     }
     for stack in &keep.bag.stacks {
         scene.catalog.learn(content, &stack.ware.classfile);
     }
-    let offers = scene.stocks.get(&who).unwrap_or(sells);
+    let mut offers = scene.stocks.get(&who).unwrap_or(sells).clone();
+    if let Some(most) = armorer {
+        offers = scene.catalog.next_armors(&keep.bag, *most);
+    }
     let panel = match desk {
         Desk::Sell => Panel::sell(&keep.bag, &scene.catalog, who),
-        _ => Panel::new(Desk::Buy, trade::stock(offers, &scene.catalog, &keep.purse), who),
+        _ => Panel::new(Desk::Buy, trade::stock(&offers, &scene.catalog, &keep.purse), who),
     };
     if panel.offers.is_empty() && desk != Desk::Sell {
         scene.say("Nothing to buy");
@@ -408,6 +441,17 @@ fn open_craft(content: &Path, scene: &mut Scene, keep: &Keep) {
     scene.panel = Some(Panel::craft(&keep.purse));
 }
 
+fn open_wardrobe(content: &Path, scene: &mut Scene, keep: &Keep) {
+    let panel = Panel::wardrobe(&keep.bag);
+    if panel.offers.is_empty() {
+        return scene.say("Aucune pièce d'armure");
+    }
+    for offer in &panel.offers {
+        scene.catalog.learn(content, &offer.classfile);
+    }
+    scene.panel = Some(panel);
+}
+
 /// LockboxInteract : crochète s'il le faut, puis montre ce que contient le coffre.
 fn open_chest(content: &Path, scene: &mut Scene, keep: &mut Keep, i: usize) {
     let (id, locked, sealed) = (scene.level.chests[i].id(), scene.level.chests[i].locked, scene.level.chests[i].sealed);
@@ -420,11 +464,14 @@ fn open_chest(content: &Path, scene: &mut Scene, keep: &mut Keep, i: usize) {
         }
         scene.level.chests[i].locked = false;
     }
-    let names = scene.level.chests[i].contents.clone().unwrap_or_else(|| scene.loot.lockbox());
+    let names = scene.level.chests[i].contents.clone().unwrap_or_else(|| {
+        scene.catalog.learn_armors(content);
+        scene.loot.lockbox(&scene.catalog.next_armors(&keep.bag, u32::MAX))
+    });
     let mut offers: Vec<Offer> = Vec::new();
     for name in names {
         if !scene.catalog.learn(content, &name) {
-            // Armures et clés ne se portent pas encore.
+            // Les clés ne se portent pas encore.
             continue;
         }
         let classfile = xnb2png::inventory::path(&name);
@@ -490,9 +537,15 @@ fn press(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fa
             if let Some(deal) = panel.choose(&scene.catalog, &mut keep.bag, &mut keep.purse) {
                 scene.say(&deal.text);
                 if deal.done {
-                    match panel.desk {
-                        Desk::Buy => _ = scene.stocks.insert(panel.owner, panel.offers.clone()),
-                        Desk::Chest => store(scene, panel.owner, &panel.offers),
+                    let armorer = scene.shops.get(panel.owner).and_then(|s| s.armorer);
+                    match (panel.desk, armorer) {
+                        // La pièce suivante remplace celle que l'on vient d'acheter.
+                        (Desk::Buy, Some(most)) => {
+                            panel.offers = scene.catalog.next_armors(&keep.bag, most);
+                            panel.select(panel.at);
+                        }
+                        (Desk::Buy, None) => _ = scene.stocks.insert(panel.owner, panel.offers.clone()),
+                        (Desk::Chest, _) => store(scene, panel.owner, &panel.offers),
                         _ => {}
                     }
                     reload = dress(content, scene, play, &keep.bag);
@@ -518,8 +571,8 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         if matches!(panel.desk, Desk::Buy | Desk::Sell) {
             fades.coins = 5.0;
         }
-        // L'atelier suspend le jeu ; devant un marchand ou un coffre, il continue sans nous.
-        if panel.desk == Desk::Craft {
+        // L'atelier et la garde-robe suspendent le jeu ; devant un marchand ou un coffre, il continue sans nous.
+        if matches!(panel.desk, Desk::Craft | Desk::Wear) {
             return false;
         }
         input = Input::default();
@@ -542,7 +595,7 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
     }
     scene.level.animate(STEP);
     fades.update();
-    keep.health = Some(play.fighter.health);
+    (keep.health, keep.armor) = (Some(play.fighter.health), Some(play.fighter.armor));
     keep.potions = POTIONS.map(|p| play.fighter.left(p));
     if play.using && use_item(scene, play, &mut keep.bag) {
         return dress(content, scene, play, &keep.bag);
@@ -569,6 +622,7 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
 fn dress(content: &Path, scene: &mut Scene, play: &mut Play, bag: &Inventory) -> bool {
     let changed = scene.equip(content, bag);
     play.gear = scene.gear.clone();
+    play.fighter.outfit(bag.max_armor());
     (play.held, play.spent) = (bag.held(), false);
     changed
 }
@@ -580,7 +634,15 @@ fn cycle(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fa
     !play.fighter.busy() && keep.bag.cycle(tab) && dress(content, scene, play, &keep.bag)
 }
 
+/// « Use Nectar » : un nectar si l'on est blessé, sinon une trousse pour l'armure.
 fn drink(play: &mut Play, bag: &mut Inventory) {
+    if bag.nectar().is_none() || play.fighter.health >= play.fighter.max_health {
+        let kit = bag.stacks.iter().position(|s| s.ware.mend > 0.0);
+        if let Some(i) = kit.filter(|&i| mend(play, bag.stacks[i].ware.mend)) {
+            bag.spend(i);
+        }
+        return;
+    }
     if let Some((i, heal)) = bag.nectar() {
         if play.fighter.drink(heal) {
             bag.spend(i);
@@ -718,6 +780,8 @@ fn enter<'a>(hero: &'a Hero, scene: &Scene, keep: &Keep) -> Option<Play<'a>> {
     let mut play = Play::new(hero)?;
     play.gear = scene.gear.clone();
     play.held = keep.bag.held();
+    play.fighter.outfit(keep.bag.max_armor());
+    play.fighter.armor = keep.armor.unwrap_or(play.fighter.armor);
     if let Some(health) = keep.health {
         play.fighter.health = health;
     }
@@ -738,7 +802,7 @@ struct Shot {
 
 /// Rejoue « action:durée,... » (left, right, up, down, walk, jump, use, shield, attack, throw, hold,
 /// weapon, arrows, bombs, guard, drink, wait). « throw » tient la touche de lancer, « attack+hold »
-/// celle d'attaque. « @dx;dy » vise à la souris, en unités depuis le joueur. Dans une liste : craft, next,
+/// celle d'attaque. « @dx;dy » vise à la souris, en unités depuis le joueur. Listes : craft, wear, next,
 /// prev, ok, tab, close.
 fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error>> {
     let script = options.script.as_deref().unwrap_or("wait:1");
@@ -783,6 +847,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                         "bombs" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Bombs),
                         "item" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Item),
                         "craft" => open_craft(content, &mut scene, &keep),
+                        "wear" => open_wardrobe(content, &mut scene, &keep),
                         "next" | "prev" | "ok" | "tab" | "close" => {
                             let geste = match action {
                                 "next" => Press::Step(1),
@@ -816,8 +881,8 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
             }
             let p = play.body.position;
             println!(
-                "{part} -> x {:.2} y {:.2} sol {} mur {} santé {:.1} endurance {:.2} bouclier {:.1} pièces {}",
-                p.0, p.1, play.on_ground(), play.on_wall(), play.fighter.health, play.fighter.stamina, play.gear.guard.map_or(0.0, |g| g.strength), keep.purse.coins
+                "{part} -> x {:.2} y {:.2} sol {} mur {} santé {:.1} endurance {:.2} bouclier {:.1} pièces {} armure {:.1}/{}",
+                p.0, p.1, play.on_ground(), play.on_wall(), play.fighter.health, play.fighter.stamina, play.gear.guard.map_or(0.0, |g| g.strength), keep.purse.coins, play.fighter.armor, play.fighter.max_armor
             );
             if travel.is_some() {
                 break;
@@ -937,7 +1002,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         let mut fades = Fades::default();
         let mut camera: Option<Camera> = None;
         let (mut accumulator, mut jump, mut action, mut attack, mut throw) = (0.0_f32, false, false, false, false);
-        let (mut switch, mut thirsty, mut craft) = (None, false, false);
+        let (mut switch, mut thirsty, mut craft, mut wardrobe) = (None, false, false, false);
         let mut presses: Vec<Press> = Vec::new();
         // Souris : position (pixels), mouvement à venir, et qui commande, d'elle ou du clavier.
         let (mut pointer, mut moved, mut swipe, mut mouse) = ((0.0_f32, 0.0_f32), (0.0_f32, 0.0_f32), 0.0_f32, false);
@@ -967,10 +1032,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                         Scancode::Down | Scancode::S => presses.push(Press::Step(1)),
                         Scancode::Return | Scancode::KpEnter | Scancode::E => presses.push(Press::Confirm),
                         Scancode::Tab => presses.push(Press::Swap),
-                        Scancode::Escape | CRAFT => presses.push(Press::Close),
+                        Scancode::Escape | CRAFT | Scancode::V => presses.push(Press::Close),
                         _ => {}
                     },
                     Event::KeyDown { scancode: Some(CRAFT), repeat: false, .. } => craft = true,
+                    Event::KeyDown { scancode: Some(Scancode::V), repeat: false, .. } => wardrobe = true,
                     Event::KeyDown { scancode: Some(Scancode::Space), repeat: false, .. } => jump = true,
                     Event::KeyDown { scancode: Some(Scancode::E), repeat: false, .. } => action = true,
                     Event::KeyDown { scancode: Some(Scancode::J), repeat: false, .. } => (attack, mouse) = (true, false),
@@ -1007,6 +1073,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             if let Some(play) = &mut play {
                 if std::mem::take(&mut craft) && play.fighter.alive() {
                     open_craft(content, &mut scene, &keep);
+                }
+                if std::mem::take(&mut wardrobe) && play.fighter.alive() {
+                    open_wardrobe(content, &mut scene, &keep);
                 }
                 let wheel = std::mem::take(&mut wheel);
                 if let Some(panel) = &scene.panel {
@@ -1150,7 +1219,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         let loaded = match &next {
             Some((to, door)) => Scene::load(content, to, Some((&scene.name, door)), &keep.bag, seed()).map(|s| (s, Some((scene.name.clone(), door.clone())))),
             None => {
-                keep = Keep { health: None, ..entry.1.clone() };
+                keep = Keep { health: None, armor: None, ..entry.1.clone() };
                 let from = entry.0.as_ref().map(|(level, door)| (level.as_str(), door.as_str()));
                 Scene::load(content, &scene.name, from, &keep.bag, seed()).map(|s| (s, entry.0.clone()))
             }

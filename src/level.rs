@@ -556,7 +556,8 @@ impl Parser<'_> {
         let flag = |name| text(e, name) == Some("true");
         let coins = class.number("CoinAmount").is_some_and(|n| n > 0.0);
         let meal = class.flag("UseOnPickup") && class.number("HealthAmount").is_some_and(|n| n > 0.0);
-        let wearable = (inventory::collectable(class) || coins || meal) && layer == GAME;
+        let mends = class.flag("UseOnPickup") && class.number("ArmorAmount").is_some_and(|n| n > 0.0);
+        let wearable = (inventory::collectable(class) || coins || meal || mends) && layer == GAME;
         let contents: Vec<String> = child(e, "ObjectsContained").into_iter().flat_map(|o| o.children()).filter_map(|s| s.text()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect();
         let bounds = {
             let (s, c) = rotation.sin_cos();

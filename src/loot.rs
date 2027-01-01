@@ -6,6 +6,7 @@ use crate::inventory::{self, Inventory, Ware};
 use crate::level::UNIT;
 use crate::objects;
 use crate::physics::{support, Solid, Vec2, GRAVITY, STEP};
+use crate::trade::Offer;
 use crate::xnb::Texture;
 use roxmltree::Document;
 use std::collections::HashMap;
@@ -25,6 +26,8 @@ pub enum Gain {
     Coins(i32),
     /// UseOnPickup : nourriture avalée sur-le-champ.
     Meal(f32),
+    /// Morceau d'armure : il répare celle que l'on porte.
+    Mend(f32),
     Ware(Ware, usize),
 }
 
@@ -35,6 +38,7 @@ impl Gain {
         let gain = match (class.number("CoinAmount"), class.number("HealthAmount").filter(|_| class.flag("UseOnPickup"))) {
             (Some(n), _) if n > 0.0 => Gain::Coins(n as i32),
             (_, Some(heal)) if heal > 0.0 => Gain::Meal(heal),
+            _ if class.flag("UseOnPickup") && class.number("ArmorAmount").is_some_and(|n| n > 0.0) => Gain::Mend(class.number("ArmorAmount")?),
             _ => {
                 let (ware, count) = Ware::load(content, classfile)?;
                 Gain::Ware(ware, count)
@@ -193,7 +197,7 @@ impl Loot {
             if kinds.contains_key(&name) {
                 continue;
             }
-            // Ce qui ne se ramasse pas encore (armure) n'est pas lâché.
+            // Ce qui ne se ramasse pas encore n'est pas lâché.
             let Some((gain, touch)) = Gain::load(content, &name) else { continue };
             let Some(class) = objects::load_class(content, &name) else { continue };
             let texture = class.text("OutOfHandTexture").or(class.text("Texture"));
@@ -220,9 +224,15 @@ impl Loot {
     }
 
     /// Contenu d'un coffre que le niveau laisse au hasard (LockboxInteract).
-    pub fn lockbox(&mut self) -> Vec<String> {
-        let dice = &mut self.dice;
-        self.tables.lockbox.iter().filter(|l| !l.is_empty()).map(|l| l[dice.below(l.len())].clone()).collect()
+    /// `armors` : les prochaines pièces d'armure, une fois sur deux au village près, où il n'y a que cela.
+    pub fn lockbox(&mut self, armors: &[Offer]) -> Vec<String> {
+        let (village, dice) = (self.village, &mut self.dice);
+        let plate = (!armors.is_empty() && (village || dice.roll() < 0.5)).then(|| armors[dice.below(armors.len())].classfile.clone());
+        if village {
+            return plate.into_iter().collect();
+        }
+        let drawn = self.tables.lockbox.iter().filter(|l| !l.is_empty()).map(|l| l[dice.below(l.len())].clone());
+        plate.into_iter().chain(drawn).collect()
     }
 
     /// Un pas : chute, puis ramassage de ce que touche le joueur (centre et taille de son corps).

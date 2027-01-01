@@ -152,7 +152,7 @@ impl<'a> Crowd<'a> {
     /// Le marchand à portée de voix : son rang et le point au-dessus de lui (pixels).
     pub fn merchant(&self, player: Vec2) -> Option<(usize, (f32, f32))> {
         let near = self.foes.iter().zip(self.npcs).position(|(f, n)| {
-            !n.look.sells.is_empty() && !f.angry && f.fighter.alive() && (f.position.0 - player.0).abs() < 6.0 && (f.position.1 - player.1).abs() < 4.0
+            (!n.look.sells.is_empty() || n.look.armorer.is_some()) && !f.angry && f.fighter.alive() && (f.position.0 - player.0).abs() < 6.0 && (f.position.1 - player.1).abs() < 4.0
         })?;
         let (x, y) = self.foes[near].position;
         Some((near, (x * UNIT, (y - self.npcs[near].spawn.size.1 / 2.0) * UNIT)))

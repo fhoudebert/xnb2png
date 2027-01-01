@@ -6,11 +6,12 @@ use crate::scene::{self, Frame};
 use crate::character::{self, find, player_color, Traits};
 use crate::level::UNIT;
 use crate::loot::Spill;
-use crate::trade::Offer;
-use crate::objects::dotnet_random;
+use crate::trade::{self, Offer};
+use crate::objects::{self, dotnet_random};
 use crate::scene::Mode;
 use crate::xnb::{self, Texture};
 use crate::{skin, tdict};
+use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 use std::path::Path;
@@ -79,6 +80,8 @@ pub struct Look {
     /// Boutique : nom et marchandises ; vide pour les autres.
     pub name: String,
     pub sells: Vec<Offer>,
+    /// Armurier : niveau le plus haut qu'il vend.
+    pub armorer: Option<u32>,
     habit: Option<String>,
     items: Vec<String>,
     traits: Traits,
@@ -104,7 +107,17 @@ fn look(content: &Path, assets: &Human, actor: &Placed, colors_xml: &str) -> Res
     // Ce que donne le niveau passe d'abord ; les tirages aussi dépendent de l'identifiant.
     let drawn = sheet.choices.iter().enumerate().map(|(i, list)| list[dotnet_random(actor.id.wrapping_add(i as i32 + 1), list.len())].clone());
     let items = actor.items.iter().cloned().chain(sheet.items).chain(drawn).filter(|n| !n.is_empty()).collect();
-    Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale, name: sheet.name, sells: sheet.sells, habit: sheet.habit, items, traits: sheet.traits })
+    Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale, name: sheet.name, sells: sheet.sells, armorer: sheet.armorer, habit: sheet.habit, items, traits: sheet.traits })
+}
+
+/// Habillage de chaque pièce d'armure (ArmorSkin), par classe.
+pub fn armor_skins(content: &Path, assets: &Human) -> HashMap<String, skin::Skin> {
+    let skin = |name: &str| {
+        let file = objects::load_class(content, name)?.text("ArmorSkin")?.to_string();
+        let xml = fs::read_to_string(find(content, &format!("Skins/Armor/{file}.xml"))?).ok()?;
+        Some(skin::human(&skin::parse(&xml), &assets.straight, &assets.dict))
+    };
+    trade::armors(content).into_iter().filter_map(|name| Some((name.clone(), skin(&name)?))).collect()
 }
 
 /// Dessine une pose (et le haut du corps superposé) avec l'équipement, comme DrawBone.
@@ -113,7 +126,7 @@ pub fn draw(assets: &Human, look: &Look, gear: &Equipment, stance: &Stance, posi
     let mirror = if facing_left { -1.0 } else { 1.0 };
     let mut out = Vec::new();
     for (texture, bone, pose) in scene::compose(&stance.main, stance.blend.as_ref()) {
-        let name = look.replacements.get(texture).map_or(texture, String::as_str);
+        let name = gear.skin.get(texture).or_else(|| look.replacements.get(texture)).map_or(texture, String::as_str);
         if matches!(name, "skirt-top" | "skirt-bottom") {
             continue;
         }
@@ -206,7 +219,7 @@ pub fn limbs<'a>(assets: &Human, look: &Look, stance: &Stance<'a>, position: (f3
 }
 
 /// Animations du joueur et des personnages ; celles qui manquent sont ignorées.
-const ANIMATIONS: [&str; 67] = [
+const ANIMATIONS: [&str; 68] = [
     "base-stand", "walk", "run", "jump-up", "jump-down", "climb", "climb-idle", "crouch-idle", "crouch-walk",
     "idle", "idle-spear", "walk-spear", "torso-shield-block", "torso-shield-bash", "torso-meleethrust-charge",
     "torso-meleethrust-release", "torso-meleethrust-release-spear", "torso-meleethrust-charge-spear", "sprint",
@@ -218,7 +231,7 @@ const ANIMATIONS: [&str; 67] = [
     "idle-sling", "walk-sling",
     "walkback", "runback", "runback-bow", "runback-hands", "jumpback-up", "jumpback-down", "walkback-combat",
     "merchant-idle-apothecary", "merchant-idle-hammer", "merchant-idle-weaponpose", "merchant-idle-weaponsharpen",
-    "torso-blockstun", "torso-item-drink", "death-quick01", "death-quick02",
+    "torso-blockstun", "torso-item-drink", "torso-item-repair", "death-quick01", "death-quick02",
     "torso-meleeup-charge", "torso-meleeup-release", "torso-meleeup-charge-hands", "torso-meleeup-release-hands",
     "torso-meleedown-charge", "torso-meleedown-release", "torso-meleedown-charge-hands", "torso-meleedown-release-hands",
 ];
