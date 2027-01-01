@@ -19,6 +19,7 @@ pub mod save;
 pub mod scene;
 pub mod loot;
 pub mod memory;
+pub mod sentry;
 pub mod shots;
 pub mod trade;
 pub mod skin;

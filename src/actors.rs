@@ -10,7 +10,7 @@ use crate::trade::{self, Line, Offer};
 use crate::objects::{self, dotnet_random};
 use crate::scene::Mode;
 use crate::xnb::{self, Texture};
-use crate::{skin, tdict};
+use crate::{sentry, skin, tdict};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
@@ -23,6 +23,8 @@ pub struct Fixed {
     pub corners: [((f32, f32), (f32, f32)); 4],
     pub color: [f32; 4],
     pub mode: Mode,
+    /// Dessiné sous le décor du plan GAME : le sol cache ce qui s'y enfonce.
+    pub under: bool,
 }
 
 /// Personnage tel qu'enregistré dans le niveau.
@@ -37,6 +39,8 @@ pub struct Placed {
     pub state: String,
     /// Largeur et hauteur du corps, en unités du monde.
     pub size: (f32, f32),
+    /// Rotation du corps : les sentinelles se fixent aussi aux murs et aux plafonds.
+    pub rotation: f32,
     /// StartingObjects : ce que le niveau lui donne.
     pub items: Vec<String>,
     /// Respawn : mort, il revient.
@@ -53,18 +57,45 @@ pub struct Human {
     image: usize,
 }
 
-fn human_assets(content: &Path, textures: &mut Vec<Texture>) -> Result<Human, Box<dyn Error>> {
-    let folder = ["Animation/Human", "Animations/Human", "Human"]
-        .iter()
-        .find_map(|f| find(content, f))
-        .ok_or("animations humaines introuvables dans Content")?;
+/// Nature d'un personnage : elle choisit ses animations et son dessin.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Human,
+    Sentry,
+}
+
+impl Kind {
+    fn folder(self, content: &Path) -> Option<std::path::PathBuf> {
+        let name = if self == Kind::Human { "Human" } else { "sentry" };
+        ["Animation/", "Animations/", ""].iter().find_map(|f| find(content, &format!("{f}{name}")))
+    }
+
+    fn hips(self) -> (f32, f32) {
+        if self == Kind::Human { anim::HUMAN_HIP_OFFSET } else { sentry::HIP_OFFSET }
+    }
+}
+
+/// Les animations qui existent, avec leur nom.
+fn animations(content: &Path, kind: Kind, names: &[&'static str]) -> (Vec<&'static str>, Vec<Animation>) {
+    let folder = kind.folder(content);
+    let load = |n: &str| {
+        let mut a = anim::read(&fs::read(find(folder.as_deref()?, &format!("{n}.xnb"))?).ok()?).ok()?;
+        a.offset_hips(kind.hips());
+        Some(a)
+    };
+    names.iter().filter_map(|&n| Some((n, load(n)?))).unzip()
+}
+
+fn assets(content: &Path, kind: Kind, textures: &mut Vec<Texture>) -> Result<Human, Box<dyn Error>> {
+    let folder = kind.folder(content).ok_or("animations introuvables dans Content")?;
     let animation = |name: &str| -> Result<Animation, Box<dyn Error>> {
         let path = find(&folder, name).ok_or_else(|| format!("introuvable : {name}"))?;
         let mut a = anim::read(&fs::read(path)?)?;
-        a.offset_hips(anim::HUMAN_HIP_OFFSET);
+        a.offset_hips(kind.hips());
         Ok(a)
     };
-    let path = find(content, "tdict_packed_human_dict.xnb").ok_or("tdict_packed_human_dict.xnb introuvable")?;
+    let file = if kind == Kind::Human { "tdict_packed_human_dict.xnb" } else { "tdict_packed_sentry_dict.xnb" };
+    let path = find(content, file).ok_or_else(|| format!("{file} introuvable"))?;
     let dict = tdict::read(&fs::read(path)?)?;
     let atlas = find(content, &format!("{}.xnb", dict.atlas)).ok_or("atlas des personnages introuvable")?;
     let image = textures.len();
@@ -76,6 +107,7 @@ fn human_assets(content: &Path, textures: &mut Vec<Texture>) -> Result<Human, Bo
 
 /// Apparence d'un personnage.
 pub struct Look {
+    pub kind: Kind,
     replacements: skin::Skin,
     color: [f32; 4],
     scale: f32,
@@ -91,27 +123,32 @@ pub struct Look {
     traits: Traits,
 }
 
-fn look(content: &Path, assets: &Human, actor: &Placed, colors_xml: &str) -> Result<Look, String> {
+fn look(content: &Path, assets: &Human, sentry: Option<&Kit>, actor: &Placed, colors_xml: &str) -> Result<Look, String> {
     let characters = find(content, "Characters");
     let sheet = match characters.as_deref().map(|dir| character::load(dir, &actor.class)) {
-        Some(Ok(sheet)) if sheet.kind == "HUMAN" => sheet,
+        Some(Ok(sheet)) if sheet.kind == "HUMAN" || (sheet.kind == "SENTRY" && sentry.is_some()) => sheet,
         Some(Ok(sheet)) => return Err(format!("personnage de type {}", sheet.kind)),
         _ => return Err(format!("fiche de personnage {}", actor.class)),
     };
+    let kind = if sheet.kind == "SENTRY" { Kind::Sentry } else { Kind::Human };
     // Le jeu tire l'apparence au hasard ; ici elle dépend de l'identifiant, donc stable.
     let file = actor.skinfile.clone().or_else(|| {
         (!sheet.skins.is_empty()).then(|| sheet.skins[dotnet_random(actor.id, sheet.skins.len())].clone())
     });
     let replacements = file
-        .and_then(|f| find(content, &format!("Skins/Human/{f}.xml")))
+        .and_then(|f| find(content, &format!("Skins/{}/{f}.xml", if kind == Kind::Human { "Human" } else { "sentry" })))
         .and_then(|p| fs::read_to_string(p).ok())
-        .map(|xml| skin::human(&skin::parse(&xml), &assets.straight, &assets.dict))
+        .map(|xml| match sentry.filter(|_| kind == Kind::Sentry) {
+            Some(kit) => skin::parse(&xml).into_iter().filter(|(_, t)| kit.assets.dict.entries.contains_key(t)).collect(),
+            None => skin::human(&skin::parse(&xml), &assets.straight, &assets.dict),
+        })
         .unwrap_or_default();
     let [r, g, b] = player_color(colors_xml, &sheet.color).map_or(ART_GREEN, |c| c.map(|v| f32::from(v) / 255.0));
     // Ce que donne le niveau passe d'abord ; les tirages aussi dépendent de l'identifiant.
     let drawn = sheet.choices.iter().enumerate().map(|(i, list)| list[dotnet_random(actor.id.wrapping_add(i as i32 + 1), list.len())].clone());
-    let items = actor.items.iter().cloned().chain(sheet.items).chain(drawn).filter(|n| !n.is_empty()).collect();
-    Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale, name: sheet.name, sells: sheet.sells, teaches: sheet.teaches, resets: sheet.resets, habit: sheet.habit, items, traits: sheet.traits })
+    let hands = sheet.hands.filter(|_| kind == Kind::Sentry);
+    let items = hands.into_iter().chain(actor.items.iter().cloned()).chain(sheet.items).chain(drawn).filter(|n| !n.is_empty()).collect();
+    Ok(Look { kind, replacements, color: [r, g, b, 1.0], scale: sheet.scale, name: sheet.name, sells: sheet.sells, teaches: sheet.teaches, resets: sheet.resets, habit: sheet.habit, items, traits: sheet.traits })
 }
 
 /// Habillage de chaque pièce d'armure (ArmorSkin), par classe.
@@ -174,6 +211,7 @@ pub fn draw(assets: &Human, look: &Look, gear: &Equipment, stance: &Stance, posi
             corners: [corner(0.0, 0.0), corner(w, 0.0), corner(0.0, h), corner(w, h)],
             color: [look.color[0], look.color[1], look.color[2], look.color[3] * alpha],
             mode: Mode::Object,
+            under: look.kind == Kind::Sentry,
         });
     }
     out
@@ -187,7 +225,7 @@ pub fn sprite(gear: Gear, position: (f32, f32), rotation: f32, color: [f32; 4]) 
         let (x, y) = ((cx - 0.5) * w, (cy - 0.5) * h);
         ((position.0 + x * c - y * s, position.1 + x * s + y * c), (cx, cy))
     };
-    Fixed { image: gear.image, corners: [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)], color, mode: Mode::Object }
+    Fixed { image: gear.image, corners: [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)], color, mode: Mode::Object, under: false }
 }
 
 /// Un os placé dans le monde (unités du monde), pour savoir qui touche quoi.
@@ -222,6 +260,9 @@ pub fn limbs<'a>(assets: &Human, look: &Look, stance: &Stance<'a>, position: (f3
     scene::compose(&stance.main, stance.blend.as_ref()).into_iter().filter_map(place).collect()
 }
 
+/// CharactersSpawnOnRemove du piège « Sentry ».
+const SUMMONED: &str = "spawned/sentry_friend";
+
 /// Animations du joueur et des personnages ; celles qui manquent sont ignorées.
 const ANIMATIONS: [&str; 70] = [
     "base-stand", "walk", "run", "jump-up", "jump-down", "climb", "climb-idle", "crouch-idle", "crouch-walk",
@@ -240,6 +281,21 @@ const ANIMATIONS: [&str; 70] = [
     "torso-meleedown-charge", "torso-meleedown-release", "torso-meleedown-charge-hands", "torso-meleedown-release-hands",
 ];
 
+/// De quoi dessiner et animer les sentinelles.
+pub struct Kit {
+    pub names: Vec<&'static str>,
+    pub anims: Vec<Animation>,
+    assets: Human,
+}
+
+impl Kit {
+    fn load(content: &Path, textures: &mut Vec<Texture>) -> Option<Kit> {
+        let assets = assets(content, Kind::Sentry, textures).map_err(|e| eprintln!("sentinelles : {e}")).ok()?;
+        let (names, anims) = animations(content, Kind::Sentry, &sentry::ANIMATIONS);
+        (names.len() == sentry::ANIMATIONS.len()).then_some(Kit { names, anims, assets })
+    }
+}
+
 /// Un personnage non joueur, avec son apparence et ce qu'il porte.
 pub struct Npc {
     pub spawn: Placed,
@@ -250,6 +306,8 @@ pub struct Npc {
     pub traits: Traits,
     /// Santé gardée d'une visite précédente.
     pub health: Option<f32>,
+    /// Sentinelle du joueur, en réserve tant qu'il ne l'a pas posée.
+    pub dormant: bool,
 }
 
 impl Npc {
@@ -266,6 +324,11 @@ impl Npc {
 
     pub fn color(&self) -> [f32; 4] {
         self.look.color
+    }
+
+    /// Posée par le joueur : elle n'est pas une entité du niveau.
+    pub fn summoned(&self) -> bool {
+        self.spawn.id < 0 && self.look.kind == Kind::Sentry
     }
 
     /// Animation de repos selon la posture, dans l'ordre de préférence.
@@ -290,6 +353,7 @@ pub struct Hero {
     pub names: Vec<&'static str>,
     assets: Human,
     look: Look,
+    sentry: Option<Kit>,
 }
 
 impl Hero {
@@ -303,6 +367,18 @@ impl Hero {
 
     pub fn assets(&self) -> &Human {
         &self.assets
+    }
+
+    /// Animations de ce personnage.
+    pub fn moves_of(&self, npc: &Npc) -> Moves<'_> {
+        match self.sentry.as_ref().filter(|_| npc.look.kind == Kind::Sentry) {
+            Some(kit) => Moves { anims: &kit.anims, names: &kit.names },
+            None => self.moves(),
+        }
+    }
+
+    pub fn assets_of(&self, npc: &Npc) -> &Human {
+        self.sentry.as_ref().filter(|_| npc.look.kind == Kind::Sentry).map_or(&self.assets, |k| &k.assets)
     }
 
     pub fn color(&self) -> [f32; 4] {
@@ -336,7 +412,7 @@ pub fn humans(
     textures: &mut Vec<Texture>,
     skipped: &mut impl FnMut(String),
 ) -> (Vec<Npc>, Option<Hero>) {
-    let assets = match human_assets(content, textures) {
+    let assets = match assets(content, Kind::Human, textures) {
         Ok(a) => a,
         Err(e) => {
             skipped(format!("personnages ({e})"));
@@ -346,11 +422,16 @@ pub fn humans(
     let found = placed.iter().position(|p| p.class == "Player").map(|i| placed.remove(i));
     let in_level = found.is_some();
     let player = found.or_else(|| {
-        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (3.5, 7.25), items: vec![], respawn: false })
+        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (3.5, 7.25), rotation: 0.0, items: vec![], respawn: false })
     });
+    let kit = Kit::load(content, textures);
+    // Quatre sentinelles en réserve, pour celles que posera le joueur.
+    placed.extend((1..=sentry::MOST as i32).filter(|_| kit.is_some()).map(|i| Placed {
+        class: SUMMONED.to_string(), id: -i, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (4.0, 6.0), rotation: 0.0, items: vec![], respawn: false,
+    }));
     let mut npcs = Vec::new();
     for spawn in placed {
-        match look(content, &assets, &spawn, colors_xml) {
+        match look(content, &assets, kit.as_ref(), &spawn, colors_xml) {
             Ok(look) => {
                 // La première arme de chaque sorte et le premier bouclier.
                 let (mut gear, mut far) = (Equipment::default(), None);
@@ -380,24 +461,28 @@ pub fn humans(
                         (far.shield, far.shield_side, far.guard) = (gear.shield, gear.shield_side, gear.guard);
                     }
                 }
-                let traits = look.traits.clone();
-                npcs.push(Npc { spawn, look, gear, far, traits, health: None });
+                let mut traits = look.traits.clone();
+                let dormant = spawn.id < 0 && spawn.class == SUMMONED;
+                if look.kind == Kind::Sentry {
+                    // Son arc fait partie d'elle : elle ne le lâche pas. Et elle ne s'enfuit pas en feu.
+                    gear.classfile.clear();
+                    (traits.keeps_weapon, traits.fearless, traits.no_head_bonus) = (true, true, true);
+                }
+                if dormant {
+                    // Compagne du joueur.
+                    traits.team = 1;
+                }
+                npcs.push(Npc { spawn, look, gear, far, traits, health: None, dormant });
             }
             Err(why) => skipped(why),
         }
     }
     let hero = player.and_then(|spawn| {
-        let folder = ["Animation/Human", "Animations/Human", "Human"].iter().find_map(|f| find(content, f));
-        let load = |n: &str| {
-            let mut a = anim::read(&fs::read(find(folder.as_deref()?, &format!("{n}.xnb"))?).ok()?).ok()?;
-            a.offset_hips(anim::HUMAN_HIP_OFFSET);
-            Some(a)
-        };
-        let (names, anims): (Vec<&str>, Vec<Animation>) = ANIMATIONS.iter().filter_map(|&n| Some((n, load(n)?))).unzip();
+        let (names, anims) = animations(content, Kind::Human, &ANIMATIONS);
         // Les neuf premières sont indispensables.
         let anims = (names.iter().take(9).eq(ANIMATIONS.iter().take(9))).then_some(anims);
-        match (anims, look(content, &assets, &spawn, colors_xml)) {
-            (Some(anims), Ok(look)) => Some(Hero { spawn, placed: in_level, anims, names, assets, look }),
+        match (anims, look(content, &assets, None, &spawn, colors_xml)) {
+            (Some(anims), Ok(look)) => Some(Hero { spawn, placed: in_level, anims, names, assets, look, sentry: kit }),
             _ => {
                 skipped("joueur (fiche ou animations)".to_string());
                 None
@@ -451,6 +536,7 @@ impl Outline {
                 corners: [corner(a, -1.0), corner(b, -1.0), corner(a, 1.0), corner(b, 1.0)],
                 color: self.color,
                 mode: Mode::Plain,
+                under: false,
             })
         })
     }

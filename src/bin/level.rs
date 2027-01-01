@@ -38,7 +38,8 @@ use xnb2png::particles::Particles;
 use xnb2png::physics::{Vec2, STEP};
 use xnb2png::save::{Keep, Save, Shelf};
 use xnb2png::scene::{Mode, Vertex};
-use xnb2png::shots::{Launch, Owner, Shots};
+use xnb2png::sentry;
+use xnb2png::shots::{Launch, Owner, Shots, Trap};
 use xnb2png::skin::Skin;
 use xnb2png::trade::{self, Line, Catalog, Desk, Offer, Panel};
 use xnb2png::xnb;
@@ -92,6 +93,8 @@ struct Scene {
     panel: Option<Panel>,
     /// NoSaving : on n'enregistre pas ici.
     no_saving: bool,
+    /// NoFollowerSpawning : ni sentinelle ni compagnon.
+    no_followers: bool,
     /// Dernier message, et le temps qu'il reste affiché.
     note: (String, f32),
     shield_key: String,
@@ -148,7 +151,7 @@ impl Scene {
         let kept = memory.filter(|m| m.staying).map(|m| &m.stocks);
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), note: (String::new(), 0.0), shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -217,7 +220,7 @@ impl Scene {
 
     /// ApotheonGame.SaveGame : pourquoi on ne peut pas enregistrer maintenant.
     fn refuses(&self, play: &Play, crowd: Option<&Crowd>) -> Option<&'static str> {
-        if crowd.is_some_and(|c| !c.calm(play.body.position)) {
+        if crowd.is_some_and(|c| !c.calm(play.body.position) || c.watched()) {
             return Some("Cannot save when in combat");
         }
         self.no_saving.then_some("Cannot save here")
@@ -696,6 +699,14 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
             scene.panel = None;
         }
     }
+    // ControlsFunc : quatre compagnons au plus.
+    if (input.attack || input.throw) && play.gear.missile.as_ref().is_some_and(|(a, _)| a.trap == Some(Trap::Kit)) {
+        let full = crowd.as_ref().is_some_and(|c| c.followers() >= sentry::MOST);
+        if full || scene.no_followers {
+            scene.say(if full { "Max 4 spawned followers" } else { "Can't spawn here" });
+            (input.attack, input.throw) = (false, false);
+        }
+    }
     play.update(&scene.level.solids, input);
     play.fighter.batter(&play.gear.arms, |zones, force| {
         let shut = scene.shots.disarm(zones, &mut scene.level);
@@ -705,6 +716,11 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         crowd.update(&scene.level.solids, Some(play));
     }
     scene.shots.update(&mut scene.level, Some(play), crowd.as_deref_mut());
+    for at in std::mem::take(&mut scene.shots.kits) {
+        if let Some(crowd) = crowd.as_deref_mut() {
+            crowd.deploy(at, play.facing_left(), &scene.level.solids);
+        }
+    }
     scene.blaze(play, crowd.as_deref());
     for spill in scene.level.spilled.drain(..).chain(crowd.into_iter().flat_map(|c| c.fallen())) {
         scene.loot.spill(&spill, &keep.bag);

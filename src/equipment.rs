@@ -121,7 +121,7 @@ impl Equipment {
             let mut ammo = Ammo::read(&class, classfile);
             ammo.closed = self.weapon;
             if class.flag("ThrowOnUse") {
-                // Les sentinelles ne sont pas portées : ni posées, ni lancées.
+                // Loups, faucons et squelettes ne sont pas portés : ni posés, ni lancés.
                 self.places = ammo.trap.map(|_| class.number("UseFrame").unwrap_or(0.0) as usize);
                 (self.tool, self.arms.throwable) = (ammo.trap.is_none(), ammo.trap.is_some());
             }
