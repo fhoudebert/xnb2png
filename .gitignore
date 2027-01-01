@@ -1,9 +1,15 @@
 /target
 # Fichiers du jeu : ne jamais les publier
 *.xnb
+*.xwb
+*.xsb
 *.xml
 *.dll
 *.zip
 *.png
 *.gif
+*.xap
+*.xgs
+*.xsb
+*.xwb
 *.patch
