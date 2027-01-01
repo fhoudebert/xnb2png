@@ -2,7 +2,7 @@
 //! C : collisions. P : cadrer le joueur. Origine : tout le niveau.
 //! --play : flèches pour courir, Maj pour marcher, Espace pour sauter, Bas pour s'accroupir,
 //! Haut et Bas pour escalader, Bas + Espace pour descendre d'une plateforme, E pour les portes et
-//! pour ramasser, J pour frapper (tenir puis relâcher), K pour lever le bouclier.
+//! L : éclairage. pour ramasser, J pour frapper (tenir puis relâcher), K pour lever le bouclier.
 #[path = "../gpu.rs"]
 #[allow(dead_code)]
 mod gpu;
@@ -23,6 +23,8 @@ use xnb2png::font::{self, Font};
 use xnb2png::game::{Input, Play};
 use xnb2png::level::{self, Camera, Level};
 use xnb2png::physics::STEP;
+use xnb2png::scene::{Mode, Vertex};
+use xnb2png::xnb;
 
 const CAPTURE: (u32, u32) = (1600, 900);
 
@@ -36,6 +38,8 @@ struct Scene {
     font: Option<(Font, usize)>,
     /// Settings/Singleplayer.xml : nom affiché de chaque niveau.
     maps: Vec<(String, String)>,
+    /// Content/UI/hud-overlay : le vignettage.
+    overlay: Option<usize>,
 }
 
 impl Scene {
@@ -68,7 +72,17 @@ impl Scene {
                 None
             }
         });
-        Ok(Scene { name: name.to_string(), level, hero, gear, font, maps })
+        let overlay = find(content, "UI/hud-overlay.xnb").and_then(|p| fs::read(p).ok()).and_then(|data| match xnb::read_texture(&data) {
+            Ok(texture) => {
+                level.textures.push(texture);
+                Some(level.textures.len() - 1)
+            }
+            Err(e) => {
+                eprintln!("UI/hud-overlay.xnb : {e}");
+                None
+            }
+        });
+        Ok(Scene { name: name.to_string(), level, hero, gear, font, maps, overlay })
     }
 
     fn show(&self, gpu: &mut Gpu) {
@@ -131,8 +145,22 @@ fn hint(scene: &Scene, position: (f32, f32), size: (f32, f32), carried: &[String
     Some((text, (portal.position.0, portal.position.1 - portal.size.1 / 2.0 * level::UNIT)))
 }
 
+/// Vignettage du jeu, étiré sur tout l'écran.
+fn vignette(image: usize) -> (usize, [Vertex; 6]) {
+    let corner = |x: f32, y: f32| Vertex { position: [x * 2.0 - 1.0, 1.0 - y * 2.0], uv: [x, y], color: [1.0; 4], mode: Mode::Plain as u32 };
+    let q = [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)];
+    (image, [q[0], q[1], q[2], q[2], q[1], q[3]])
+}
+
+/// Ce qui passe après l'éclairage : FULLBRIGHT puis vignettage.
+fn over(scene: &Scene, camera: &Camera, screen: (f32, f32)) -> Vec<(usize, [Vertex; 6])> {
+    let mut quads = scene.level.fullbright(camera, screen);
+    quads.extend(scene.overlay.map(vignette));
+    quads
+}
+
 /// Ajoute l'info-bulle aux triangles de la scène.
-fn add_bubble(quads: &mut Vec<(usize, [xnb2png::scene::Vertex; 6])>, scene: &Scene, hint: Option<(String, (f32, f32))>, head: f32, camera: &Camera, screen: (f32, f32)) {
+fn add_bubble(quads: &mut Vec<(usize, [Vertex; 6])>, scene: &Scene, hint: Option<(String, (f32, f32))>, head: f32, camera: &Camera, screen: (f32, f32)) {
     let (Some((font, image)), Some((text, at))) = (&scene.font, hint) else { return };
     // Jamais devant le joueur : au plus bas, juste au-dessus de sa tête.
     let at = (at.0, at.1.min(head));
@@ -203,6 +231,7 @@ struct Options {
     script: Option<String>,
     /// --weapon et --shield : classes de GameObjects portées au départ.
     carried: Vec<String>,
+    lights: bool,
 }
 
 fn options() -> Result<Options, Box<dyn Error>> {
@@ -215,11 +244,12 @@ fn options() -> Result<Options, Box<dyn Error>> {
     let carried = [value("--weapon"), value("--shield")].into_iter().flatten().collect();
     let mut take = |flag: &str| args.iter().position(|a| a == flag).map(|i| args.remove(i)).is_some();
     let (collisions, playing) = (take("--collisions"), take("--play"));
+    let lights = !take("--no-light");
     let at_player = take("--player") || playing;
     let [content, name] = &args[..] else {
         return Err("usage : level <Content> <niveau> [--play] [--player] [--collisions] [--weapon <classe>] [--shield <classe>] [--capture <sortie.png>]".into());
     };
-    Ok(Options { content: content.into(), name: name.clone(), capture, collisions, at_player, playing, script, carried })
+    Ok(Options { content: content.into(), name: name.clone(), capture, collisions, at_player, playing, script, carried, lights })
 }
 
 fn body_size(scene: &Scene) -> (f32, f32) {
@@ -319,16 +349,18 @@ fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
         all.append(&mut drawn);
         drawn = all;
     }
-    let mut quads = scene.level.build(&camera, screen, options.collisions, &drawn);
+    let quads = scene.level.build(&camera, screen, options.collisions, &drawn);
+    let mut top = over(&scene, &camera, screen);
     if let Some(center) = center {
         let hint = hint(&scene, center, body_size(&scene), &options.carried);
-        add_bubble(&mut quads, &scene, hint, center.1 - body_size(&scene).1 / 2.0 * level::UNIT, &camera, screen);
+        add_bubble(&mut top, &scene, hint, center.1 - body_size(&scene).1 / 2.0 * level::UNIT, &camera, screen);
     }
+    let light = options.lights.then(|| scene.level.lighting(&camera, screen));
     println!("{} éléments dessinés", quads.len());
     let mut enc = png::Encoder::new(fs::File::create(path)?, CAPTURE.0, CAPTURE.1);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
-    enc.write_header()?.write_image_data(&gpu.capture(CAPTURE, &quads))?;
+    enc.write_header()?.write_image_data(&gpu.capture(CAPTURE, &quads, light.as_ref(), &top))?;
     Ok(())
 }
 
@@ -355,6 +387,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut events = sdl.event_pump()?;
     let mut config: Option<wgpu::SurfaceConfiguration> = None;
     let (mut collisions, mut follow) = (options.collisions, options.at_player);
+    let mut lights = options.lights;
 
     // Un tour de cette boucle par niveau visité.
     'level: loop {
@@ -376,6 +409,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     Event::KeyDown { scancode: Some(Scancode::Home), .. } => (camera, follow) = (None, false),
                     Event::KeyDown { scancode: Some(Scancode::P), repeat: false, .. } => (camera, follow) = (None, true),
                     Event::KeyDown { scancode: Some(Scancode::C), repeat: false, .. } => collisions = !collisions,
+                    Event::KeyDown { scancode: Some(Scancode::L), repeat: false, .. } => lights = !lights,
                     _ => {}
                 }
             }
@@ -462,12 +496,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                     continue;
                 }
             };
-            let mut quads = scene.level.build(view, screen, collisions, &dynamic);
+            let quads = scene.level.build(view, screen, collisions, &dynamic);
+            let mut top = over(&scene, view, screen);
             if let Some(play) = &play {
                 let hint = hint(&scene, play.position(), size, &carried);
-                add_bubble(&mut quads, &scene, hint, play.position().1 - size.1 / 2.0 * level::UNIT, view, screen);
+                add_bubble(&mut top, &scene, hint, play.position().1 - size.1 / 2.0 * level::UNIT, view, screen);
             }
-            gpu.draw(&frame.texture.create_view(&Default::default()), &quads);
+            let light = lights.then(|| scene.level.lighting(view, screen));
+            gpu.draw_lit(&frame.texture.create_view(&Default::default()), (width, height), &quads, light.as_ref(), &top);
             gpu.queue.present(frame);
         };
         match Scene::load(&options.content, &to, Some((&scene.name, &door)), &carried) {

@@ -19,10 +19,15 @@ use std::path::Path;
 pub const UNIT: f32 = 24.0;
 
 /// Plans dessinés, du plus lointain au plus proche, avec leur facteur de parallaxe.
-/// Les plans d'éclairage (LIGHTMAP, BUMPMAP, FULLBRIGHT) ne sont pas gérés.
-const LAYERS: [(&str, f32); 6] =
-    [("HORIZON3", 0.3), ("HORIZON2", 0.15), ("HORIZON1", 0.075), ("BACKGROUND", 0.0), ("FOREGROUND", 0.0), ("GAME", 0.0)];
+/// Les deux derniers vont dans les cartes de lumière ; FULLBRIGHT passe après l'éclairage.
+const LAYERS: [(&str, f32); 9] = [
+    ("HORIZON3", 0.3), ("HORIZON2", 0.15), ("HORIZON1", 0.075), ("BACKGROUND", 0.0), ("FOREGROUND", 0.0), ("GAME", 0.0),
+    ("FULLBRIGHT", 0.0), ("LIGHTMAP", 0.0), ("LIGHTMAPADDITIVE", 0.0),
+];
 const GAME: usize = 5;
+const FULLBRIGHT: usize = 6;
+const LIGHTMAP: usize = 7;
+const LIGHTMAP_ADDITIVE: usize = 8;
 
 /// Point de rotation d'un objet, en pixels de sa texture.
 #[derive(Clone, Copy)]
@@ -76,7 +81,29 @@ pub struct Item {
     pub size: (f32, f32),
 }
 
+/// Halo de Krypton (Light2D) : texture teintée, de demi-côté `range`.
+struct Light {
+    texture: String,
+    position: (f32, f32),
+    rotation: f32,
+    /// Demi-côté en pixels.
+    range: f32,
+    color: [f32; 3],
+    intensity: f32,
+    additive: bool,
+}
+
+/// Les deux cartes de lumière : plans en aplats, halos ajoutés par-dessus.
+#[derive(Default)]
+pub struct Lighting {
+    pub map: Vec<(usize, [Vertex; 6])>,
+    pub map_lights: Vec<(usize, [Vertex; 6])>,
+    pub additive: Vec<(usize, [Vertex; 6])>,
+    pub additive_lights: Vec<(usize, [Vertex; 6])>,
+}
+
 pub struct Level {
+    lights: Vec<Light>,
     pub items: Vec<Item>,
     /// Dans l'ordre de dessin.
     pieces: Vec<Piece>,
@@ -177,6 +204,7 @@ struct Parser<'a> {
     doors: Vec<Door>,
     portals: Vec<Portal>,
     items: Vec<Item>,
+    lights: Vec<Light>,
     skipped: HashMap<String, usize>,
 }
 
@@ -271,6 +299,30 @@ impl Parser<'_> {
         })
     }
 
+    fn named_color(&self, name: Option<&str>) -> Option<[f32; 3]> {
+        name.and_then(|n| self.brush_colors.get(n)).map(|c| [c[0], c[1], c[2]])
+    }
+
+    fn light_entity(&mut self, e: Node) {
+        let (Some(position), Some(info)) = (child(e, "Position"), child(e, "LightInfo")) else { return };
+        if text(e, "Disabled") == Some("true") || text(info, "IsOn") == Some("false") {
+            return;
+        }
+        let color = self.named_color(text(e, "LightColor")).or_else(|| child(info, "Color").map(|c| {
+            let [r, g, b, _] = rgba(c);
+            [r, g, b]
+        }));
+        self.lights.push(Light {
+            texture: format!("Lights/{}", text(e, "LightTextureName").unwrap_or("light")),
+            position: (number(position, "X") * UNIT, number(position, "Y") * UNIT),
+            rotation: number(info, "Angle"),
+            range: number(info, "Range") * UNIT,
+            color: color.unwrap_or([1.0; 3]),
+            intensity: text(info, "Intensity").and_then(|t| t.parse().ok()).unwrap_or(1.0),
+            additive: text(info, "m_additive") == Some("true") || text(info, "Additive") == Some("true"),
+        });
+    }
+
     /// Renvoie les pièces d'un objet (avec sa texture centrale éventuelle) et SendToBack.
     fn object(&mut self, e: Node, layer: usize, position: (f32, f32)) -> (Vec<Piece>, bool) {
         let Some(classfile) = text(e, "Classfile") else {
@@ -288,6 +340,23 @@ impl Parser<'_> {
         }
         let on = |name| text(e, name) == Some("true");
         let door = matches!(class.kind(), "DOOR" | "ACHERON_DOOR") && class.flag("Solid");
+        // Objet lumineux (feu, lampe) : la couleur nommée l'emporte sur celle de la classe.
+        let glows = text(e, "On") == Some("true") || class.flag("StartOn");
+        let light = class.text("LightInfo.TextureName").filter(|_| glows).map(|texture| {
+            let channel = |c| class.number(&format!("LightInfo.Color.{c}")).unwrap_or(255.0) / 255.0;
+            let range = Some(number(e, "LightRange")).filter(|r| *r > 0.0).or_else(|| class.number("LightInfo.Range"));
+            let named = text(e, "LightColor").or_else(|| class.text("LightColor"));
+            Light {
+                texture: texture.replace('\\', "/").replace("//", "/"),
+                position,
+                rotation: 0.0,
+                range: range.unwrap_or(1.0) * UNIT,
+                color: named.and_then(|n| self.brush_colors.get(n)).map_or_else(|| ["R", "G", "B"].map(channel), |c| [c[0], c[1], c[2]]),
+                intensity: class.number("LightInfo.Intensity").unwrap_or(1.0),
+                additive: false,
+            }
+        });
+        self.lights.extend(light);
         let side = class.flag("SideDoor");
         // Lu ici : `class` n'est plus emprunté quand on ajoute les solides.
         let display_name = class.text("Displayname").unwrap_or(classfile).to_string();
@@ -432,6 +501,7 @@ impl Level {
             doors: Vec::new(),
             portals: Vec::new(),
             items: Vec::new(),
+            lights: Vec::new(),
             skipped: HashMap::new(),
         };
 
@@ -461,6 +531,10 @@ impl Level {
                     state: text(e, "State").unwrap_or("UP").to_string(),
                     skinfile: text(e, "Skinfile").filter(|t| !t.is_empty()).map(|t| t.replace('\\', "/")),
                 });
+                continue;
+            }
+            if kind == "Light" {
+                parser.light_entity(e);
                 continue;
             }
             if kind != "Brush" && kind != "GameObject" {
@@ -506,7 +580,11 @@ impl Level {
             if images.contains_key(&piece.texture) {
                 continue;
             }
-            let file = find(content, &format!("{}.xnb", piece.texture)).and_then(|p| fs::read(p).ok());
+            let file = find(content, &format!("{}.xnb", piece.texture)).and_then(|p| fs::read(p).ok()).or_else(|| {
+                // Repli : Content/Lights porte les mêmes noms que les halos de Content/Brushes.
+                let name = piece.texture.strip_prefix("Brushes/").filter(|n| n.starts_with("light"))?;
+                fs::read(find(content, &format!("Lights/{name}.xnb"))?).ok()
+            });
             let loaded = match file.map(|data| xnb::read_texture(&data)) {
                 Some(Ok(t)) => Some(t),
                 other => {
@@ -522,6 +600,19 @@ impl Level {
                 textures.push(t);
             }
         }
+        for light in &parser.lights {
+            if images.contains_key(&light.texture) {
+                continue;
+            }
+            let file = find(content, &format!("{}.xnb", light.texture)).and_then(|p| fs::read(p).ok());
+            match file.map(|data| xnb::read_texture(&data)) {
+                Some(Ok(t)) => {
+                    images.insert(light.texture.clone(), Image { index: textures.len(), centroid: (0.0, 0.0) });
+                    textures.push(t);
+                }
+                _ => *parser.skipped.entry(format!("texture introuvable {}", light.texture)).or_default() += 1,
+            }
+        }
         for piece in ordered.iter().filter(|p| !images.contains_key(&p.texture)) {
             *parser.skipped.entry(format!("texture introuvable {}", piece.texture)).or_default() += 1;
         }
@@ -534,7 +625,7 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items })
+        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items, lights: parser.lights })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -623,7 +714,7 @@ impl Level {
     pub fn fit(&self, screen: (f32, f32)) -> Camera {
         let (mut min, mut max) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
         // Les grands aplats _full* masquent les abords : ils fausseraient le cadrage.
-        for p in self.pieces.iter().filter(|p| p.layer >= 4 && !p.texture.contains("/_full")) {
+        for p in self.pieces.iter().filter(|p| (4..=GAME).contains(&p.layer) && !p.texture.contains("/_full")) {
             let Some(image) = self.images.get(&p.texture) else { continue };
             let (a, b, _) = self.local_rect(p, image);
             let (s, c) = p.rotation.sin_cos();
@@ -643,8 +734,66 @@ impl Level {
     /// Triangles visibles à l'écran, avec l'indice de leur texture.
     /// `dynamic` : ce qui bouge (le joueur), dessiné en dernier.
     pub fn build(&self, camera: &Camera, screen: (f32, f32), collisions: bool, dynamic: &[Fixed]) -> Vec<(usize, [Vertex; 6])> {
+        let mut quads = self.layers(camera, screen, 0..=GAME);
+        let overlay = if collisions { &self.collisions[..] } else { &[] };
+        // Les collisions passent sous ce qui bouge.
+        for f in overlay.iter().chain(dynamic) {
+            let q = f.corners.map(|((x, y), (u, v))| Vertex {
+                position: [
+                    (x - camera.center.0) * camera.zoom * 2.0 / screen.0,
+                    -(y - camera.center.1) * camera.zoom * 2.0 / screen.1,
+                ],
+                uv: [u, v],
+                color: f.color,
+                mode: f.mode as u32,
+            });
+            quads.push((f.image, [q[0], q[1], q[2], q[2], q[1], q[3]]));
+        }
+        quads
+    }
+
+    /// Plan FULLBRIGHT, dessiné après l'éclairage.
+    pub fn fullbright(&self, camera: &Camera, screen: (f32, f32)) -> Vec<(usize, [Vertex; 6])> {
+        self.layers(camera, screen, FULLBRIGHT..=FULLBRIGHT)
+    }
+
+    pub fn lighting(&self, camera: &Camera, screen: (f32, f32)) -> Lighting {
+        let mut lighting = Lighting {
+            map: self.layers(camera, screen, LIGHTMAP..=LIGHTMAP),
+            additive: self.layers(camera, screen, LIGHTMAP_ADDITIVE..=LIGHTMAP_ADDITIVE),
+            ..Lighting::default()
+        };
+        for light in &self.lights {
+            let Some(image) = self.images.get(&light.texture) else { continue };
+            let (s, c) = light.rotation.sin_cos();
+            let [r, g, b] = light.color;
+            // PointLight_Light : la texture est élevée à la puissance 1 / intensité².
+            let exponent = 1.0 / light.intensity.max(0.05).powi(2);
+            let corner = |cx: f32, cy: f32| {
+                let (lx, ly) = ((cx * 2.0 - 1.0) * light.range, (cy * 2.0 - 1.0) * light.range);
+                let x = light.position.0 + lx * c - ly * s - camera.center.0;
+                let y = light.position.1 + lx * s + ly * c - camera.center.1;
+                Vertex {
+                    position: [x * camera.zoom * 2.0 / screen.0, -y * camera.zoom * 2.0 / screen.1],
+                    uv: [cx, cy],
+                    color: [r, g, b, exponent],
+                    mode: Mode::Light as u32,
+                }
+            };
+            let q = [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)];
+            let outside = |axis: usize, side: f32| q.iter().all(|v| v.position[axis] * side > 1.0);
+            if outside(0, 1.0) || outside(0, -1.0) || outside(1, 1.0) || outside(1, -1.0) {
+                continue;
+            }
+            let list = if light.additive { &mut lighting.additive_lights } else { &mut lighting.map_lights };
+            list.push((image.index, [q[0], q[1], q[2], q[2], q[1], q[3]]));
+        }
+        lighting
+    }
+
+    fn layers(&self, camera: &Camera, screen: (f32, f32), which: std::ops::RangeInclusive<usize>) -> Vec<(usize, [Vertex; 6])> {
         let mut quads = Vec::new();
-        for p in &self.pieces {
+        for p in self.pieces.iter().filter(|p| which.contains(&p.layer)) {
             let Some(image) = self.images.get(&p.texture) else { continue };
             let (a, b, tiles) = self.local_rect(p, image);
             let (s, c) = p.rotation.sin_cos();
@@ -689,20 +838,6 @@ impl Level {
             if !(outside(0, 1.0) || outside(0, -1.0) || outside(1, 1.0) || outside(1, -1.0)) {
                 quads.push((image.index, [q[0], q[1], q[2], q[2], q[1], q[3]]));
             }
-        }
-        let overlay = if collisions { &self.collisions[..] } else { &[] };
-        // Les collisions passent sous ce qui bouge.
-        for f in overlay.iter().chain(dynamic) {
-            let q = f.corners.map(|((x, y), (u, v))| Vertex {
-                position: [
-                    (x - camera.center.0) * camera.zoom * 2.0 / screen.0,
-                    -(y - camera.center.1) * camera.zoom * 2.0 / screen.1,
-                ],
-                uv: [u, v],
-                color: f.color,
-                mode: f.mode as u32,
-            });
-            quads.push((f.image, [q[0], q[1], q[2], q[2], q[1], q[3]]));
         }
         quads
     }

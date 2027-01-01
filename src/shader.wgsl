@@ -29,6 +29,9 @@ fn vertex(@location(0) position: vec2<f32>, @location(1) uv: vec2<f32>, @locatio
 @fragment
 fn fragment(input: Varying) -> @location(0) vec4<f32> {
     let c = textureSample(image, filtering, input.uv);
+    if (input.mode == 3u) {
+        return vec4<f32>(pow(c.rgb, vec3<f32>(input.color.a)) * input.color.rgb, 1.0);
+    }
     // SpriteBatch seul.
     if (input.mode == 2u) {
         return c * input.color;

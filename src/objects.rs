@@ -39,6 +39,12 @@ impl Class {
                 continue;
             }
             for part in node.children().filter(|n| n.is_element()) {
+                for leaf in part.children().filter(|n| n.is_element()) {
+                    if let Some(value) = leaf.text() {
+                        let key = format!("{name}.{}.{}", part.tag_name().name(), leaf.tag_name().name());
+                        self.fields.entry(key).or_insert_with(|| value.trim().to_string());
+                    }
+                }
                 if let Some(value) = part.text() {
                     self.fields.entry(format!("{name}.{}", part.tag_name().name())).or_insert_with(|| value.trim().to_string());
                 }

@@ -46,3 +46,6 @@ Content/Brushes est utilisé s’il est présent ; sinon les textures viennent d
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles demandent Content/font.xnb.
+
+Éclairage : plans LIGHTMAP et halos comme dans Krypton (L ou --no-light pour le couper), sans ombres
+portées ni flou. Vignettage : Content/UI/hud-overlay.xnb. Les halos demandent Content/Lights.

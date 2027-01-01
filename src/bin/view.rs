@@ -168,7 +168,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         let (k, poses) = anims[i].pose(args[4].parse()?);
         let items = scene::compose(&Frame { anim: &anims[i], k, poses }, None);
         gpu.set_character_color(color);
-        let pixels = gpu.capture((320, 320), &scene::build(&items, &assets, &skins[0].1, &view));
+        let pixels = gpu.capture((320, 320), &scene::build(&items, &assets, &skins[0].1, &view), None, &[]);
         let mut enc = png::Encoder::new(fs::File::create(&args[5])?, 320, 320);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);

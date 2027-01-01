@@ -82,6 +82,8 @@ pub enum Mode {
     Object = 1,
     /// SpriteBatch sans shader : texture multipliée par la couleur.
     Plain = 2,
+    /// Halo : color.rgb est sa couleur, color.a l'exposant appliqué à la texture.
+    Light = 3,
 }
 
 pub struct View {
