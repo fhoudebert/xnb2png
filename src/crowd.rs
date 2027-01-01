@@ -1,4 +1,5 @@
 //! Personnages non joueurs : repos, combat contre le joueur, santé et mort.
+use crate::beasts::{footing, Beast, Sense};
 use crate::actors::{self, Fixed, Hero, Kind as Nature, Limb, Npc};
 use crate::loot::Spill;
 use crate::memory::{Memory, Person};
@@ -11,6 +12,8 @@ use crate::physics::{support, Body, Kind, Polygon, Solid, Vec2, STEP};
 use crate::player::Player;
 use crate::scene::Frame;
 use crate::sentry::{self, Model, Turret};
+use crate::waypoints::{clear, distance, Graph};
+use std::rc::Rc;
 
 /// BodyRemoveTime, dont les 2,5 dernières secondes en fondu.
 const BODY_TIME: f32 = 10.0;
@@ -23,6 +26,10 @@ const RUN: f32 = 15.0;
 const WALK: f32 = 7.0;
 /// Il abandonne la poursuite au-delà (FocusLostDistance habituel).
 const LOST: f32 = 50.0;
+/// Une explosion s'entend de loin.
+const BANG: f32 = 50.0;
+/// AIThreatLevel : une arme qui fait moins de dégâts n'effraie pas un loup.
+const THREAT: f32 = 7.0;
 
 struct Foe<'a> {
     animation: Player<'a>,
@@ -46,6 +53,8 @@ struct Foe<'a> {
     looted: bool,
     /// C'est une sentinelle.
     turret: Option<Turret>,
+    /// C'est un animal.
+    beast: Option<Beast>,
 }
 
 /// Santé d'un adversaire à montrer : centre (pixels), demi-hauteur (pixels), part restante, opacité.
@@ -63,10 +72,13 @@ pub struct Crowd<'a> {
     foes: Vec<Foe<'a>>,
     /// Tous attaquent à vue, même ceux qu'il faudrait provoquer.
     hostile: bool,
+    paths: Rc<Graph>,
+    /// Nuages laissés par les petites bêtes tuées : effet et lieu.
+    pub puffs: Vec<(&'static str, Vec2)>,
 }
 
 impl<'a> Crowd<'a> {
-    pub fn new(hero: &'a Hero, npcs: &'a [Npc], hostile: bool) -> Self {
+    pub fn new(hero: &'a Hero, npcs: &'a [Npc], hostile: bool, paths: Rc<Graph>) -> Self {
         let foes = npcs.iter().enumerate().map(|(i, npc)| {
             let mut foe = Foe::new(hero, npc, i);
             if npc.dormant {
@@ -75,7 +87,7 @@ impl<'a> Crowd<'a> {
             }
             foe
         });
-        Crowd { hero, npcs, foes: foes.collect(), hostile }
+        Crowd { hero, npcs, foes: foes.collect(), hostile, paths, puffs: vec![] }
     }
 
     /// Ce que voit la sentinelle `i`. Ennemie : le joueur ou ses sentinelles ; alliée : ce qui
@@ -118,7 +130,12 @@ impl<'a> Crowd<'a> {
             Some(play) => (0..self.foes.len()).map(|i| self.foes[i].turret.as_ref().filter(|_| self.foes[i].fighter.alive()).and_then(|_| self.quarry(i, play, solids))).collect(),
             None => vec![None; self.foes.len()],
         };
+        let sense = play.as_ref().map(|play| Sense { hero: play.body.position, alive: play.fighter.alive(), noise: play.noise(), threat: play.gear.arms.damage >= THREAT, hostile: self.hostile });
         for (i, (foe, npc)) in self.foes.iter_mut().zip(self.npcs).enumerate() {
+            if foe.beast.is_some() {
+                foe.prowl(npc, self.hero, sense.as_ref(), &self.paths, solids);
+                continue;
+            }
             if foe.turret.is_some() {
                 foe.stand(npc, self.hero, seen[i], solids);
                 continue;
@@ -195,9 +212,14 @@ impl<'a> Crowd<'a> {
 
     /// Butin de ceux qui viennent de mourir : leur arme et le tirage de leur fiche.
     pub fn fallen(&mut self) -> Vec<Spill> {
+        let puffs = &mut self.puffs;
         let fresh = self.foes.iter_mut().zip(self.npcs).filter(|(f, _)| !f.fighter.alive() && !f.looted);
         fresh.map(|(foe, npc)| {
             foe.looted = true;
+            if let Some(cloud) = foe.beast.as_ref().and_then(Beast::bursts) {
+                puffs.push((cloud, foe.position));
+                foe.fighter.retire();
+            }
             let weapon = Some(foe.gear.classfile.clone()).filter(|c| !c.is_empty() && !npc.traits.keeps_weapon);
             Spill { at: foe.position, always: weapon.into_iter().chain(npc.traits.drops.clone()).collect(), ..npc.spill() }
         }).collect()
@@ -343,6 +365,9 @@ impl<'a> Crowd<'a> {
     /// Une explosion : elle n'épargne que les compagnons de celui qui l'a lancée.
     pub fn blast(&mut self, blast: Explosion, at: Vec2, owner: Owner, solids: &[Solid], direct: Option<usize>) {
         let team = self.team_of(owner);
+        for foe in self.foes.iter_mut().filter(|f| distance(f.position, at) < BANG && clear(solids, f.position, at)) {
+            foe.beast.iter_mut().for_each(Beast::startle);
+        }
         for (i, (foe, npc)) in self.foes.iter_mut().zip(self.npcs).enumerate() {
             if !foe.fighter.alive() || Some(npc.traits.team) == team || npc.traits.untouchable {
                 continue;
@@ -363,6 +388,9 @@ impl<'a> Crowd<'a> {
                 let mut gear = foe.gear.clone();
                 if foe.fighter.empty_handed() {
                     gear.weapon = None;
+                }
+                if foe.beast.is_some() && foe.fighter.striking {
+                    gear.skin.extend([npc.look.jaws()]);
                 }
                 out.extend(actors::draw(self.hero.assets_of(npc), &npc.look, &gear, &foe.stance, position, foe.facing_left, alpha));
             }
@@ -390,9 +418,9 @@ impl<'a> Crowd<'a> {
         raised.filter_map(|f| Some(((f.position.0 * UNIT, f.position.1 * UNIT), f.facing_left, f.gear.guard?))).collect()
     }
 
-    /// (classe, santé, vivant) de chacun, pour les vérifications.
-    pub fn report(&self) -> Vec<(&str, f32, bool)> {
-        self.foes.iter().zip(self.npcs).filter(|(f, n)| !(n.summoned() && f.gone())).map(|(f, n)| (n.spawn.class.as_str(), f.fighter.health, f.fighter.alive())).collect()
+    /// (classe, santé, vivant, état d'un animal et sa place) de chacun, pour les vérifications.
+    pub fn report(&self) -> Vec<(&str, f32, bool, String)> {
+        self.foes.iter().zip(self.npcs).filter(|(f, n)| !(n.summoned() && f.gone())).map(|(f, n)| (n.spawn.class.as_str(), f.fighter.health, f.fighter.alive(), f.beast.as_ref().map_or(String::new(), |b| format!(" {} {:.1},{:.1}", b.state(), f.position.0, f.position.1)))).collect()
     }
 }
 
@@ -431,7 +459,37 @@ impl<'a> Foe<'a> {
             ground: None,
             looted: false,
             turret,
+            beast: npc.look.kind.beast().then(|| Beast::new(npc.look.kind, npc.traits.wild.clone(), &npc.spawn.mood, (npc.spawn.position.0 / UNIT, npc.spawn.position.1 / UNIT), npc.spawn.id)),
         }
+    }
+
+    /// Un pas d'animal. `sense` : ce qu'il perçoit du joueur, s'il y en a un.
+    fn prowl(&mut self, npc: &Npc, hero: &'a Hero, sense: Option<&Sense>, paths: &Graph, solids: &[Solid]) {
+        let Some(mut beast) = self.beast.take() else { return };
+        if !self.gone() && !beast.asleep(self.position, sense) {
+            self.wake(npc);
+            let moves = hero.moves_of(npc);
+            self.fighter.burn(&npc.traits, self.facing_left, false);
+            self.fighter.act(Wants::default(), &self.gear.arms, "", false, &self.animation);
+            if let Some(body) = &mut self.body {
+                if self.fighter.alive() {
+                    beast.hobbled = self.fighter.snared();
+                    self.ground = beast.live(body, self.ground, &mut self.facing_left, npc.traits.attacks_within, sense, paths, solids, moves);
+                } else {
+                    body.friction = 4.0;
+                    self.ground = footing(&body.step(solids, STEP));
+                }
+                self.position = body.position;
+                self.stance = beast.animate(&mut self.animation, moves, body, self.ground, self.facing_left, self.fighter.alive());
+            }
+            if beast.bites {
+                self.fighter.bite(&self.gear.arms);
+            }
+            self.angry = beast.hunting();
+            let limbs = self.limbs(npc, hero);
+            self.fighter.aim(&limbs, &self.gear.arms, self.position, solids);
+        }
+        self.beast = Some(beast);
     }
 
     /// Un pas de sentinelle : elle ne quitte pas sa place. `seen` : sa cible.
@@ -589,7 +647,13 @@ impl<'a> Foe<'a> {
     }
 
     fn limbs(&self, npc: &Npc, hero: &Hero) -> Vec<Limb<'a>> {
-        actors::limbs(hero.assets_of(npc), &npc.look, &self.stance, self.position, self.facing_left)
+        let mut limbs = actors::limbs(hero.assets_of(npc), &npc.look, &self.stance, self.position, self.facing_left);
+        if matches!(npc.look.kind, Nature::Bird | Nature::Vermin) {
+            // NoBones : c'est le corps entier que l'on touche (hit_box en garde la moitié).
+            let (w, h) = npc.spawn.size;
+            limbs.push(Limb { name: "body", center: self.position, rotation: 0.0, size: (w * 2.0, h * 2.0), scale: 1.0, mirrored: false });
+        }
+        limbs
     }
 
     /// Un coup reçu : il réplique s'il est armé, et le choc le déplace.
@@ -597,7 +661,9 @@ impl<'a> Foe<'a> {
         if self.turret.is_some() {
             return;
         }
-        if !self.angry {
+        if let Some(beast) = &mut self.beast {
+            beast.startle();
+        } else if !self.angry {
             self.angry = true;
             self.next_attack = self.fighter.time + 0.5;
         }
@@ -610,7 +676,8 @@ impl<'a> Foe<'a> {
     fn wake(&mut self, npc: &Npc) {
         if self.body.is_none() {
             let (w, h) = npc.spawn.size;
-            self.body = Body::character(self.position, w, h, 0.25);
+            let density = if npc.look.kind.beast() { npc.traits.wild.density / 2.0 } else { 0.25 };
+            self.body = Body::character(self.position, w, h, density);
         }
     }
 }

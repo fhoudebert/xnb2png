@@ -177,6 +177,16 @@ impl<'a> Play<'a> {
         self.on_ground
     }
 
+    /// Distance à laquelle on l'entend : ses pas s'il court, ses sauts, ses coups. Marcher ne fait pas de bruit.
+    pub fn noise(&self) -> f32 {
+        let (x, y) = self.body.velocity;
+        if !self.on_ground {
+            return if y < -20.0 && self.wall == 0.0 { 50.0 } else { 0.0 };
+        }
+        let steps = if x.abs() > 8.0 && !self.body.crouched { 23.0 * x.abs() / 15.0 } else { 0.0 };
+        if self.fighter.striking { steps.max(20.0) } else { steps }
+    }
+
     pub fn on_wall(&self) -> bool {
         self.wall != 0.0
     }
