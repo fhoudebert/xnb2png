@@ -7,8 +7,8 @@ use std::fs;
 use std::path::Path;
 
 /// Objets vendus ou fabriqués dans le jeu, mais dont l'effet n'est pas encore porté.
-const UNPORTED: [&str; 12] = [
-    "Weapons/bomb-oil", "Weapons/snakebite", "Weapons/caltrop", "Weapons/mineblast", "Weapons/sentry-trap", "Weapons/rare-summon-wolf",
+const UNPORTED: [&str; 8] = [
+    "Weapons/sentry-trap", "Weapons/rare-summon-wolf",
     "Weapons/rare-summon-hawk", "Weapons/rare-summon-avenger", "Consumables/PotionSunlight", "Consumables/PotionInvisible",
     "Consumables/PotionFly", "Consumables/DionysusWine",
 ];

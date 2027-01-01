@@ -6,6 +6,7 @@
 //! pour ramasser, J pour frapper (Haut ou Bas orientent le coup), K pour lever le bouclier,
 //! tenir J avec un arc, un javelot ou une bombe pour viser (Haut, Bas) et relâcher pour tirer,
 //! I pour lancer l'arme en main, 1 armes, 2 flèches, 3 bombes, 4 fioles, C pour fabriquer, V pour choisir l'armure visible, Q pour changer de bouclier, F pour boire un nectar. L : éclairage.
+//! Un piège ou une mine en main : J ou clic gauche le pose, I ou clic du milieu le lance.
 //! F5 : enregistrer la partie, F9 : reprendre la dernière ; --continue la reprend dès le lancement.
 #[path = "../gpu.rs"]
 #[allow(dead_code)]
@@ -33,10 +34,11 @@ use xnb2png::inventory::{Inventory, Potion, Tab, Ware};
 use xnb2png::level::{self, Camera, Level};
 use xnb2png::loot::{Gain, Loot, Spill};
 use xnb2png::memory::Memory;
+use xnb2png::particles::Particles;
 use xnb2png::physics::{Vec2, STEP};
 use xnb2png::save::{Keep, Save, Shelf};
 use xnb2png::scene::{Mode, Vertex};
-use xnb2png::shots::Shots;
+use xnb2png::shots::{Launch, Owner, Shots};
 use xnb2png::skin::Skin;
 use xnb2png::trade::{self, Line, Catalog, Desk, Offer, Panel};
 use xnb2png::xnb;
@@ -65,6 +67,8 @@ struct Scene {
     level: Level,
     /// Flèches, armes lancées et bombes.
     shots: Shots,
+    /// Feu, fumée et éclats.
+    particles: Particles,
     hero: Option<Hero>,
     gear: Equipment,
     /// Police des info-bulles et indice de sa texture.
@@ -131,18 +135,58 @@ impl Scene {
         if let Some(memory) = memory {
             level.recall(memory, colors_of(&colors, "Green"));
         }
+        let particles = Particles::load(content, &mut level.textures, seed);
         let left = memory.map_or(&[][..], |m| &m.left);
         let spills: Vec<Spill> = level.spills().cloned().chain(level.npcs.iter().map(Npc::spill)).chain([Spill { always: left.iter().map(|l| l.classfile.clone()).collect(), ..Spill::default() }]).collect();
         let color = hero.as_ref().map_or([1.0; 4], Hero::color);
         let mut loot = Loot::load(content, name, &spills, color, &mut level.textures, seed);
         loot.restore(left);
+        // Pièges du niveau, puis ceux que le joueur y a laissés.
+        let mut traps: Vec<_> = level.snares.drain(..).map(|s| (s.classfile, s.position, s.rotation, Some(s.id), None)).collect();
+        traps.extend(left.iter().filter(|l| l.armed).map(|l| (l.classfile.clone(), l.position, l.rotation, None, l.strength)));
         let shops: Vec<Shop> = level.npcs.iter().map(|n| Shop { id: n.spawn.id, name: n.look.name.clone(), sells: n.look.sells.clone(), teaches: n.look.teaches }).collect();
         let kept = memory.filter(|m| m.staying).map(|m| &m.stocks);
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), note: (String::new(), 0.0), shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), note: (String::new(), 0.0), shield_key: "Q".to_string() };
+        for (classfile, at, rotation, id, strength) in traps {
+            scene.set_trap(content, &classfile, at, rotation, id, strength);
+        }
         scene.equip(content, &keep.bag);
         Ok(scene)
+    }
+
+    /// Tend un piège déjà en place ; `id` : il vient du niveau, et il est rouge.
+    fn set_trap(&mut self, content: &Path, classfile: &str, at: Vec2, rotation: f32, id: Option<i32>, strength: Option<f32>) {
+        let mut gear = Equipment::default();
+        if let Err(e) = gear.equip(content, classfile, &mut self.level.textures) {
+            eprintln!("{e}");
+        }
+        let Some((ammo, image)) = gear.missile else { return };
+        let (owner, color) = if id.is_some() { (Owner::Level, "Red") } else { (Owner::Player, "Green") };
+        let [r, g, b] = colors_of(&self.colors, color);
+        let ware = Ware::load(content, classfile).map(|(w, _)| (w.clone(), strength.unwrap_or(w.strength)));
+        self.shots.set(Launch { owner, ammo, image, color: [r, g, b, 1.0], from: at, center: at, velocity: (0.0, 0.0), ware }, rotation, id);
+    }
+
+    /// Montre les effets demandés par les projectiles, et les flammes de ceux qui brûlent.
+    fn blaze(&mut self, play: &Play, crowd: Option<&Crowd>) {
+        for cue in self.shots.cues.drain(..) {
+            self.particles.trigger(&cue.effect, cue.at, cue.age);
+        }
+        if let Some(at) = play.torch() {
+            self.particles.trigger("fire-fuse", at, Some(play.fighter.time));
+            self.level.glow(at, 5.0, 0.3);
+        }
+        let player = play.fighter.burning().map(|left| (play.body.position, left));
+        for (at, left) in crowd.into_iter().flat_map(Crowd::burning).chain(player) {
+            // NextFireBurnEffect : tous les dixièmes de seconde.
+            if (left * 10.0).floor() != ((left + STEP) * 10.0).floor() {
+                self.particles.trigger("fire-status", at, None);
+            }
+            self.level.glow(at, 20.0, 0.25);
+        }
+        self.particles.update();
     }
 
     /// Engine.SaveLevel : l'état du niveau, au moment d'en sortir ou, `staying`, d'enregistrer la partie.
@@ -372,6 +416,7 @@ fn vignette(image: usize) -> (usize, [Vertex; 6]) {
 /// Ce qui passe après l'éclairage : FULLBRIGHT puis vignettage.
 fn over(scene: &Scene, camera: &Camera, screen: (f32, f32)) -> Vec<(usize, [Vertex; 6])> {
     let mut quads = scene.level.fullbright(camera, screen);
+    quads.extend(scene.particles.draw(camera, screen));
     quads.extend(scene.overlay.map(vignette));
     quads
 }
@@ -652,11 +697,15 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         }
     }
     play.update(&scene.level.solids, input);
-    play.fighter.batter(&play.gear.arms, |zones, force| scene.level.batter(zones, force));
+    play.fighter.batter(&play.gear.arms, |zones, force| {
+        let shut = scene.shots.disarm(zones, &mut scene.level);
+        scene.level.batter(zones, force) || shut
+    });
     if let Some(crowd) = crowd.as_deref_mut() {
         crowd.update(&scene.level.solids, Some(play));
     }
     scene.shots.update(&mut scene.level, Some(play), crowd.as_deref_mut());
+    scene.blaze(play, crowd.as_deref());
     for spill in scene.level.spilled.drain(..).chain(crowd.into_iter().flat_map(|c| c.fallen())) {
         scene.loot.spill(&spill, &keep.bag);
     }
@@ -702,7 +751,7 @@ fn dress(content: &Path, scene: &mut Scene, play: &mut Play, bag: &Inventory) ->
 fn cycle(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fades: &mut Fades, tab: Tab) -> bool {
     let shown = if tab == Tab::Shield { &mut fades.shields } else { &mut fades.weapons };
     *shown = 2.0;
-    !play.fighter.busy() && keep.bag.cycle(tab) && dress(content, scene, play, &keep.bag)
+    !play.fighter.busy() && !play.placing() && keep.bag.cycle(tab) && dress(content, scene, play, &keep.bag)
 }
 
 /// « Use Nectar » : un nectar si l'on est blessé, sinon une trousse pour l'armure.

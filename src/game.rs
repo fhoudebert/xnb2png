@@ -1,13 +1,13 @@
 //! Le joueur en mouvement : CFunc.Movement (course, marche, saut) sur la physique portée.
 use crate::actors::{Fixed, Hero, Limb, Outline};
 use crate::character::Traits;
-use crate::combat::{self, Fighter, Guard, Outcome, Stance, Target, Wants};
+use crate::combat::{self, Blow, Fighter, Guard, Outcome, Stance, Target, Wants};
 use crate::equipment::Equipment;
 use crate::scene::Frame;
 use crate::level::UNIT;
 use crate::inventory::{Potion, Ware};
 use crate::physics::{Body, Intent, Kind, Solid, Touch, Vec2, STEP};
-use crate::shots::{Ammo, Explosion, Launch, Owner};
+use crate::shots::{Ammo, Explosion, Launch, Owner, SNARE_TIME};
 use crate::player::Player;
 
 // Valeurs par défaut de CharacterClass, que Player.xml ne change pas.
@@ -28,6 +28,8 @@ const MAX_CLIMB_UP: f32 = 4.0;
 const MAX_CLIMB_DOWN: f32 = 6.0;
 
 /// Indices dans Hero::anims (voir actors::HERO_ANIMATIONS).
+/// UseAnimation des pièges.
+const PLACE: &str = "place-trap";
 const STAND: usize = 0;
 const WALK: usize = 1;
 const RUN: usize = 2;
@@ -101,6 +103,8 @@ pub struct Play<'a> {
     /// Il vient de se servir de la fiole ou de la trousse qu'il tient.
     pub using: bool,
     target: Option<Vec2>,
+    /// Piège qu'il pose : depuis quand, et s'il a déjà quitté sa main.
+    placing: Option<(f32, bool)>,
     /// Ce que le joueur porte.
     pub gear: Equipment,
     /// Usure de l'arme depuis la dernière lecture.
@@ -152,6 +156,7 @@ impl<'a> Play<'a> {
             outbox: vec![],
             using: false,
             target: None,
+            placing: None,
             gear: Equipment::default(),
             wear: 0.0,
             push: (0.0, 0.0),
@@ -315,6 +320,13 @@ impl<'a> Play<'a> {
         let mut input = if self.fighter.alive() { input } else { Input::default() };
         // L'alacrité laisse courir en frappant.
         input.walk |= self.fighter.busy() && !self.fighter.under(Potion::Dexterity);
+        input.walk |= self.fighter.snared();
+        let duration = self.hero.animation(PLACE).map_or(0.0, |i| self.hero.moves().anims[i].duration()) + 0.1;
+        self.placing = self.placing.map(|(t, done)| (t + STEP, done)).filter(|(t, _)| *t < duration && !self.fighter.shaken());
+        if self.placing.is_some() {
+            // StationaryUse : il ne bouge ni ne se tourne.
+            input = Input { target: None, ..Input::default() };
+        }
         // Pendant un lancer, Haut et Bas visent.
         let tilt = (input.up, input.down);
         self.target = input.target.filter(|t| (t.0 - self.body.position.0).abs() > 0.3);
@@ -425,6 +437,9 @@ impl<'a> Play<'a> {
         if let Some(fall) = self.fighter.choose_fall(self.body.position, self.facing_left, solids).and_then(|fall| self.hero.animation(fall)) {
             (next, self.pace) = (fall, 1.0);
         }
+        if let Some(place) = self.hero.animation(PLACE).filter(|_| self.placing.is_some()) {
+            (next, self.pace) = (place, 1.0);
+        }
         self.animation.transition_to(next, 0.1);
         (input.up, input.down) = tilt;
         self.upper_body(solids, input);
@@ -432,13 +447,17 @@ impl<'a> Play<'a> {
 
     fn upper_body(&mut self, solids: &[Solid], input: Input) {
         let pressed = input.attack && !self.attack_held;
+        let places = self.gear.places.is_some();
+        if pressed && places && self.held.is_some() && self.on_ground && !self.fighter.busy() && !self.fighter.shaken() && self.placing.is_none() {
+            self.placing = Some((0.0, false));
+        }
         self.using = pressed && self.gear.tool;
         // Angle du regard, depuis les épaules.
         let look = self.target.map(|(x, y)| (self.body.position.1 - self.size.1 * 0.2 - y).atan2((x - self.body.position.0).abs()));
         let ranged = self.gear.arms.ranged;
         let wants = Wants {
             // Un arc ou une bombe ne frappent pas : attaquer, c'est tirer.
-            attack: pressed && !ranged && !self.gear.tool,
+            attack: pressed && !ranged && !self.gear.tool && !places,
             throw: (input.throw || (pressed && ranged)) && self.held.is_some(),
             hold: input.hold,
             aim: look,
@@ -450,9 +469,11 @@ impl<'a> Play<'a> {
         };
         self.attack_held = input.attack;
         let guarded = self.gear.guard.is_some_and(|g| g.strength > 0.0);
+        self.fighter.burn(self.hero.traits(), self.facing_left, true);
         self.fighter.act(wants, &self.gear.arms, self.gear.moveset(), guarded, &self.animation);
         self.stance = self.fighter.advance(&mut self.animation, self.pace, &self.gear.arms);
         let limbs = self.limbs();
+        self.set_down(&limbs);
         if let Some(charge) = self.fighter.loosed.take() {
             self.loose(&limbs, charge);
         }
@@ -462,10 +483,30 @@ impl<'a> Play<'a> {
         }
     }
 
+    /// À l'image UseFrame du geste, le piège quitte la main et tombe.
+    fn set_down(&mut self, limbs: &[Limb]) {
+        let (Some((time, false)), Some(frame)) = (self.placing, self.gear.places) else { return };
+        let shown = &self.stance.main;
+        let current = self.hero.animation(PLACE).is_some_and(|i| std::ptr::eq(&self.hero.moves().anims[i], shown.anim));
+        let Some((ammo, image)) = self.gear.missile.clone().filter(|_| current && shown.k >= frame) else { return };
+        self.placing = Some((time, true));
+        self.outbox.push(Launch {
+            owner: Owner::Player,
+            ammo,
+            image,
+            color: self.hero.color(),
+            from: self.hand(limbs),
+            center: self.body.position,
+            velocity: self.body.velocity,
+            ware: self.held.clone(),
+        });
+        self.spent = true;
+    }
+
     /// D'où et à quelle vitesse partirait un trait.
     fn throw_from(&self, limbs: &[Limb], charge: f32, spread: f32) -> Option<(Vec2, Vec2)> {
         let (ammo, _) = self.gear.missile.as_ref()?;
-        let from = limbs.iter().find(|l| l.name == "weapon").map_or(self.body.position, |l| l.center);
+        let from = self.hand(limbs);
         // À la souris, le trait part droit sur le viseur ; trop près, l'angle du bras suffit.
         let straight = self.target.filter(|t| (t.0 - from.0).hypot(t.1 - from.1) > 4.0 && (t.0 < from.0) == self.facing_left);
         let angle = straight.map_or(self.fighter.angle(), |t| (from.1 - t.1).atan2((t.0 - from.0).abs()));
@@ -520,12 +561,45 @@ impl<'a> Play<'a> {
         Some((t, combat::land(Target { id: 0, fighter, guard, traits, limbs: &limbs, center, facing_left, player: true }, &blow)))
     }
 
-    pub fn blast(&mut self, blast: Explosion, at: Vec2, solids: &[Solid]) {
+    pub fn blast(&mut self, blast: Explosion, at: Vec2, solids: &[Solid], direct: bool) {
         let (center, facing_left) = (self.body.position, self.facing_left);
-        let Some((blow, force)) = combat::blown(blast, at, center, solids).filter(|_| self.fighter.alive()) else { return };
+        let Some((blow, force)) = combat::blown(blast, at, center, solids, direct).filter(|_| self.fighter.alive()) else { return };
         let (traits, fighter, _) = self.target();
         combat::land(Target { id: 0, fighter, guard: None, traits, limbs: &[], center, facing_left, player: true }, &blow);
         self.push = (self.push.0 + force.0, self.push.1 + force.1);
+    }
+
+    /// Debout sur le sol à moins de `range` : de quoi allumer une mine.
+    pub fn near(&self, at: Vec2, range: f32) -> bool {
+        let p = self.body.position;
+        self.fighter.alive() && self.on_ground && (p.0 - at.0).hypot(p.1 - at.1) < range
+    }
+
+    /// Des mâchoires de demi-largeur `half` se ferment sur lui ; son centre si elles l'ont pris.
+    pub fn snap(&mut self, at: Vec2, half: f32, blow: &Blow) -> Option<Vec2> {
+        let (center, facing_left) = (self.body.position, self.facing_left);
+        if !self.fighter.alive() || !combat::treads(center, self.size, at, half) {
+            return None;
+        }
+        let (traits, fighter, _) = self.target();
+        fighter.snare(SNARE_TIME);
+        combat::land(Target { id: 0, fighter, guard: None, traits, limbs: &[], center, facing_left, player: true }, blow);
+        Some(center)
+    }
+
+    /// Il est en train de poser un piège.
+    pub fn placing(&self) -> bool {
+        self.placing.is_some()
+    }
+
+    /// Où brûle ce qu'il tient allumé, et son effet.
+    pub fn torch(&self) -> Option<Vec2> {
+        let lit = self.held.is_some() && self.fighter.alive() && self.gear.missile.as_ref().is_some_and(|(a, _)| a.lit_in_hand);
+        lit.then(|| self.hand(&self.limbs()))
+    }
+
+    fn hand(&self, limbs: &[Limb]) -> Vec2 {
+        limbs.iter().find(|l| l.name == "weapon").map_or(self.body.position, |l| l.center)
     }
 
     pub fn limbs(&self) -> Vec<Limb<'a>> {
@@ -552,7 +626,7 @@ impl<'a> Play<'a> {
     /// Le joueur dans sa pose du dernier pas.
     pub fn draw(&self) -> Vec<Fixed> {
         let mut gear = self.gear.clone();
-        if self.fighter.empty_handed() {
+        if self.fighter.empty_handed() || self.placing.is_some_and(|(_, done)| done) {
             gear.weapon = None;
         }
         self.hero.draw(&gear, &self.stance, self.position(), self.facing_left)

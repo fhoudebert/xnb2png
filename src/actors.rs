@@ -223,7 +223,7 @@ pub fn limbs<'a>(assets: &Human, look: &Look, stance: &Stance<'a>, position: (f3
 }
 
 /// Animations du joueur et des personnages ; celles qui manquent sont ignorées.
-const ANIMATIONS: [&str; 68] = [
+const ANIMATIONS: [&str; 70] = [
     "base-stand", "walk", "run", "jump-up", "jump-down", "climb", "climb-idle", "crouch-idle", "crouch-walk",
     "idle", "idle-spear", "walk-spear", "torso-shield-block", "torso-shield-bash", "torso-meleethrust-charge",
     "torso-meleethrust-release", "torso-meleethrust-release-spear", "torso-meleethrust-charge-spear", "sprint",
@@ -235,7 +235,7 @@ const ANIMATIONS: [&str; 68] = [
     "idle-sling", "walk-sling",
     "walkback", "runback", "runback-bow", "runback-hands", "jumpback-up", "jumpback-down", "walkback-combat",
     "merchant-idle-apothecary", "merchant-idle-hammer", "merchant-idle-weaponpose", "merchant-idle-weaponsharpen",
-    "torso-blockstun", "torso-item-drink", "torso-item-repair", "death-quick01", "death-quick02",
+    "torso-blockstun", "torso-item-drink", "torso-item-repair", "torso-onfire", "place-trap", "death-quick01", "death-quick02",
     "torso-meleeup-charge", "torso-meleeup-release", "torso-meleeup-charge-hands", "torso-meleeup-release-hands",
     "torso-meleedown-charge", "torso-meleedown-release", "torso-meleedown-charge-hands", "torso-meleedown-release-hands",
 ];

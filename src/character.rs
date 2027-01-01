@@ -19,6 +19,9 @@ pub struct Traits {
     pub no_death: bool,
     pub no_head_bonus: bool,
     pub no_block_stun: bool,
+    /// AI_NoFireBurn : il ne prend pas feu ; AI_NoFireScare : il ne s'affole pas.
+    pub fireproof: bool,
+    pub fearless: bool,
     pub show_health: bool,
     pub hide_health: bool,
     /// Distance à laquelle il attaque le joueur à vue ; None s'il faut le provoquer.
@@ -41,6 +44,8 @@ impl Default for Traits {
             no_death: false,
             no_head_bonus: false,
             no_block_stun: false,
+            fireproof: false,
+            fearless: false,
             show_health: false,
             hide_health: false,
             attacks_within: None,
@@ -225,6 +230,8 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         no_death: flag("NoDeath") || field("NoDeathUnlessTriggered").is_some(),
         no_head_bonus: flag("NoExtraHeadDamage"),
         no_block_stun: flag("NoBlockStun"),
+        fireproof: flag("AI_NoFireBurn"),
+        fearless: flag("AI_NoFireScare"),
         show_health: flag("DisplayHealth"),
         hide_health: flag("NeverDisplayHealth") || flag("TopHealthBar"),
         attacks_within: attacks,

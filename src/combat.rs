@@ -20,6 +20,9 @@ const MAX_PUSH: f32 = 20000.0;
 /// CharacterClass.HealthRechargeMax et HealthRechargeTimeAfterHit.
 pub const RECHARGE_MAX: f32 = 50.0;
 const RECHARGE_DELAY: f32 = 8.0;
+/// OnFireTime et NextFireBurn : trois secondes de flammes, cinq points par seconde.
+const BURN_TIME: f32 = 3.0;
+const BURN_DAMAGE: f32 = 5.0;
 const STAMINA_USE: f32 = 0.1;
 const STAMINA_RECHARGE: f32 = 0.003;
 
@@ -47,6 +50,8 @@ pub struct Weapon {
     shield_damage: f32,
     /// Multiplie les dégâts d'un coup porté dans le dos.
     unaware: f32,
+    /// FireHit : ceux qu'il touche prennent feu.
+    fire: bool,
     no_interrupt: bool,
     /// AIRangeMin et AIRangeMax : d'où un adversaire frappe.
     pub near: f32,
@@ -98,6 +103,7 @@ impl Weapon {
             bone_rotation: n("BoneRotationOffset", 0.0),
             shield_damage: n("ShieldDamageMultiply", 1.0),
             unaware: n("UnawareMultiplier", 1.0),
+            fire: class.flag("FireHit"),
             no_interrupt: class.flag("NoChargeInterupt"),
             near: n("AIRangeMin", 4.0),
             reach: n("AIRangeMax", 6.0),
@@ -130,6 +136,7 @@ impl Default for Weapon {
             bone_rotation: 0.0,
             shield_damage: 1.0,
             unaware: 1.0,
+            fire: false,
             no_interrupt: true,
             near: 0.25,
             reach: 5.0,
@@ -285,6 +292,7 @@ pub enum Outcome {
 
 pub struct Fighter<'a> {
     moves: Moves<'a>,
+    fearless: bool,
     overlay: Option<Overlay<'a>>,
     pub time: f32,
     pub health: f32,
@@ -338,6 +346,10 @@ pub struct Fighter<'a> {
     /// ShowHealthAlpha : la barre au-dessus d'un adversaire s'efface.
     pub shown: f32,
     escape: Option<f32>,
+    burn_until: f32,
+    next_burn: f32,
+    /// Entravé par un piège, il ne peut que marcher.
+    snared_until: f32,
     pub death: Option<Death>,
 }
 
@@ -345,6 +357,7 @@ impl<'a> Fighter<'a> {
     pub fn new(moves: Moves<'a>, traits: &Traits) -> Self {
         Fighter {
             moves,
+            fearless: traits.fearless,
             overlay: None,
             time: 0.0,
             health: traits.health,
@@ -384,6 +397,9 @@ impl<'a> Fighter<'a> {
             recoil: 0.0,
             shown: 0.0,
             escape: None,
+            burn_until: 0.0,
+            next_burn: 0.0,
+            snared_until: 0.0,
             death: None,
         }
     }
@@ -448,6 +464,48 @@ impl<'a> Fighter<'a> {
     pub fn outfit(&mut self, max: f32) {
         self.armor += (max - self.max_armor).max(0.0);
         self.max_armor = max;
+    }
+
+    /// Secondes de flammes qui restent ; None s'il ne brûle pas.
+    pub fn burning(&self) -> Option<f32> {
+        Some(self.burn_until - self.time).filter(|left| *left > 0.0)
+    }
+
+    pub fn snare(&mut self, seconds: f32) {
+        self.snared_until = self.time + seconds;
+    }
+
+    pub fn snared(&self) -> bool {
+        self.snared_until > self.time
+    }
+
+    /// Un coup vient d'interrompre ce qu'il faisait.
+    pub fn shaken(&self) -> bool {
+        self.recover_until > self.time || !self.alive()
+    }
+
+    /// Brûle un pas de plus. Le feu ne tue pas le joueur (NoPlayerDeath).
+    pub fn burn(&mut self, traits: &Traits, facing_left: bool, player: bool) {
+        if self.burning().is_none() || self.next_burn > self.time || !self.alive() {
+            return;
+        }
+        self.next_burn = self.time + 1.0;
+        if self.under(Potion::Ward) || traits.no_damage {
+            return;
+        }
+        self.shown = 2.0;
+        let dies = self.suffer(BURN_DAMAGE * if player { TAKEN } else { 1.0 }, false, traits, player, false);
+        if player {
+            self.health = self.health.max(1.0);
+        } else if dies {
+            self.die(facing_left, facing_left);
+        }
+    }
+
+    /// Il tombe vers la gauche ou vers la droite, en avant ou en arrière selon son regard.
+    fn die(&mut self, to_left: bool, facing_left: bool) {
+        self.health = 0.0;
+        self.death = Some(Death { at: self.time, fall: if to_left == facing_left { "death-quick01" } else { "death-quick02" }, settled: false });
     }
 
     /// CFunc.ResetFiring.
@@ -570,6 +628,8 @@ impl<'a> Fighter<'a> {
             (charge_anim, 0.1)
         } else if self.release_until > self.time {
             (self.moves.styled(&release_name, style), strike_time)
+        } else if self.burning().is_some() && !self.fearless {
+            (self.moves.find("torso-onfire"), 0.2)
         } else {
             (None, 0.0)
         };
@@ -796,6 +856,7 @@ pub fn strike(attacker: &mut Fighter, arms: &Weapon, center: Vec2, facing_left: 
         behind: if from_behind { arms.unaware } else { 1.0 },
         shield_damage: arms.shield_damage,
         interrupts: !arms.no_interrupt,
+        fire: arms.fire,
     };
     let outcome = land(Target { fighter: victim, ..target }, &blow);
     if outcome == Outcome::Blocked && !traits.no_damage {
@@ -819,6 +880,7 @@ pub struct Blow {
     pub behind: f32,
     pub shield_damage: f32,
     pub interrupts: bool,
+    pub fire: bool,
 }
 
 /// DamageHit : bouclier, tête, difficulté, puis santé et mort.
@@ -848,13 +910,14 @@ pub fn land(target: Target, blow: &Blow) -> Outcome {
     if !target.player && flinch {
         damage *= blow.behind;
     }
+    if blow.fire && damage > 0.0 && !target.traits.fireproof {
+        victim.burn_until = victim.time + BURN_TIME;
+    }
     if !victim.suffer(damage, blow.interrupts, target.traits, target.player, flinch) {
         return Outcome::Hurt;
     }
-    victim.health = 0.0;
     // Poussé dans son dos, il tombe en avant.
-    let forward = (blow.way.0 < 0.0) == target.facing_left;
-    victim.death = Some(Death { at: victim.time, fall: if forward { "death-quick01" } else { "death-quick02" }, settled: false });
+    victim.die(blow.way.0 < 0.0, target.facing_left);
     Outcome::Killed
 }
 
@@ -864,8 +927,14 @@ pub fn pierced<'l, 'a>(limbs: &'l [Limb<'a>], from: Vec2, to: Vec2) -> Option<(f
     hits.min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
-/// Souffle d'une explosion en `at` sur un corps : dégâts et poussée, None s'il est à l'abri.
-pub fn blown(blast: Explosion, at: Vec2, center: Vec2, solids: &[Solid]) -> Option<(Blow, Vec2)> {
+/// Un corps centré en `center` marche-t-il sur ce qui est posé en `at` ?
+pub fn treads(center: Vec2, size: Vec2, at: Vec2, half: f32) -> bool {
+    let feet = center.1 + size.1 / 2.0;
+    (center.0 - at.0).abs() < half + size.0 * 0.2 && feet > at.1 - 1.0 && feet < at.1 + 1.5
+}
+
+/// Souffle d'une explosion en `at` sur un corps (`direct` : celui que le projectile a touché) : dégâts et poussée, None s'il est à l'abri.
+pub fn blown(blast: Explosion, at: Vec2, center: Vec2, solids: &[Solid], direct: bool) -> Option<(Blow, Vec2)> {
     let (dx, dy) = (center.0 - at.0, center.1 - at.1);
     let distance = dx.hypot(dy);
     let from = (at.0, at.1 - 0.5);
@@ -874,9 +943,11 @@ pub fn blown(blast: Explosion, at: Vec2, center: Vec2, solids: &[Solid]) -> Opti
     }
     let way = (dx / distance.max(0.1), dy / distance.max(0.1));
     // À bout portant, le jeu n'a pas de plafond ; on s'arrête à trois unités.
-    let damage = blast.size / distance.max(3.0) * blast.damage / 2.0;
-    let blow = Blow { damage, point: center, head: false, way, behind: 1.0, shield_damage: 1.0, interrupts: true };
-    Some((blow, (way.0 * MAX_PUSH, (way.1 - 0.5) * MAX_PUSH)))
+    let damage = if direct { blast.damage } else { blast.size / distance.max(3.0) * blast.damage / 2.0 };
+    let blow = Blow { damage, point: center, head: false, way, behind: 1.0, shield_damage: 1.0, interrupts: true, fire: blast.fire };
+    // ExplodeForce : 15 pour une jarre.
+    let push = MAX_PUSH * (blast.force / 15.0).min(1.0);
+    Some((blow, (way.0 * push, (way.1 - 0.5) * push)))
 }
 
 #[cfg(test)]
@@ -972,6 +1043,33 @@ mod tests {
         assert!(v.suffer(30.0, true, &traits, true, true));
         // Les adversaires n'ont pas ce sursis.
         assert!(Fighter::new(moves, &traits).suffer(30.0, true, &traits, false, true));
+    }
+
+    #[test]
+    fn brulure() {
+        let anims = animations();
+        let moves = Moves { anims: &anims, names: &NAMES };
+        let traits = Traits { health: 12.0, ..Traits::default() };
+        let burnt = |player: bool| {
+            let mut v = Fighter::new(moves, &traits);
+            v.burn_until = BURN_TIME;
+            for _ in 0..240 {
+                v.time += STEP;
+                v.burn(&traits, false, player);
+            }
+            (v.health, v.alive())
+        };
+        // Trois fois cinq points : mortel pour un adversaire, jamais pour le joueur.
+        assert_eq!(burnt(false), (0.0, false));
+        let (health, alive) = burnt(true);
+        assert!(alive && (health - (12.0 - 3.0 * 5.0 * TAKEN)).abs() < 1e-3, "{health}");
+    }
+
+    #[test]
+    fn marcher_sur_un_piege() {
+        // Corps de 7 unités de haut, piège à ses pieds.
+        let on = |x: f32, y: f32| treads((0.0, 0.0), (3.0, 7.0), (x, y), 1.5);
+        assert!(on(1.0, 3.0) && !on(4.0, 3.0) && !on(1.0, 8.0) && !on(1.0, 0.0));
     }
 
     #[test]
