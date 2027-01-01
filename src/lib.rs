@@ -1,10 +1,14 @@
 pub mod actors;
 pub mod anim;
 pub mod character;
+pub mod combat;
+pub mod crowd;
 pub mod doors;
 pub mod equipment;
 pub mod font;
 pub mod game;
+pub mod hud;
+pub mod inventory;
 pub mod level;
 pub mod objects;
 pub mod physics;

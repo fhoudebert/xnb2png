@@ -135,9 +135,35 @@ impl Font {
             .collect();
         (letters, x)
     }
+
+    pub fn width(&self, text: &str) -> f32 {
+        self.layout(text).1
+    }
+
+    /// Lettres dessinées à partir de `at` (pixels d'écran, coin haut-gauche).
+    pub fn write(&self, text: &str, at: (f32, f32), screen: (f32, f32), scale: f32, image: usize, color: [f32; 4], mode: Mode) -> Vec<(usize, [Vertex; 6])> {
+        let letter = |(g, x): (&Glyph, f32)| {
+            let [rx, ry, rw, rh] = g.rect;
+            let place = [at.0 + (x + g.crop[0]) * scale, at.1 + g.crop[1] * scale, rw * scale, rh * scale];
+            let uv = [rx / self.size.0, ry / self.size.1, rw / self.size.0, rh / self.size.1];
+            quad(image, place, uv, screen, color, mode)
+        };
+        self.layout(text).0.into_iter().map(letter).collect()
+    }
 }
 
-/// Bulle centrée au-dessus de `anchor` (pixels d'écran). `white` : texture unie de 1 pixel.
+fn quad(image: usize, [x, y, w, h]: [f32; 4], [u, v, uw, vh]: [f32; 4], screen: (f32, f32), color: [f32; 4], mode: Mode) -> (usize, [Vertex; 6]) {
+    let corner = |cx: f32, cy: f32| Vertex {
+        position: [(x + w * cx) / screen.0 * 2.0 - 1.0, 1.0 - (y + h * cy) / screen.1 * 2.0],
+        uv: [u + uw * cx, v + vh * cy],
+        color,
+        mode: mode as u32,
+    };
+    let q = [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)];
+    (image, [q[0], q[1], q[2], q[2], q[1], q[3]])
+}
+
+/// Bulle centrée au-dessus de `anchor` (DrawGameText). `white` : texture unie de 1 pixel.
 pub fn bubble(
     font: &Font,
     text: &str,
@@ -147,29 +173,12 @@ pub fn bubble(
     image: usize,
     white: usize,
 ) -> Vec<(usize, [Vertex; 6])> {
-    let (letters, width) = font.layout(text);
-    let (w, h) = (width * scale + 16.0 * scale, font.line * scale + 8.0 * scale);
+    let (w, h) = ((font.width(text) + 10.0) * scale, (font.line + 2.0) * scale);
     let left = (anchor.0 - w / 2.0).clamp(0.0, (screen.0 - w).max(0.0)).round();
     let top = (anchor.1 - h - 8.0 * scale).clamp(0.0, (screen.1 - h).max(0.0)).round();
-    let quad = |image, [x, y, w, h]: [f32; 4], [u, v, uw, vh]: [f32; 4], color| {
-        let corner = |cx: f32, cy: f32| Vertex {
-            position: [(x + w * cx) / screen.0 * 2.0 - 1.0, 1.0 - (y + h * cy) / screen.1 * 2.0],
-            uv: [u + uw * cx, v + vh * cy],
-            color,
-            mode: Mode::Plain as u32,
-        };
-        let q = [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)];
-        (image, [q[0], q[1], q[2], q[2], q[1], q[3]])
-    };
-    let flat = [0.5, 0.5, 0.0, 0.0];
-    // Comme le jeu : un fond sombre translucide, sans cadre (couleurs prémultipliées).
-    let mut quads = vec![quad(white, [left, top, w, h], flat, [0.04, 0.035, 0.02, 0.65])];
-    for (g, x) in letters {
-        let [rx, ry, rw, rh] = g.rect;
-        let at = [left + (8.0 + x + g.crop[0]) * scale, top + (4.0 + g.crop[1]) * scale, rw * scale, rh * scale];
-        let uv = [rx / font.size.0, ry / font.size.1, rw / font.size.0, rh / font.size.1];
-        quads.push(quad(image, at, uv, [1.0, 0.98, 0.85, 1.0]));
-    }
+    // Un fond noir translucide, sans cadre (couleurs prémultipliées).
+    let mut quads = vec![quad(white, [left, top, w, h], [0.5, 0.5, 0.0, 0.0], screen, [0.0, 0.0, 0.0, 0.65], Mode::Plain)];
+    quads.extend(font.write(text, (left + 5.0 * scale, top + 2.0 * scale), screen, scale, image, [1.0; 4], Mode::Hud));
     quads
 }
 

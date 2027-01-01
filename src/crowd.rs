@@ -1,0 +1,288 @@
+//! Personnages non joueurs : repos, combat contre le joueur, santé et mort.
+use crate::actors::{self, Fixed, Hero, Limb, Npc};
+use crate::combat::{self, Fighter, Outcome, Stance, Target, Wants, FOE_CHARGE};
+use crate::equipment::Equipment;
+use crate::game::Play;
+use crate::level::UNIT;
+use crate::physics::{Body, Kind, Solid, Vec2, STEP};
+use crate::player::Player;
+use crate::scene::Frame;
+
+/// BodyRemoveTime, dont les 2,5 dernières secondes en fondu.
+const BODY_TIME: f32 = 10.0;
+const FADE: f32 = 2.5;
+/// Cible numéro 0 : le joueur. Les autres suivent, dans l'ordre du niveau.
+const PLAYER: usize = 0;
+/// CharacterClass : BaseMovementForce, Maxspeed_Running et Maxspeed_Walking.
+const FORCE: f32 = 4465.0;
+const RUN: f32 = 15.0;
+const WALK: f32 = 7.0;
+/// Il abandonne la poursuite au-delà (FocusLostDistance habituel).
+const LOST: f32 = 50.0;
+
+struct Foe<'a> {
+    animation: Player<'a>,
+    fighter: Fighter<'a>,
+    gear: Equipment,
+    /// Corps physique, créé quand il marche ou reçoit un coup : d'ici là, la position du niveau fait foi.
+    body: Option<Body>,
+    /// Centre, en unités du monde.
+    position: Vec2,
+    facing_left: bool,
+    stance: Stance<'a>,
+    angry: bool,
+    next_attack: f32,
+    /// Sens de la marche : -1, 0 ou 1.
+    heading: f32,
+    /// Tangente du sol vers la droite ; None en l'air.
+    ground: Option<Vec2>,
+}
+
+/// Santé d'un adversaire à montrer : centre (pixels), demi-hauteur (pixels), part restante, opacité.
+pub struct Bar {
+    pub position: (f32, f32),
+    pub below: f32,
+    pub health: f32,
+    pub alpha: f32,
+}
+
+/// Les personnages d'un niveau.
+pub struct Crowd<'a> {
+    hero: &'a Hero,
+    npcs: &'a [Npc],
+    foes: Vec<Foe<'a>>,
+    /// Tous attaquent à vue, même ceux qu'il faudrait provoquer.
+    hostile: bool,
+}
+
+impl<'a> Crowd<'a> {
+    pub fn new(hero: &'a Hero, npcs: &'a [Npc], hostile: bool) -> Self {
+        let foes = npcs.iter().enumerate().map(|(i, npc)| {
+            let start = npc.rest().iter().find_map(|n| hero.animation(n)).unwrap_or(0);
+            let mut animation = Player::new(&hero.anims, start);
+            // Décalage : tous ne respirent pas en même temps.
+            let duration = hero.anims[start].duration();
+            let (anim, k, local) = animation.update(if duration > 0.0 { (i as f32 * 0.37) % duration } else { 0.0 });
+            let mut fighter = Fighter::new(hero.moves(), &npc.traits);
+            fighter.charge_speed = FOE_CHARGE;
+            Foe {
+                animation,
+                fighter,
+                gear: npc.gear.clone(),
+                body: None,
+                position: (npc.spawn.position.0 / UNIT, npc.spawn.position.1 / UNIT),
+                facing_left: npc.spawn.facing_left,
+                stance: Stance { main: Frame { anim, k, poses: anim.world(k, &local) }, blend: None },
+                angry: false,
+                next_attack: 0.0,
+                heading: 0.0,
+                ground: None,
+            }
+        });
+        Crowd { hero, npcs, foes: foes.collect(), hostile }
+    }
+
+    /// Un pas de 1/60 s : chacun agit, puis les coups s'échangent avec le joueur.
+    pub fn update(&mut self, solids: &[Solid], play: Option<&mut Play<'a>>) {
+        for (i, (foe, npc)) in self.foes.iter_mut().zip(self.npcs).enumerate() {
+            let wants = match &play {
+                Some(play) => foe.decide(npc, play, solids, self.hostile, i),
+                None => Wants::default(),
+            };
+            foe.step(npc, self.hero, wants, solids);
+        }
+        let Some(play) = play else { return };
+        let player_limbs = play.limbs();
+        for (i, (foe, npc)) in self.foes.iter_mut().zip(self.npcs).enumerate() {
+            if npc.traits.team == play.team() || foe.gone() {
+                continue;
+            }
+            let limbs = foe.limbs(npc, self.hero);
+            // Le joueur frappe.
+            if play.fighter.striking {
+                let (center, left, speed) = (play.body.position, play.facing_left(), play.speed());
+                let target = Target {
+                    id: i + 1,
+                    fighter: &mut foe.fighter,
+                    guard: foe.gear.guard.as_mut(),
+                    traits: &npc.traits,
+                    limbs: &limbs,
+                    center: foe.position,
+                    facing_left: foe.facing_left,
+                    player: false,
+                };
+                if let Some(hit) = combat::strike(&mut play.fighter, &play.gear.arms, center, left, speed, target) {
+                    foe.struck(npc, hit.force);
+                    if hit.outcome != Outcome::Pushed {
+                        play.wear += 1.0;
+                    }
+                }
+            }
+            // L'adversaire frappe.
+            if foe.fighter.striking && foe.fighter.alive() {
+                let speed = foe.body.as_ref().map_or(0.0, |b| b.velocity.0.hypot(b.velocity.1));
+                let (center, left) = (play.body.position, play.facing_left());
+                let (traits, fighter, guard) = play.target();
+                let target = Target { id: PLAYER, fighter, guard, traits, limbs: &player_limbs, center, facing_left: left, player: true };
+                if let Some(hit) = combat::strike(&mut foe.fighter, &foe.gear.arms, foe.position, foe.facing_left, speed, target) {
+                    play.push = (play.push.0 + hit.force.0, play.push.1 + hit.force.1);
+                }
+            }
+        }
+    }
+
+    pub fn draw(&self) -> Vec<Fixed> {
+        let mut out = Vec::new();
+        for (foe, npc) in self.foes.iter().zip(self.npcs) {
+            let alpha = foe.fighter.death.as_ref().map_or(1.0, |d| ((d.at + BODY_TIME - foe.fighter.time) / FADE).clamp(0.0, 1.0));
+            if alpha > 0.0 {
+                let position = (foe.position.0 * UNIT, foe.position.1 * UNIT);
+                out.extend(actors::draw(self.hero.assets(), &npc.look, &foe.gear, &foe.stance, position, foe.facing_left, alpha));
+            }
+        }
+        out
+    }
+
+    /// Barres de vie à montrer au-dessus des adversaires touchés.
+    pub fn bars(&self) -> Vec<Bar> {
+        let shown = |(foe, npc): (&Foe, &Npc)| {
+            let alpha = if npc.traits.show_health { 1.0 } else { foe.fighter.shown.min(1.0) };
+            (foe.fighter.alive() && !npc.traits.hide_health && alpha > 0.0).then(|| Bar {
+                position: (foe.position.0 * UNIT, foe.position.1 * UNIT),
+                below: npc.spawn.size.1 * 0.525 * UNIT,
+                health: (foe.fighter.health / foe.fighter.max_health).clamp(0.0, 1.0),
+                alpha,
+            })
+        };
+        self.foes.iter().zip(self.npcs).filter_map(shown).collect()
+    }
+
+    /// Boucliers levés : centre en pixels, orientation, garde.
+    pub fn shields(&self) -> Vec<((f32, f32), bool, combat::Guard)> {
+        let raised = self.foes.iter().filter(|f| f.fighter.shield_up);
+        raised.filter_map(|f| Some(((f.position.0 * UNIT, f.position.1 * UNIT), f.facing_left, f.gear.guard?))).collect()
+    }
+
+    /// (classe, santé, vivant) de chacun, pour les vérifications.
+    pub fn report(&self) -> Vec<(&str, f32, bool)> {
+        self.foes.iter().zip(self.npcs).map(|(f, n)| (n.spawn.class.as_str(), f.fighter.health, f.fighter.alive())).collect()
+    }
+}
+
+impl<'a> Foe<'a> {
+    fn gone(&self) -> bool {
+        self.fighter.death.as_ref().is_some_and(|d| self.fighter.time > d.at + BODY_TIME)
+    }
+
+    /// IA de combat minimale : il approche à pied, fait face, pare et frappe à portée.
+    /// Sauts, échelles, fuite et appels à l'aide d'AI.cs ne sont pas portés.
+    fn decide(&mut self, npc: &Npc, play: &Play, solids: &[Solid], hostile: bool, index: usize) -> Wants {
+        self.heading = 0.0;
+        let arms = &self.gear.arms;
+        if arms.hands || npc.traits.team == play.team() || !self.fighter.alive() || !play.fighter.alive() {
+            return Wants::default();
+        }
+        let to = play.body.position;
+        let (dx, dy) = (to.0 - self.position.0, to.1 - self.position.1);
+        let distance = dx.hypot(dy);
+        if !self.angry {
+            let sight = if hostile { Some(50.0) } else { npc.traits.attacks_within };
+            let wall = |s: &Solid| s.kind == Kind::Plain && s.shape.crossed(self.position, to);
+            self.angry = sight.is_some_and(|d| distance < d) && !solids.iter().any(wall);
+            self.next_attack = self.fighter.time + 0.5;
+        }
+        if !self.angry {
+            return Wants::default();
+        }
+        if dx.abs() > 0.5 && !self.fighter.busy() {
+            self.facing_left = dx < 0.0;
+        }
+        let near = dx.abs() < arms.reach && dy.abs() < npc.spawn.size.1 * 0.75;
+        // Trop loin il avance, trop près il recule : collé au joueur, son arme passerait derrière.
+        let (far, close) = (dx.abs() > arms.reach * 0.85, dx.abs() < arms.near * 0.95 && !self.fighter.busy());
+        if distance < LOST && dy.abs() < 15.0 && (far || close) {
+            let way = if (dx < 0.0) == far { -1.0 } else { 1.0 };
+            // Ni mur devant, ni vide.
+            let ahead = (self.position.0 + way * 3.0, self.position.1);
+            let feet = (ahead.0, ahead.1 + npc.spawn.size.1 / 2.0 + 3.0);
+            let wall = solids.iter().any(|s| s.kind == Kind::Plain && s.shape.crossed(self.position, ahead));
+            if !wall && solids.iter().any(|s| s.shape.crossed(ahead, feet)) {
+                self.heading = way;
+            }
+        }
+        // Human.cs : il pare quand le joueur charge ou frappe.
+        let shield = near && self.gear.guard.is_some() && (play.fighter.charge > 0.05 || play.fighter.striking);
+        let attack = near && !shield && self.next_attack < self.fighter.time;
+        if attack {
+            // Un rythme propre à chacun, sans hasard.
+            self.next_attack = self.fighter.time + 1.4 + (index % 4) as f32 * 0.25;
+        }
+        Wants { attack, shield, ..Wants::default() }
+    }
+
+    fn step(&mut self, npc: &Npc, hero: &'a Hero, wants: Wants, solids: &[Solid]) {
+        if self.gone() {
+            return;
+        }
+        if self.heading != 0.0 && self.body.is_none() {
+            self.wake(npc);
+        }
+        let mut pace = 1.0;
+        let mut gait = None;
+        if let Some(body) = &mut self.body {
+            let backing = (self.heading < 0.0) != self.facing_left;
+            let limit = if self.fighter.busy() || backing { WALK } else { RUN * 0.8 };
+            if let Some((tx, ty)) = self.ground.filter(|_| self.heading != 0.0 && body.velocity.0 * self.heading < limit) {
+                let force = FORCE * self.heading;
+                body.force = (body.force.0 + force * tx, body.force.1 + force * ty);
+            }
+            let touches = body.step(solids, STEP);
+            self.position = body.position;
+            self.ground = touches.iter().find(|t| t.normal.1 < -0.3).map(|t| (-t.normal.1, t.normal.0));
+            let speed = body.velocity.0.abs();
+            if self.heading != 0.0 && speed > 0.5 {
+                (gait, pace) = if speed > 8.0 { (hero.animation("run"), speed / RUN) } else { (hero.moves().styled("walk", &self.gear.style), speed / WALK) };
+            }
+        }
+        if let Some(fall) = self.fighter.choose_fall(self.position, self.facing_left, solids) {
+            if let Some(fall) = hero.animation(fall) {
+                self.animation.transition_to(fall, 0.1);
+            }
+        } else if self.angry {
+            // Il se lève s'il était assis.
+            if let Some(rest) = gait.or_else(|| self.gear.idle(hero.moves())) {
+                self.animation.transition_to(rest, 0.2);
+            }
+        }
+        if self.gear.guard.is_some_and(|g| g.strength <= 0.0) {
+            self.gear.drop_shield();
+        }
+        self.fighter.act(wants, &self.gear.arms, self.gear.moveset(), self.gear.guard.is_some(), &self.animation);
+        self.stance = self.fighter.advance(&mut self.animation, pace, &self.gear.arms);
+        let limbs = self.limbs(npc, hero);
+        self.fighter.aim(&limbs, &self.gear.arms, self.position, solids);
+    }
+
+    fn limbs(&self, npc: &Npc, hero: &Hero) -> Vec<Limb<'a>> {
+        actors::limbs(hero.assets(), &npc.look, &self.stance, self.position, self.facing_left)
+    }
+
+    /// Un coup reçu : il réplique s'il est armé, et le choc le déplace.
+    fn struck(&mut self, npc: &Npc, force: Vec2) {
+        if !self.angry {
+            self.angry = true;
+            self.next_attack = self.fighter.time + 0.5;
+        }
+        self.wake(npc);
+        if let Some(body) = &mut self.body {
+            body.force = (body.force.0 + force.0, body.force.1 + force.1);
+        }
+    }
+
+    fn wake(&mut self, npc: &Npc) {
+        if self.body.is_none() {
+            let (w, h) = npc.spawn.size;
+            self.body = Body::character(self.position, w, h, 0.25);
+        }
+    }
+}

@@ -1,9 +1,9 @@
-//! Personnages immobiles d'un niveau et formes de collision, en coordonnées du monde.
+//! Personnages d'un niveau (apparence, équipement, pose) et formes de collision.
 use crate::anim::{self, Animation};
-use crate::player::Player;
+use crate::combat::{Moves, Stance};
 use crate::equipment::Equipment;
 use crate::scene::{self, Frame};
-use crate::character::{self, find, player_color};
+use crate::character::{self, find, player_color, Traits};
 use crate::level::UNIT;
 use crate::objects::dotnet_random;
 use crate::scene::Mode;
@@ -39,7 +39,7 @@ pub struct Placed {
 /// Couleur verte d'origine des textures : la remplacer par elle-même ne change rien.
 const ART_GREEN: [f32; 3] = [64.0 / 255.0, 87.0 / 255.0, 53.0 / 255.0];
 
-struct Human {
+pub struct Human {
     atlas_size: (f32, f32),
     straight: Animation,
     dict: tdict::TextureDictionary,
@@ -68,11 +68,12 @@ fn human_assets(content: &Path, textures: &mut Vec<Texture>) -> Result<Human, Bo
 }
 
 /// Apparence d'un personnage.
-struct Look {
+pub struct Look {
     replacements: skin::Skin,
     color: [f32; 4],
     scale: f32,
     items: Vec<String>,
+    traits: Traits,
 }
 
 fn look(content: &Path, assets: &Human, actor: &Placed, colors_xml: &str) -> Result<Look, String> {
@@ -92,15 +93,15 @@ fn look(content: &Path, assets: &Human, actor: &Placed, colors_xml: &str) -> Res
         .map(|xml| skin::human(&skin::parse(&xml), &assets.straight, &assets.dict))
         .unwrap_or_default();
     let [r, g, b] = player_color(colors_xml, &sheet.color).map_or(ART_GREEN, |c| c.map(|v| f32::from(v) / 255.0));
-    Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale, items: sheet.items })
+    Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale, items: sheet.items, traits: sheet.traits })
 }
 
 /// Dessine une pose (et le haut du corps superposé) avec l'équipement, comme DrawBone.
-fn draw(assets: &Human, look: &Look, gear: &Equipment, main: &Frame, blend: Option<&Frame>, position: (f32, f32), facing_left: bool) -> Vec<Fixed> {
+pub fn draw(assets: &Human, look: &Look, gear: &Equipment, stance: &Stance, position: (f32, f32), facing_left: bool, alpha: f32) -> Vec<Fixed> {
     let (atlas_w, atlas_h) = assets.atlas_size;
     let mirror = if facing_left { -1.0 } else { 1.0 };
     let mut out = Vec::new();
-    for (texture, bone, pose) in scene::compose(main, blend) {
+    for (texture, bone, pose) in scene::compose(&stance.main, stance.blend.as_ref()) {
         let name = look.replacements.get(texture).map_or(texture, String::as_str);
         if matches!(name, "skirt-top" | "skirt-bottom") {
             continue;
@@ -143,31 +144,67 @@ fn draw(assets: &Human, look: &Look, gear: &Equipment, main: &Frame, blend: Opti
         out.push(Fixed {
             image,
             corners: [corner(0.0, 0.0), corner(w, 0.0), corner(0.0, h), corner(w, h)],
-            color: look.color,
+            color: [look.color[0], look.color[1], look.color[2], look.color[3] * alpha],
             mode: Mode::Object,
         });
     }
     out
 }
 
+/// Un os placé dans le monde (unités du monde), pour savoir qui touche quoi.
+#[derive(Clone, Copy)]
+pub struct Limb<'a> {
+    pub name: &'a str,
+    pub center: (f32, f32),
+    pub rotation: f32,
+    /// Taille de l'image avant rognage.
+    pub size: (f32, f32),
+    pub scale: f32,
+    /// Personnage tourné vers la gauche.
+    pub mirrored: bool,
+}
+
+/// Les os d'une pose, `position` en unités du monde (CFunc.GetBonePosition).
+pub fn limbs<'a>(assets: &Human, look: &Look, stance: &Stance<'a>, position: (f32, f32), facing_left: bool) -> Vec<Limb<'a>> {
+    let mirror = if facing_left { -1.0 } else { 1.0 };
+    let place = |(texture, bone, pose): scene::Item<'a>| {
+        let name = look.replacements.get(texture).map_or(texture, String::as_str);
+        let (w, h) = assets.dict.entries.get(name)?.original;
+        let scale = look.scale;
+        Some(Limb {
+            name: bone.name.as_str(),
+            center: (position.0 + pose.x * scale * mirror / UNIT, position.1 + pose.y * scale / UNIT),
+            rotation: pose.rotation * mirror,
+            size: (w * scale / UNIT, h * scale / UNIT),
+            scale,
+            mirrored: facing_left,
+        })
+    };
+    scene::compose(&stance.main, stance.blend.as_ref()).into_iter().filter_map(place).collect()
+}
+
 /// Animations du joueur et des personnages ; celles qui manquent sont ignorées.
-const ANIMATIONS: [&str; 22] = [
+const ANIMATIONS: [&str; 34] = [
     "base-stand", "walk", "run", "jump-up", "jump-down", "climb", "climb-idle", "crouch-idle", "crouch-walk",
     "idle", "idle-spear", "walk-spear", "torso-shield-block", "torso-shield-bash", "torso-meleethrust-charge",
     "torso-meleethrust-release", "torso-meleethrust-release-spear", "torso-meleethrust-charge-spear", "sprint",
     "onchair_idle", "sitting_idle", "prone-back-idle",
+    "torso-blockstun", "torso-item-drink", "death-quick01", "death-quick02",
+    "torso-meleeup-charge", "torso-meleeup-release", "torso-meleeup-charge-hands", "torso-meleeup-release-hands",
+    "torso-meleedown-charge", "torso-meleedown-release", "torso-meleedown-charge-hands", "torso-meleedown-release-hands",
 ];
 
 /// Un personnage non joueur, avec son apparence et ce qu'il porte.
 pub struct Npc {
     pub spawn: Placed,
-    look: Look,
-    gear: Equipment,
+    pub look: Look,
+    pub gear: Equipment,
+    pub traits: Traits,
 }
 
 impl Npc {
     /// Animation de repos selon la posture, dans l'ordre de préférence.
-    fn rest(&self) -> [String; 3] {
+    pub fn rest(&self) -> [String; 3] {
         let pose = match self.spawn.state.as_str() {
             "ONCHAIR" => "onchair_idle".to_string(),
             "SITTING" => "sitting_idle".to_string(),
@@ -176,43 +213,6 @@ impl Npc {
             _ => "idle".to_string(),
         };
         [pose, "idle".to_string(), "base-stand".to_string()]
-    }
-}
-
-/// Les animations en cours des personnages d'un niveau.
-pub struct Crowd<'a> {
-    hero: &'a Hero,
-    players: Vec<Player<'a>>,
-}
-
-impl<'a> Crowd<'a> {
-    pub fn new(hero: &'a Hero, npcs: &[Npc]) -> Self {
-        let players = npcs
-            .iter()
-            .enumerate()
-            .map(|(i, npc)| {
-                let start = npc.rest().iter().find_map(|n| hero.animation(n)).unwrap_or(0);
-                let mut player = Player::new(&hero.anims, start);
-                // Décalage : tous ne respirent pas en même temps.
-                let duration = hero.anims[start].duration();
-                if duration > 0.0 {
-                    player.update((i as f32 * 0.37) % duration);
-                }
-                player
-            })
-            .collect();
-        Crowd { hero, players }
-    }
-
-    /// Avance de dt secondes et dessine tout le monde. `npcs` : la liste donnée à `new`.
-    pub fn draw(&mut self, dt: f32, npcs: &[Npc]) -> Vec<Fixed> {
-        let mut out = Vec::new();
-        for (player, npc) in self.players.iter_mut().zip(npcs) {
-            let (anim, k, local) = player.update(dt);
-            let frame = Frame { anim, k, poses: anim.world(k, &local) };
-            out.extend(draw(&self.hero.assets, &npc.look, &npc.gear, &frame, None, npc.spawn.position, npc.spawn.facing_left));
-        }
-        out
     }
 }
 
@@ -232,14 +232,30 @@ impl Hero {
         self.names.iter().position(|n| *n == name)
     }
 
-    pub fn draw(&self, gear: &Equipment, main: &Frame, blend: Option<&Frame>, position: (f32, f32), facing_left: bool) -> Vec<Fixed> {
-        draw(&self.assets, &self.look, gear, main, blend, position, facing_left)
+    pub fn moves(&self) -> Moves<'_> {
+        Moves { anims: &self.anims, names: &self.names }
+    }
+
+    pub fn assets(&self) -> &Human {
+        &self.assets
+    }
+
+    pub fn traits(&self) -> &Traits {
+        &self.look.traits
+    }
+
+    pub fn draw(&self, gear: &Equipment, stance: &Stance, position: (f32, f32), facing_left: bool) -> Vec<Fixed> {
+        draw(&self.assets, &self.look, gear, stance, position, facing_left, 1.0)
+    }
+
+    pub fn limbs<'a>(&self, stance: &Stance<'a>, position: (f32, f32), facing_left: bool) -> Vec<Limb<'a>> {
+        limbs(&self.assets, &self.look, stance, position, facing_left)
     }
 
     /// Debout à sa position enregistrée.
     pub fn standing(&self, gear: &Equipment) -> Vec<Fixed> {
         let (k, poses) = self.anims[0].pose(0.0);
-        self.draw(gear, &Frame { anim: &self.anims[0], k, poses }, None, self.spawn.position, self.spawn.facing_left)
+        self.draw(gear, &Stance { main: Frame { anim: &self.anims[0], k, poses }, blend: None }, self.spawn.position, self.spawn.facing_left)
     }
 }
 
@@ -277,16 +293,19 @@ pub fn humans(
                             if gear.weapon.is_none() {
                                 gear.style = one.style;
                                 gear.weapon = one.weapon;
+                                gear.arms = one.arms;
                             }
                             if gear.shield.is_none() {
                                 gear.shield = one.shield;
                                 gear.shield_side = one.shield_side;
+                                gear.guard = one.guard;
                             }
                         }
                         _ => {}
                     }
                 }
-                npcs.push(Npc { spawn, look, gear });
+                let traits = look.traits.clone();
+                npcs.push(Npc { spawn, look, gear, traits });
             }
             Err(why) => skipped(why),
         }

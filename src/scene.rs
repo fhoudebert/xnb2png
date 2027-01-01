@@ -84,6 +84,8 @@ pub enum Mode {
     Plain = 2,
     /// Halo : color.rgb est sa couleur, color.a l'exposant appliqué à la texture.
     Light = 3,
+    /// HudShader : les gris prennent la couleur du niveau, éclaircie trois fois.
+    Hud = 4,
 }
 
 pub struct View {

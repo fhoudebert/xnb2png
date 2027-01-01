@@ -3,8 +3,47 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Ce que la fiche dit du combat (valeurs par défaut de CharacterClass).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Traits {
+    pub health: f32,
+    /// Points rendus à chaque pas, tant que la santé est sous 50.
+    pub recharge: f32,
+    /// Deux personnages de même équipe ne se blessent pas. Le joueur est de l'équipe 1.
+    pub team: i32,
+    /// IgnoreHits, ou IngoreHitsUnlessTriggered : les déclencheurs ne sont pas gérés.
+    pub untouchable: bool,
+    pub no_damage: bool,
+    pub no_death: bool,
+    pub no_head_bonus: bool,
+    pub no_block_stun: bool,
+    pub show_health: bool,
+    pub hide_health: bool,
+    /// Distance à laquelle il attaque le joueur à vue ; None s'il faut le provoquer.
+    pub attacks_within: Option<f32>,
+}
+
+impl Default for Traits {
+    fn default() -> Self {
+        Traits {
+            health: 50.0,
+            recharge: 0.0,
+            team: 0,
+            untouchable: false,
+            no_damage: false,
+            no_death: false,
+            no_head_bonus: false,
+            no_block_stun: false,
+            show_health: false,
+            hide_health: false,
+            attacks_within: None,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Character {
+    pub traits: Traits,
     /// HUMAN, GIANT, DOG... : détermine le dossier des apparences et des animations.
     pub kind: String,
     /// Apparences possibles, relatives à Content/Skins/<type>, avec des « / ».
@@ -20,6 +59,12 @@ pub struct Character {
 fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
+
+/// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
+const TRAITS: [&str; 13] = [
+    "Health", "HealthRecharge", "Team", "IgnoreHits", "IngoreHitsUnlessTriggered", "NoDamage", "NoDeath", "NoDeathUnlessTriggered",
+    "NoExtraHeadDamage", "NoBlockStun", "DisplayHealth", "NeverDisplayHealth", "TopHealthBar",
+];
 
 /// Retrouve `relative` sous `root` sans tenir compte de la casse : le jeu vient de Windows.
 pub fn find(root: &Path, relative: &str) -> Option<PathBuf> {
@@ -62,10 +107,26 @@ fn string_list(xml: &str, tag: &str) -> Option<Vec<String>> {
     Some(names.map(|(name, _)| name.trim().replace('\\', "/")).filter(|n| !n.is_empty()).collect())
 }
 
+/// Distance d'attaque à vue d'une liste de CharacterAction. Les actions soumises à une condition
+/// (déclencheur, zone, état de l'IA...) ne comptent pas.
+fn attacks_within(xml: &str) -> Option<f32> {
+    const GATES: [&str; 12] = [
+        "<Is", "<In", "<Has", "<NoAttackers", "<MinHealth", "<MaxHealth", "<FocusState", "<FocusAIState", "<notAIState", "<Special", "<FocusInWater", "<Probability",
+    ];
+    let attack = |b: &&str| {
+        element(b, "Attack") == Some("true")
+            && element(b, "AIType").is_some_and(|t| t.split_whitespace().any(|w| w == "PLAYER"))
+            && !GATES.iter().any(|g| b.contains(g))
+    };
+    xml.split("<CharacterAction>").skip(1).filter(attack).map(|b| element(b, "FocusDistance").and_then(|d| d.parse().ok()).unwrap_or(0.0)).reduce(f32::max)
+}
+
 /// Charge une fiche et ses parents (BaseFile) : la valeur de l'enfant l'emporte.
 pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     let (mut skinfile, mut color, mut next) = (None, None, Some(name.to_string()));
     let (mut random, mut kind, mut scale, mut items) = (None, None, None, None);
+    let mut fields: Vec<(&str, Option<String>)> = TRAITS.iter().map(|&t| (t, None)).collect();
+    let mut attacks = None;
     for _ in 0..16 {
         let Some(current) = next.take() else { break };
         let path = find(characters, &format!("{current}.xml"))
@@ -77,6 +138,13 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         items = items.or_else(|| string_list(&xml, "DefaultItems"));
         kind = kind.or_else(|| element(&xml, "Type").map(str::to_string));
         scale = scale.or_else(|| element(&xml, "AnimationScale").and_then(|s| s.parse().ok()));
+        for (tag, value) in fields.iter_mut().filter(|f| f.1.is_none()) {
+            *value = element(&xml, tag).map(str::to_string);
+        }
+        // Les actions de BaseActions s'ajoutent à celles de la fiche.
+        let base = element(&xml, "BaseActions").and_then(|b| find(characters, &format!("{b}.xml"))).and_then(|p| fs::read_to_string(p).ok());
+        let base = base.and_then(|xml| attacks_within(&without_comments(&xml)));
+        attacks = attacks.into_iter().chain(attacks_within(&xml)).chain(base).reduce(f32::max);
         next = element(&xml, "BaseFile").map(str::to_string);
     }
     if next.is_some() {
@@ -87,7 +155,24 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         Some(list) if !list.is_empty() => list,
         _ => skinfile.into_iter().collect(),
     };
+    let field = |tag: &str| fields.iter().find(|f| f.0 == tag).and_then(|f| f.1.as_deref());
+    let flag = |tag| field(tag) == Some("true");
+    let number = |tag| field(tag).and_then(|v| v.parse::<f32>().ok());
+    let traits = Traits {
+        health: number("Health").unwrap_or(50.0),
+        recharge: number("HealthRecharge").unwrap_or(0.0),
+        team: number("Team").unwrap_or(0.0) as i32,
+        untouchable: flag("IgnoreHits") || field("IngoreHitsUnlessTriggered").is_some(),
+        no_damage: flag("NoDamage"),
+        no_death: flag("NoDeath") || field("NoDeathUnlessTriggered").is_some(),
+        no_head_bonus: flag("NoExtraHeadDamage"),
+        no_block_stun: flag("NoBlockStun"),
+        show_health: flag("DisplayHealth"),
+        hide_health: flag("NeverDisplayHealth") || flag("TopHealthBar"),
+        attacks_within: attacks,
+    };
     Ok(Character {
+        traits,
         kind: kind.unwrap_or_else(|| "HUMAN".to_string()),
         skins,
         color: color.unwrap_or_else(|| "Green".to_string()),
@@ -123,7 +208,15 @@ mod tests {
         fs::write(dir.join("fils.xml"), "<C><!-- <Skinfile>non</Skinfile> --><BaseFile>zone\\Base</BaseFile><CharacterColor>Blue</CharacterColor></C>").unwrap();
         let c = load(&dir, "fils").unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(c, Character { kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, items: vec![] });
+        assert_eq!(c, Character { traits: Traits::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, items: vec![] });
+    }
+
+    #[test]
+    fn attaque_a_vue() {
+        let action = |gate: &str| format!("<CharacterAction><AIType>PLAYER NPC</AIType>{gate}<FocusDistance>30</FocusDistance><Attack>true</Attack></CharacterAction>");
+        assert_eq!(attacks_within(&action("")), Some(30.0));
+        assert_eq!(attacks_within(&action("<IsTriggered>fight</IsTriggered>")), None);
+        assert_eq!(attacks_within("<CharacterAction><AIType>PLAYER</AIType></CharacterAction>"), None);
     }
 
     #[test]

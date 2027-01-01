@@ -11,6 +11,9 @@ const POSITION_ITERATIONS: usize = 3;
 const BAUMGARTE: f32 = 0.2;
 const MAX_CORRECTION: f32 = 0.2;
 const MAX_TRANSLATION: f32 = 4.0;
+/// Vitesse à laquelle une plateforme traversée par dessous hisse le corps. Farseer le remonte
+/// en deux pas, ce qui se voit comme un saut.
+const HOIST: f32 = 12.0;
 /// Fixture.Friction par défaut.
 const STATIC_FRICTION: f32 = 0.2;
 
@@ -102,6 +105,41 @@ impl Polygon {
 
     pub fn contains(&self, p: Vec2) -> bool {
         self.normals.iter().zip(&self.vertices).all(|(&n, &v)| dot(n, sub(p, v)) <= 0.0)
+    }
+
+    /// Rectangle de centre et d'angle donnés.
+    pub fn rectangle(center: Vec2, (w, h): Vec2, rotation: f32) -> Option<Self> {
+        let (s, c) = rotation.sin_cos();
+        let corner = |x: f32, y: f32| add(center, (x * c - y * s, x * s + y * c));
+        Polygon::new(vec![corner(-w / 2.0, -h / 2.0), corner(w / 2.0, -h / 2.0), corner(w / 2.0, h / 2.0), corner(-w / 2.0, h / 2.0)])
+    }
+
+    /// Vrai si les deux polygones se recouvrent.
+    pub fn overlaps(&self, other: &Polygon) -> bool {
+        self.max_separation(other).0 <= 0.0 && other.max_separation(self).0 <= 0.0
+    }
+
+    /// Ordonnée du point le plus haut.
+    pub fn top(&self) -> f32 {
+        self.vertices.iter().map(|v| v.1).fold(f32::MAX, f32::min)
+    }
+
+    /// Vrai si le segment ab entre dans le polygone.
+    pub fn crossed(&self, a: Vec2, b: Vec2) -> bool {
+        let (mut enter, mut leave) = (0.0_f32, 1.0_f32);
+        for (&n, &v) in self.normals.iter().zip(&self.vertices) {
+            let (da, db) = (dot(n, sub(a, v)), dot(n, sub(b, v)));
+            if da > 0.0 && db > 0.0 {
+                return false;
+            }
+            let t = da / (da - db);
+            if da > 0.0 {
+                enter = enter.max(t);
+            } else if db > 0.0 {
+                leave = leave.min(t);
+            }
+        }
+        enter <= leave
     }
 
     pub fn translated(&self, by: Vec2) -> Polygon {
@@ -361,11 +399,13 @@ impl Body {
         self.position = add(self.position, mul(self.velocity, dt));
         for _ in 0..POSITION_ITERATIONS {
             let mut worst = 0.0_f32;
-            for (_, m) in &contacts {
+            for (i, m) in &contacts {
+                let hoisted = solids[*i].kind == Kind::TopOnly && m.points.iter().any(|p| p.separation < -0.3);
+                let limit = if hoisted { HOIST * dt / (POSITION_ITERATIONS * m.points.len()) as f32 } else { MAX_CORRECTION };
                 for p in &m.points {
                     let separation = p.separation + dot(sub(self.position, before), m.normal);
                     worst = worst.min(separation);
-                    let c = (BAUMGARTE * (separation + LINEAR_SLOP)).clamp(-MAX_CORRECTION, 0.0);
+                    let c = (BAUMGARTE * (separation + LINEAR_SLOP)).clamp(-limit, 0.0);
                     self.position = sub(self.position, mul(m.normal, c));
                 }
             }
@@ -433,6 +473,31 @@ mod tests {
         }
         // Le mur va de 9,5 à 10,5.
         assert!((body.position.0 - 7.75).abs() < 0.3, "{:?}", body.position);
+    }
+
+    #[test]
+    fn hissage_progressif() {
+        let mut platform = block(0.0, 10.0, 40.0, 0.5);
+        platform.kind = Kind::TopOnly;
+        // Les pieds 2 unités sous le dessus : il remonte sans saut visible.
+        let rest = 9.75 - 3.625;
+        let mut body = Body::character((0.0, rest + 2.0), 3.5, 7.25, 0.25).unwrap();
+        let mut last = body.position.1;
+        for _ in 0..30 {
+            body.step(&[Solid { shape: platform.shape.clone(), ..platform }], STEP);
+            assert!(last - body.position.1 <= HOIST * STEP * 1.5, "{} -> {}", last, body.position.1);
+            last = body.position.1;
+        }
+        assert!((last - rest).abs() < 0.05, "{last}");
+    }
+
+    #[test]
+    fn recouvrement_et_segment() {
+        let a = Polygon::rectangle((0.0, 0.0), (2.0, 2.0), 0.0).unwrap();
+        // Coin à 1,41 du centre une fois tourné.
+        assert!(a.overlaps(&Polygon::rectangle((2.3, 0.0), (2.0, 2.0), std::f32::consts::FRAC_PI_4).unwrap()));
+        assert!(!a.overlaps(&Polygon::rectangle((2.3, 0.0), (2.0, 2.0), 0.0).unwrap()));
+        assert!(a.crossed((-3.0, 0.5), (3.0, 0.5)) && !a.crossed((-3.0, 0.5), (-1.5, 0.5)) && !a.crossed((-3.0, 2.0), (3.0, 2.0)));
     }
 
     #[test]

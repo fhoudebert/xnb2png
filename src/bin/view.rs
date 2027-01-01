@@ -239,7 +239,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         } else if let Some(o) = &mut overlay {
             o.release(BLEND_RELEASE);
         }
-        let blend = overlay.as_mut().and_then(|o| o.update(dt, (animation, k, &local)));
+        let blend = overlay.as_mut().and_then(|o| o.update(dt, 1.0, (animation, k, &local)));
         if blend.is_none() {
             overlay = None;
         }
