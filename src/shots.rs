@@ -164,7 +164,7 @@ impl Ammo {
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let length = dx.hypot(dy).max(1e-3);
         let point = (from.0 + dx * t, from.1 + dy * t);
-        Blow { damage, point, head, way: (dx / length, dy / length), behind: 1.0, shield_damage: self.shield_damage, interrupts: true, fire: self.fire }
+        Blow { damage, point, head, way: (dx / length, dy / length), behind: 1.0, shield_damage: self.shield_damage, interrupts: true, fire: self.fire, pierces: false }
     }
 
     /// Points du trajet à venir, tous les deux pas, pour montrer la visée.

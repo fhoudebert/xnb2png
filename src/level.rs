@@ -5,7 +5,8 @@ use crate::loot::Spill;
 use crate::memory::Memory;
 use crate::physics::{support, Kind, Polygon, Solid, Vec2, GRAVITY, STEP};
 use crate::character::{find, player_color};
-use crate::doors::{self, Door, Leads, Portal};
+use crate::doors::{self, Door, Leads, Lock, Portal};
+use crate::traps::Hazard;
 use crate::inventory;
 use crate::objects::{self, State};
 use crate::scene::{Mode, Vertex};
@@ -128,8 +129,7 @@ pub struct Chest {
     /// Centre en pixels, taille en unités.
     pub position: (f32, f32),
     pub size: (f32, f32),
-    pub locked: bool,
-    pub sealed: bool,
+    pub lock: Lock,
     /// Ce qui reste dedans ; None tant qu'on ne l'a pas ouvert et que le hasard en décide.
     pub contents: Option<Vec<String>>,
 }
@@ -187,6 +187,10 @@ pub struct Level {
     pub chests: Vec<Chest>,
     /// Ce qui s'est brisé depuis la dernière lecture.
     pub spilled: Vec<Spill>,
+    /// Piques et lames.
+    pub hazards: Vec<Hazard>,
+    /// Couleur des serrures ouvertes.
+    green: [f32; 3],
     pub items: Vec<Item>,
     pub snares: Vec<Snare>,
     /// Dans l'ordre de dessin.
@@ -276,8 +280,9 @@ fn centroid(t: &Texture) -> (f32, f32) {
     ((x / n as f64) as f32, (y / n as f64) as f32)
 }
 
-/// Partie des murs à redessiner par-dessus les portes et murs craquelés qu'ils encadrent.
-fn frame_over(pieces: &[Piece], recessed: impl Fn(&Piece) -> bool) -> Vec<Piece> {
+/// Partie des murs à redessiner par-dessus les portes et murs craquelés qu'ils encadrent, et par-dessus
+/// la course des piques (`slots`).
+fn frame_over(pieces: &[Piece], recessed: impl Fn(&Piece) -> bool, slots: &[Polygon]) -> Vec<Piece> {
     let holes: Vec<Polygon> = pieces.iter().filter(|p| recessed(p)).filter_map(|p| p.bounds(1.0)).collect();
     let centers: Vec<(f32, f32)> = pieces.iter().filter(|p| recessed(p)).map(|p| (p.position.0 / UNIT, p.position.1 / UNIT)).collect();
     let mut frames: Vec<Polygon> = Vec::new();
@@ -288,7 +293,8 @@ fn frame_over(pieces: &[Piece], recessed: impl Fn(&Piece) -> bool) -> Vec<Piece>
         // De proche en proche : ce qui recouvrait un mur redessiné l'est aussi, dans le même ordre,
         // sauf un décor qui cacherait la porte elle-même.
         let follows = touches(&frames) && (piece.structural || !centers.iter().any(|&c| shape.contains(c)));
-        if !(follows || (piece.structural && touches(&holes))) {
+        // Rien n'empêche la terre de cacher des piques rentrées.
+        if !(follows || (piece.structural && touches(&holes)) || touches(slots)) {
             continue;
         }
         frames.push(shape);
@@ -320,6 +326,7 @@ struct Parser<'a> {
     doors: Vec<Door>,
     portals: Vec<Portal>,
     snares: Vec<Snare>,
+    hazards: Vec<Hazard>,
     items: Vec<Item>,
     lights: Vec<Light>,
     walls: Vec<Wall>,
@@ -591,9 +598,18 @@ impl Parser<'_> {
             let (s, c) = rotation.sin_cos();
             ((c * w).abs() + (s * h).abs(), (s * w).abs() + (c * h).abs())
         };
+        let lock = Lock {
+            locked: flag("Locked"),
+            sealed: flag("Sealed"),
+            // TriggerSealed : aucune clé n'y fait rien.
+            key: text(e, "Key").map(str::trim).filter(|k| !k.is_empty() && !flag("TriggerSealed")).map(str::to_string),
+        };
+        if layer == GAME {
+            self.hazards.extend(Hazard::read(class, classfile, id, (position.0 / UNIT, position.1 / UNIT), (w, h), rotation));
+        }
         if class.kind() == "LOCKBOX" && layer == GAME {
             let used = flag("UsedSaved");
-            self.chests.push(Chest { id, position, size: bounds, locked: flag("Locked"), sealed: flag("Sealed"), contents: (used || !contents.is_empty()).then(|| contents.clone()) });
+            self.chests.push(Chest { id, position, size: bounds, lock: lock.clone(), contents: (used || !contents.is_empty()).then(|| contents.clone()) });
         }
         // Engine.cs : sans BodyTotalStength, 25 par unité de surface.
         let zone = Polygon::rectangle((position.0 / UNIT, position.1 / UNIT), (w, h), rotation);
@@ -613,10 +629,7 @@ impl Parser<'_> {
             let solid = self.solids.len();
             self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, Kind::Plain, false);
             if self.solids.len() > solid {
-                // Scellée ou verrouillée : elle ne s'ouvrira pas.
-                if !flag("Locked") && !flag("Sealed") {
-                    self.doors.push(Door { id, solid, side, length: h, opening: false, risen: 0.0 });
-                }
+                self.doors.push(Door { id, solid, side, length: h, opening: false, risen: 0.0, lock: lock.clone() });
             }
         }
         if wall && layer == GAME {
@@ -638,8 +651,7 @@ impl Parser<'_> {
                 door_id: text(e, "DoorID").unwrap_or("0").to_string(),
                 position,
                 size: (w, h),
-                locked: flag("Locked"),
-                sealed: flag("Sealed"),
+                lock,
             });
         }
         (pieces, send_to_back)
@@ -669,6 +681,7 @@ impl Level {
             portals: Vec::new(),
             items: Vec::new(),
             snares: Vec::new(),
+            hazards: Vec::new(),
             lights: Vec::new(),
             walls: Vec::new(),
             fleeting: HashSet::new(),
@@ -746,9 +759,15 @@ impl Level {
         let recessed = |p: &Piece| {
             p.layer == GAME && p.id != 0 && (parser.portals.iter().any(|d| d.id == p.id) || parser.doors.iter().any(|d| d.id == p.id) || parser.walls.iter().any(|w| w.id == p.id))
         };
-        ordered.sort_by_key(|p| (p.layer, p.layer == GAME && !recessed(p)));
-        let inserted = frame_over(&ordered, recessed);
-        let at = ordered.iter().position(|p| p.layer > GAME || (p.layer == GAME && !recessed(p))).unwrap_or(ordered.len());
+        let rising = |p: &Piece| p.layer == GAME && parser.hazards.iter().any(|h| h.id == p.id && !h.turns());
+        // TrapBladeUpdate : une lame passe au plan FOREGROUND, à la couleur du niveau.
+        for piece in ordered.iter_mut().filter(|p| parser.hazards.iter().any(|h| h.id == p.id && h.turns())) {
+            (piece.layer, piece.mode, piece.color) = (GAME - 1, Mode::Plain, parser.level_color);
+        }
+        ordered.sort_by_key(|p| (p.layer, p.layer == GAME && !recessed(p) && !rising(p)));
+        let slots: Vec<Polygon> = parser.hazards.iter().filter_map(Hazard::slot).collect();
+        let inserted = frame_over(&ordered, recessed, &slots);
+        let at = ordered.iter().position(|p| p.layer > GAME || (p.layer == GAME && !recessed(p) && !rising(p))).unwrap_or(ordered.len());
         ordered.splice(at..at, inserted);
 
         // Textures : le fichier s'il est là, sinon (brosses) la découpe de l'atlas.
@@ -808,15 +827,16 @@ impl Level {
                 *skipped.entry(what).or_default() += 1;
             })
         };
+        let green = player_color(&parser.colors_xml, "Green").map_or([1.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
+        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, green, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
     pub fn open_door(&mut self, player: (f32, f32), body: (f32, f32)) -> bool {
-        let found = self.door_at(player, body);
+        let found = self.door_at(player, body).filter(|(i, _)| self.doors[*i].lock.open());
         if let Some((i, _)) = found {
             self.doors[i].opening = true;
         }
@@ -960,14 +980,26 @@ impl Level {
         memory
     }
 
-    /// Serrure crochetée, à retenir.
-    pub fn unlocked(&mut self, id: i32, green: [f32; 3]) {
+    /// Serrure ou sceau ouvert, à retenir. Une porte battante s'ouvre aussitôt.
+    pub fn unlock(&mut self, id: i32) {
         self.memory.unlocked.insert(id);
-        self.repaint(id, green);
+        self.repaint(id, self.green);
+        for lock in self.locks(id) {
+            (lock.locked, lock.sealed) = (false, false);
+        }
+        for door in self.doors.iter_mut().filter(|d| d.id == id) {
+            door.opening = true;
+        }
     }
 
-    /// Remet un niveau fraîchement chargé dans l'état où on l'a laissé. `green` : couleur des serrures ouvertes.
-    pub fn recall(&mut self, memory: &Memory, green: [f32; 3]) {
+    fn locks(&mut self, id: i32) -> impl Iterator<Item = &mut Lock> {
+        let doors = self.doors.iter_mut().filter(move |d| d.id == id).map(|d| &mut d.lock);
+        let portals = self.portals.iter_mut().filter(move |p| p.id == id).map(|p| &mut p.lock);
+        doors.chain(portals).chain(self.chests.iter_mut().filter(move |c| c.id == id).map(|c| &mut c.lock))
+    }
+
+    /// Remet un niveau fraîchement chargé dans l'état où on l'a laissé.
+    pub fn recall(&mut self, memory: &Memory) {
         let mut memory = memory.clone();
         let fleeting = &self.fleeting;
         memory.removed.retain(|id| !fleeting.contains(id));
@@ -995,15 +1027,11 @@ impl Level {
         for door in self.doors.iter_mut().filter(|d| memory.opened.contains(&d.id)) {
             door.opening = true;
         }
-        self.slide(f32::MAX);
         for id in &memory.unlocked {
-            self.repaint(*id, green);
+            self.unlock(*id);
         }
-        for portal in self.portals.iter_mut().filter(|p| memory.unlocked.contains(&p.id)) {
-            portal.locked = false;
-        }
+        self.slide(f32::MAX);
         for chest in &mut self.chests {
-            chest.locked &= !memory.unlocked.contains(&chest.id);
             if let Some(contents) = memory.chests.get(&chest.id) {
                 chest.contents = Some(contents.clone());
             }
@@ -1037,6 +1065,17 @@ impl Level {
             c.toughness = 0.0;
         }
         self.smash();
+        // Les serrures sautent : portes à portée, et coffres que le souffle atteint.
+        let (x, y) = (at.0 * UNIT, at.1 * UNIT);
+        let near = |p: (f32, f32)| (p.0 - x).hypot(p.1 - y) < size * UNIT;
+        let clear = |p: (f32, f32)| !self.solids.iter().any(|s| s.opaque() && s.shape.crossed((at.0, at.1 - 0.5), (p.0 / UNIT, p.1 / UNIT)));
+        let doors = self.doors.iter().filter(|d| d.lock.locked && !d.opening && self.pieces.iter().any(|p| p.id == d.id && near(p.position))).map(|d| d.id);
+        let portals = self.portals.iter().filter(|p| p.lock.locked && near(p.position)).map(|p| p.id);
+        let chests = self.chests.iter().filter(|c| c.lock.locked && near(c.position) && clear(c.position)).map(|c| c.id);
+        let open: Vec<i32> = doors.chain(portals).chain(chests).collect();
+        for id in open {
+            self.unlock(id);
+        }
     }
 
     fn shatter(&mut self, fallen: &[usize]) {
@@ -1059,6 +1098,13 @@ impl Level {
         });
         self.settle(dt);
         self.slide(dt);
+        for h in &mut self.hazards {
+            h.step();
+            let (x, y) = h.center();
+            for piece in self.pieces.iter_mut().filter(|p| p.id == h.id) {
+                (piece.position, piece.rotation) = ((x * UNIT, y * UNIT), h.rotation);
+            }
+        }
     }
 
     fn slide(&mut self, dt: f32) {

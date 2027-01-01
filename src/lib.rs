@@ -24,4 +24,5 @@ pub mod shots;
 pub mod trade;
 pub mod skin;
 pub mod tdict;
+pub mod traps;
 pub mod xnb;

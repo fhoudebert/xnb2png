@@ -32,6 +32,10 @@ pub struct Traits {
     /// ItemSpawnType et ItemSpawnTypeDropRate : ce qu'il lâche en mourant.
     pub loot: Option<String>,
     pub loot_rate: f32,
+    /// ItemDrop : ce qu'il lâche toujours, une clé souvent.
+    pub drops: Option<String>,
+    /// IgnoreTraps : piques et lames l'épargnent.
+    pub nimble: bool,
     /// NoWeaponDrop : son arme disparaît avec lui.
     pub keeps_weapon: bool,
 }
@@ -57,6 +61,8 @@ impl Default for Traits {
             loot: None,
             loot_rate: 1.0,
             keeps_weapon: false,
+            drops: None,
+            nimble: false,
         }
     }
 }
@@ -95,7 +101,8 @@ fn invalid(message: String) -> io::Error {
 }
 
 /// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
-const TRAITS: [&str; 21] = [
+const TRAITS: [&str; 23] = [
+    "IgnoreTraps", "ItemDrop",
     "AI_NoFireBurn", "AI_NoFireScare", "AIDelayFireProb", "FocusDistance", "BaseHands",
     "ItemSpawnType", "ItemSpawnTypeDropRate", "NoWeaponDrop",
     "Health", "HealthRecharge", "Team", "IgnoreHits", "IngoreHitsUnlessTriggered", "NoDamage", "NoDeath", "NoDeathUnlessTriggered",
@@ -248,6 +255,8 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         loot: field("ItemSpawnType").map(str::to_string),
         loot_rate: number("ItemSpawnTypeDropRate").unwrap_or(1.0),
         keeps_weapon: flag("NoWeaponDrop"),
+        drops: field("ItemDrop").filter(|d| !d.is_empty()).map(str::to_string),
+        nimble: flag("IgnoreTraps"),
     };
     Ok(Character {
         traits,

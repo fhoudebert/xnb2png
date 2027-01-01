@@ -1,6 +1,21 @@
 //! Portes : LevelDoorInteract, SameLevelDoorInteract et DoorInteract (LevelObjects.cs).
 use crate::level::UNIT;
 
+/// Serrure d'une porte ou d'un coffre : on la crochète. Un sceau, lui, demande sa clé.
+#[derive(Clone, Default, Debug)]
+pub struct Lock {
+    pub locked: bool,
+    pub sealed: bool,
+    /// KeyTag de la clé qui lève le sceau ; None s'il ne tient qu'à l'histoire.
+    pub key: Option<String>,
+}
+
+impl Lock {
+    pub fn open(&self) -> bool {
+        !self.locked && !self.sealed
+    }
+}
+
 /// Porte battante : elle monte (ou glisse à droite pour SideDoor) et reste ouverte.
 pub struct Door {
     /// Identifiant de l'entité, pour retrouver son image.
@@ -12,6 +27,7 @@ pub struct Door {
     pub length: f32,
     pub opening: bool,
     pub risen: f32,
+    pub lock: Lock,
 }
 
 /// Vitesse donnée par l'impulsion d'ouverture (masse * 2000 pendant un pas de 1/60 s).
@@ -48,8 +64,7 @@ pub struct Portal {
     /// Centre en pixels, taille en unités du monde.
     pub position: (f32, f32),
     pub size: (f32, f32),
-    pub locked: bool,
-    pub sealed: bool,
+    pub lock: Lock,
 }
 
 /// Vrai si le corps du joueur recouvre la zone (centres en pixels, tailles en unités).
@@ -76,7 +91,7 @@ mod tests {
     use super::*;
 
     fn portal(to: &str, door_id: &str, x: f32) -> Portal {
-        Portal { id: 1, leads: Leads::Level(to.into()), door_id: door_id.into(), position: (x, 0.0), size: (5.0, 8.0), locked: false, sealed: false }
+        Portal { id: 1, leads: Leads::Level(to.into()), door_id: door_id.into(), position: (x, 0.0), size: (5.0, 8.0), lock: Lock::default() }
     }
 
     #[test]
@@ -89,7 +104,7 @@ mod tests {
 
     #[test]
     fn la_porte_monte_jusqu_a_sa_butee() {
-        let mut door = Door { id: 0, solid: 0, side: false, length: 10.0, opening: true, risen: 0.0 };
+        let mut door = Door { id: 0, solid: 0, side: false, length: 10.0, opening: true, risen: 0.0, lock: Lock::default() };
         let total: f32 = (0..60).map(|_| door.advance(1.0 / 60.0)).sum();
         assert!((total - 9.0).abs() < 1e-4);
     }

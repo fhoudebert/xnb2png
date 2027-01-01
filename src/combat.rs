@@ -867,6 +867,7 @@ pub fn strike(attacker: &mut Fighter, arms: &Weapon, center: Vec2, facing_left: 
         shield_damage: arms.shield_damage,
         interrupts: !arms.no_interrupt,
         fire: arms.fire,
+        pierces: false,
     };
     let outcome = land(Target { fighter: victim, ..target }, &blow);
     if outcome == Outcome::Blocked && !traits.no_damage {
@@ -891,6 +892,8 @@ pub struct Blow {
     pub shield_damage: f32,
     pub interrupts: bool,
     pub fire: bool,
+    /// NoArmor, sans bouclier : rien ne l'arrête.
+    pub pierces: bool,
 }
 
 /// DamageHit : bouclier, tête, difficulté, puis santé et mort.
@@ -907,7 +910,7 @@ pub fn land(target: Target, blow: &Blow) -> Outcome {
     if victim.under(Potion::Ward) {
         return Outcome::Blocked;
     }
-    if let Some(guard) = target.guard.filter(|g| victim.shield_up && covered(g.cover, target.center, target.facing_left, blow.point)) {
+    if let Some(guard) = target.guard.filter(|g| !blow.pierces && victim.shield_up && covered(g.cover, target.center, target.facing_left, blow.point)) {
         guard.strength = (guard.strength - damage * blow.shield_damage / 2.0).max(0.0);
         return Outcome::Blocked;
     }
@@ -923,7 +926,10 @@ pub fn land(target: Target, blow: &Blow) -> Outcome {
     if blow.fire && damage > 0.0 && !target.traits.fireproof {
         victim.burn_until = victim.time + BURN_TIME;
     }
-    if !victim.suffer(damage, blow.interrupts, target.traits, target.player, flinch) {
+    let armor = if blow.pierces { std::mem::take(&mut victim.armor) } else { 0.0 };
+    let dies = victim.suffer(damage, blow.interrupts, target.traits, target.player, flinch);
+    victim.armor += armor;
+    if !dies {
         return Outcome::Hurt;
     }
     // Poussé dans son dos, il tombe en avant.
@@ -935,6 +941,13 @@ pub fn land(target: Target, blow: &Blow) -> Outcome {
 pub fn pierced<'l, 'a>(limbs: &'l [Limb<'a>], from: Vec2, to: Vec2) -> Option<(f32, &'l Limb<'a>)> {
     let hits = limbs.iter().filter_map(|l| Some((hit_box(l)?.entry(from, to)?.0, l)));
     hits.min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// Os que recouvre une zone, le plus proche de son centre : son milieu, et si c'est la tête.
+pub fn grazed(limbs: &[Limb], zone: &Polygon, from: Vec2) -> Option<(Vec2, bool)> {
+    let distance = |l: &Limb| (l.center.0 - from.0).hypot(l.center.1 - from.1);
+    let touched = limbs.iter().filter(|l| hit_box(l).is_some_and(|b| b.overlaps(zone)));
+    touched.min_by(|a, b| distance(a).total_cmp(&distance(b))).map(|l| (l.center, l.name == "head"))
 }
 
 /// Un corps centré en `center` marche-t-il sur ce qui est posé en `at` ?
@@ -954,7 +967,7 @@ pub fn blown(blast: Explosion, at: Vec2, center: Vec2, solids: &[Solid], direct:
     let way = (dx / distance.max(0.1), dy / distance.max(0.1));
     // À bout portant, le jeu n'a pas de plafond ; on s'arrête à trois unités.
     let damage = if direct { blast.damage } else { blast.size / distance.max(3.0) * blast.damage / 2.0 };
-    let blow = Blow { damage, point: center, head: false, way, behind: 1.0, shield_damage: 1.0, interrupts: true, fire: blast.fire };
+    let blow = Blow { damage, point: center, head: false, way, behind: 1.0, shield_damage: 1.0, interrupts: true, fire: blast.fire, pierces: false };
     // ExplodeForce : 15 pour une jarre.
     let push = MAX_PUSH * (blast.force / 15.0).min(1.0);
     Some((blow, (way.0 * push, (way.1 - 0.5) * push)))

@@ -103,8 +103,17 @@ que l’on peut alors ramasser. Les pièges tendus sont gardés dans les parties
 
 src/particles.rs joue les effets de Content/Particles (les .xml, et leurs textures dans Content/Particles/Textures) : feu,
 explosions et morsures. Sang, poussière et effets du décor (ParticleEnt) ne le sont pas encore.
-Absents : chute de celui que les mâchoires prennent, flèche qui les referme, adversaires qui posent des pièges, piques et
-lames des niveaux, portes verrouillées qu’une explosion ouvre.
+Absents : chute de celui que les mâchoires prennent, flèche qui les referme, adversaires qui posent des pièges.
+
+## Piques, lames et serrures
+src/traps.rs reprend TrapSpikeUpdate et TrapBladeUpdate. Les piques (Ares, Acropolis-Lemnos) sortent du sol toutes les
+secondes et demie, ignorent armure et bouclier, et projettent en l’air. Les lames (Ares, Ares-Eris, Athena-deception,
+Acropolis-Lemnos) tournent sans arrêt ; un bouclier les arrête. Les unes et les autres blessent aussi les adversaires.
+Une porte, un passage ou un coffre verrouillé s’ouvre avec un crochet, ou quand une explosion l’atteint. S’il est scellé, il
+faut sa clé (E la ramasse ; elle est consommée) ; certains personnages la lâchent à leur mort. Les sceaux sans clé
+attendent l’histoire. `--item Consumables/lockpick01:3` et `--item Keys/armoury-key` en donnent au départ.
+Simplifié : on crochète et on descelle aussitôt, sans les secondes d’attente. Absents : notes (Keys/note-*), éclats
+et sons des lames.
 
 ## Sentinelles
 src/sentry.rs reprend Sentry.cs : au sol, aux murs ou au plafond, elles s’ouvrent quand le joueur est en vue, visent, chargent
@@ -134,7 +143,7 @@ signalé et on essaie le précédent. Comme dans le jeu, les gardes reviennent q
 Absents : menu des parties, vignettes, points de sauvegarde déclenchés par l’histoire.
 
 ## Reste à faire
-Animaux, reste de l’IA, éclats des objets cassés, cordes, portes battantes verrouillées et portes scellées, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Animaux, reste de l’IA, éclats des objets cassés, cordes, notes à lire, sceaux levés par l’histoire, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,
