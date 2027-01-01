@@ -123,6 +123,8 @@ pub struct Ware {
     pub mend: f32,
     pub plate: Option<Plate>,
     pub lesson: Option<Lesson>,
+    /// KeyTag : le sceau qu'elle lève.
+    pub key: Option<String>,
 }
 
 /// Un chemin de classe, toujours avec des « / » simples.
@@ -133,6 +135,7 @@ pub fn path(classfile: &str) -> String {
 /// Vrai pour les objets du niveau que l'on peut mettre dans l'inventaire.
 pub fn collectable(class: &Class) -> bool {
     match class.kind() {
+        "KEY" => class.text("KeyTag").is_some() && class.text("HudTextureName").is_some(),
         "SYMBOL" => Lesson::read(class).is_some() && class.text("HudTextureName").is_some(),
         "BUNDLE" => class.text("AmmoClassfile").is_some(),
         "WEAPON" | "SHIELD" | "PICKUPITEM" | "LOCKPICK" => tab(class).is_some() && class.text("HudTextureName").is_some() && !class.flag("UseOnPickup"),
@@ -188,6 +191,7 @@ impl Ware {
             mend: class.number("ArmorAmount").unwrap_or(0.0),
             plate: Plate::read(&class),
             lesson: Lesson::read(&class),
+            key: class.text("KeyTag").map(str::to_string),
             classfile,
         };
         Some((ware, 1))
@@ -210,6 +214,7 @@ impl Ware {
             mend: 0.0,
             plate: None,
             lesson: None,
+            key: None,
         }
     }
 
@@ -377,6 +382,11 @@ impl Inventory {
         if let Some(part) = part {
             self.worn[part as usize] = Some(classfile.to_string());
         }
+    }
+
+    /// La clé qui lève ce sceau : sa classe et son nom.
+    pub fn key(&self, tag: &str) -> Option<(String, String)> {
+        self.stacks.iter().find(|s| s.ware.key.as_deref() == Some(tag)).map(|s| (s.ware.classfile.clone(), s.ware.name.clone()))
     }
 
     /// Retire `n` exemplaires, vendus ou consommés.

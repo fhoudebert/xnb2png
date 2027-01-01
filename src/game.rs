@@ -6,7 +6,7 @@ use crate::equipment::Equipment;
 use crate::scene::Frame;
 use crate::level::UNIT;
 use crate::inventory::{Potion, Ware};
-use crate::physics::{Body, Intent, Kind, Solid, Touch, Vec2, STEP};
+use crate::physics::{Body, Intent, Kind, Polygon, Solid, Touch, Vec2, STEP};
 use crate::shots::{Ammo, Explosion, Launch, Owner, SNARE_TIME};
 use crate::player::Player;
 
@@ -585,6 +585,28 @@ impl<'a> Play<'a> {
         fighter.snare(SNARE_TIME);
         combat::land(Target { id: 0, fighter, guard: None, traits, limbs: &[], center, facing_left, player: true }, blow);
         Some(center)
+    }
+
+    /// Une pique ou une lame le touche-t-elle ? `leap` : vitesse à laquelle elle le projette.
+    pub fn mauled(&mut self, zone: &Polygon, from: Vec2, reach: f32, blow: impl Fn(Vec2, Vec2) -> Blow, leap: Option<Vec2>) -> bool {
+        let (center, facing_left) = (self.body.position, self.facing_left);
+        let near = (center.0 - from.0).hypot(center.1 - from.1) < reach + self.size.1;
+        if !self.fighter.alive() || !near {
+            return false;
+        }
+        let limbs = self.limbs();
+        // Les piques arrêtent le corps ; une lame passe entre les membres.
+        let body = Polygon::rectangle(center, (self.size.0 * 0.6, self.size.1), 0.0).filter(|b| leap.is_some() && b.overlaps(zone)).map(|_| (center, false));
+        let Some((at, head)) = body.or_else(|| combat::grazed(&limbs, zone, from).filter(|_| leap.is_none())) else { return false };
+        let (traits, fighter, guard) = self.target();
+        let blow = Blow { head, ..blow(at, center) };
+        combat::land(Target { id: 0, fighter, guard, traits, limbs: &limbs, center, facing_left, player: true }, &blow);
+        if let Some((x, y)) = leap {
+            // La vitesse est remplacée dans le sens des piques, gardée le long d'elles.
+            self.body.velocity = (if x.abs() > 1.0 { x } else { self.body.velocity.0 }, if y.abs() > 1.0 { y } else { self.body.velocity.1 });
+            self.on_ground = false;
+        }
+        true
     }
 
     /// Il est en train de poser un piège.

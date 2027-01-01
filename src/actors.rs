@@ -319,7 +319,7 @@ impl Npc {
     /// Ce qu'il peut lâcher en mourant, arme en main comprise.
     pub fn spill(&self) -> Spill {
         let arms = [Some(&self.gear), self.far.as_ref()].into_iter().flatten().map(|g| g.classfile.clone()).filter(|c| !c.is_empty());
-        Spill { at: (0.0, 0.0), table: self.traits.loot.clone(), rate: self.traits.loot_rate, contents: vec![], always: arms.collect() }
+        Spill { at: (0.0, 0.0), table: self.traits.loot.clone(), rate: self.traits.loot_rate, contents: vec![], always: arms.chain(self.traits.drops.clone()).collect() }
     }
 
     pub fn color(&self) -> [f32; 4] {

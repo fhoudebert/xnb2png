@@ -24,7 +24,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 use xnb2png::actors::{self, Fixed, Hero, Npc};
 use xnb2png::crowd::Crowd;
-use xnb2png::doors::{self, Leads};
+use xnb2png::doors::{self, Leads, Lock};
 use xnb2png::equipment::Equipment;
 use xnb2png::character::{find, player_color, without_comments};
 use xnb2png::font::{self, Font};
@@ -42,6 +42,7 @@ use xnb2png::sentry;
 use xnb2png::shots::{Launch, Owner, Shots, Trap};
 use xnb2png::skin::Skin;
 use xnb2png::trade::{self, Line, Catalog, Desk, Offer, Panel};
+use xnb2png::traps;
 use xnb2png::xnb;
 
 const CAPTURE: (u32, u32) = (1600, 900);
@@ -136,7 +137,7 @@ impl Scene {
         let xml = find(content, "Settings/Singleplayer.xml").and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
         let memory = keep.levels.get(&name.to_lowercase()).filter(|_| !forgets(&xml, name));
         if let Some(memory) = memory {
-            level.recall(memory, colors_of(&colors, "Green"));
+            level.recall(memory);
         }
         let particles = Particles::load(content, &mut level.textures, seed);
         let left = memory.map_or(&[][..], |m| &m.left);
@@ -324,7 +325,6 @@ fn start(level: &Level, hero: Option<&Hero>, screen: (f32, f32), at_player: bool
 /// Ce que fait la touche d'action.
 enum Action {
     None,
-    Message(&'static str),
     Travel { to: String, door: String },
     /// Cet objet a été ramassé.
     Taken(String, Tab),
@@ -357,11 +357,25 @@ fn map_names(xml: &str) -> Vec<(String, String)> {
     xml.split("<Map>").skip(1).filter_map(|b| Some((field(b, "FileName")?, field(b, "Name")?))).collect()
 }
 
+/// Info-bulle de ce qui est fermé à clé ou scellé ; None si c'est ouvert.
+fn barred(lock: &Lock, bag: &Inventory) -> Option<String> {
+    let text = match (lock.sealed, lock.locked) {
+        (true, _) => match &lock.key {
+            Some(key) if bag.key(key).is_some() => "E  Unlock".to_string(),
+            Some(key) => format!("{key} required"),
+            None => "Sealed".to_string(),
+        },
+        (_, true) => (if bag.count(LOCKPICK) > 0 { "E  Pick Lock" } else { "Locked" }).to_string(),
+        _ => return None,
+    };
+    Some(text)
+}
+
 /// Ce que ferait la touche d'action ici : texte de l'info-bulle et point désigné (pixels).
 fn hint(scene: &Scene, crowd: Option<&Crowd>, position: (f32, f32), size: (f32, f32), bag: &Inventory) -> Option<(String, (f32, f32))> {
     let level = &scene.level;
-    if let Some((_, at)) = level.door_at(position, size) {
-        return Some(("E  Open".to_string(), at));
+    if let Some((i, at)) = level.door_at(position, size) {
+        return Some((barred(&level.doors[i].lock, bag).unwrap_or_else(|| "E  Open".to_string()), at));
     }
     let wanted = |classfile: &str| scene.wares.get(classfile).is_some_and(|gain| gain.accepted(bag));
     let item = level.items.iter().find(|i| doors::overlaps(position, size, i.position, i.size) && wanted(&i.classfile));
@@ -377,35 +391,20 @@ fn hint(scene: &Scene, crowd: Option<&Crowd>, position: (f32, f32), size: (f32, 
     }
     if let Some(i) = level.chest_at(position, size) {
         let chest = &level.chests[i];
-        let text = if chest.sealed {
-            "Sealed"
-        } else if !chest.locked {
-            "E  Open"
-        } else if bag.count(LOCKPICK) > 0 {
-            "E  Pick Lock"
-        } else {
-            "Locked"
-        };
-        return Some((text.to_string(), (chest.position.0, chest.position.1 - chest.size.1 / 2.0 * level::UNIT)));
+        return Some((barred(&chest.lock, bag).unwrap_or_else(|| "E  Open".to_string()), (chest.position.0, chest.position.1 - chest.size.1 / 2.0 * level::UNIT)));
     }
     if let Some((_, above)) = crowd.and_then(|c| c.merchant(units(position))) {
         return Some(("E  Trade".to_string(), above));
     }
     let portal = level.portals.iter().find(|p| doors::overlaps(position, size, p.position, p.size))?;
     // Textes du jeu (ApotheonGame).
-    let text = if portal.sealed {
-        "Sealed".to_string()
-    } else if portal.locked {
-        (if bag.count(LOCKPICK) > 0 { "E  Pick Lock" } else { "Locked" }).to_string()
-    } else {
-        match &portal.leads {
-            Leads::Level(to) => {
-                let name = scene.maps.iter().find(|(file, _)| file.eq_ignore_ascii_case(to)).map_or(to.as_str(), |m| &m.1);
-                format!("E  Enter {name}")
-            }
-            Leads::Here => "E  Use Censer".to_string(),
+    let text = barred(&portal.lock, bag).unwrap_or_else(|| match &portal.leads {
+        Leads::Level(to) => {
+            let name = scene.maps.iter().find(|(file, _)| file.eq_ignore_ascii_case(to)).map_or(to.as_str(), |m| &m.1);
+            format!("E  Enter {name}")
         }
-    };
+        Leads::Here => "E  Use Censer".to_string(),
+    });
     Some((text, (portal.position.0, portal.position.1 - portal.size.1 / 2.0 * level::UNIT)))
 }
 
@@ -574,15 +573,9 @@ fn open_wardrobe(content: &Path, scene: &mut Scene, keep: &Keep) {
 
 /// LockboxInteract : crochète s'il le faut, puis montre ce que contient le coffre.
 fn open_chest(content: &Path, scene: &mut Scene, keep: &mut Keep, i: usize) {
-    let (id, locked, sealed) = (scene.level.chests[i].id(), scene.level.chests[i].locked, scene.level.chests[i].sealed);
-    if sealed {
-        return scene.say("Sealed");
-    }
-    if locked {
-        if !pick_lock(scene, keep, id) {
-            return;
-        }
-        scene.level.chests[i].locked = false;
+    let (id, lock) = (scene.level.chests[i].id(), scene.level.chests[i].lock.clone());
+    if !lock.open() && !undo(scene, keep, id, &lock) {
+        return;
     }
     let names = scene.level.chests[i].contents.clone().unwrap_or_else(|| {
         scene.catalog.learn_line(content, Line::Armor);
@@ -591,7 +584,7 @@ fn open_chest(content: &Path, scene: &mut Scene, keep: &mut Keep, i: usize) {
     let mut offers: Vec<Offer> = Vec::new();
     for name in names {
         if !scene.catalog.learn(content, &name) {
-            // Les clés ne se portent pas encore.
+            // Les notes ne se portent pas encore.
             continue;
         }
         let classfile = xnb2png::inventory::path(&name);
@@ -618,16 +611,30 @@ fn store(scene: &mut Scene, i: usize, offers: &[Offer]) {
     scene.level.chests[i].contents = Some(left);
 }
 
-/// AttemptLockpick, sans les trois secondes d'attente ; false s'il n'y a plus de crochet.
-fn pick_lock(scene: &mut Scene, keep: &mut Keep, id: i32) -> bool {
-    if keep.bag.count(LOCKPICK) == 0 {
-        scene.say("Locked");
+/// AttemptUnseal et AttemptLockpick, sans l'attente : lève le sceau avec sa clé, ou crochète la
+/// serrure. Faux s'il manque de quoi le faire.
+fn undo(scene: &mut Scene, keep: &mut Keep, id: i32, lock: &Lock) -> bool {
+    let (classfile, name) = if lock.sealed {
+        let Some(tag) = &lock.key else {
+            scene.say("Door is sealed");
+            return false;
+        };
+        match keep.bag.key(tag) {
+            Some(key) => key,
+            None => {
+                scene.say(&format!("{tag} required"));
+                return false;
+            }
+        }
+    } else if keep.bag.count(LOCKPICK) > 0 {
+        (LOCKPICK.to_string(), "Lockpick".to_string())
+    } else {
+        scene.say("No lockpicks in inventory");
         return false;
-    }
-    keep.bag.remove(LOCKPICK, 1);
-    scene.say("Lockpick -1");
-    let green = colors_of(&scene.colors, "Green");
-    scene.level.unlocked(id, green);
+    };
+    keep.bag.remove(&classfile, 1);
+    scene.say(&format!("{name} -1"));
+    scene.level.unlock(id);
     true
 }
 
@@ -716,6 +723,7 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         crowd.update(&scene.level.solids, Some(play));
     }
     scene.shots.update(&mut scene.level, Some(play), crowd.as_deref_mut());
+    traps::strike(&mut scene.level.hazards, Some(play), crowd.as_deref_mut());
     for at in std::mem::take(&mut scene.shots.kits) {
         if let Some(crowd) = crowd.as_deref_mut() {
             crowd.deploy(at, play.facing_left(), &scene.level.solids);
@@ -791,6 +799,11 @@ fn interact(content: &Path, scene: &mut Scene, play: &mut Play, crowd: Option<&C
     if scene.level.open_door(position, size) {
         return Action::None;
     }
+    if let Some((i, _)) = scene.level.door_at(position, size) {
+        let (id, lock) = (scene.level.doors[i].id, scene.level.doors[i].lock.clone());
+        undo(scene, keep, id, &lock);
+        return Action::None;
+    }
     if let Some(action) = pick_up(scene, position, size, &mut keep.bag) {
         return action;
     }
@@ -809,14 +822,9 @@ fn interact(content: &Path, scene: &mut Scene, play: &mut Play, crowd: Option<&C
         return Action::None;
     };
     let portal = &level.portals[i];
-    if portal.sealed {
-        return Action::Message("La porte est scellée");
-    }
-    if portal.locked {
-        let id = portal.id;
-        if pick_lock(scene, keep, id) {
-            scene.level.portals[i].locked = false;
-        }
+    if !portal.lock.open() {
+        let (id, lock) = (portal.id, portal.lock.clone());
+        undo(scene, keep, id, &lock);
         return Action::None;
     }
     match &portal.leads {
@@ -1075,7 +1083,6 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                             println!("ramassé : {name} ({tab:?})");
                             dress(content, &mut scene, &mut play, &keep.bag);
                         }
-                        Action::Message(text) => println!("{text}"),
                         Action::Travel { to, door } => travel = Some((to, door)),
                         Action::None => {}
                     }
@@ -1371,7 +1378,6 @@ fn run() -> Result<(), Box<dyn Error>> {
                             }
                             reload |= dress(content, &mut scene, play, &keep.bag);
                         }
-                        Action::Message(text) => scene.say(text),
                         Action::Travel { to, door } => break 'frames Next::Travel { to, door },
                         Action::None => {}
                     }

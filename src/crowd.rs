@@ -7,7 +7,7 @@ use crate::combat::{self, Blow, Fighter, Outcome, Stance, Target, Wants, FOE_CHA
 use crate::equipment::Equipment;
 use crate::game::Play;
 use crate::level::UNIT;
-use crate::physics::{support, Body, Kind, Solid, Vec2, STEP};
+use crate::physics::{support, Body, Kind, Polygon, Solid, Vec2, STEP};
 use crate::player::Player;
 use crate::scene::Frame;
 use crate::sentry::{self, Model, Turret};
@@ -199,7 +199,7 @@ impl<'a> Crowd<'a> {
         fresh.map(|(foe, npc)| {
             foe.looted = true;
             let weapon = Some(foe.gear.classfile.clone()).filter(|c| !c.is_empty() && !npc.traits.keeps_weapon);
-            Spill { at: foe.position, always: weapon.into_iter().collect(), ..npc.spill() }
+            Spill { at: foe.position, always: weapon.into_iter().chain(npc.traits.drops.clone()).collect(), ..npc.spill() }
         }).collect()
     }
 
@@ -310,6 +310,29 @@ impl<'a> Crowd<'a> {
         combat::land(Target { guard: None, ..foe.target(i, npc) }, blow);
         foe.struck(npc, (0.0, 0.0));
         Some((i, foe.position))
+    }
+
+    /// Ceux que touche une pique ou une lame, parmi ceux que `rested` laisse prendre.
+    pub fn mauled(&mut self, zone: &Polygon, from: Vec2, reach: f32, blow: impl Fn(Vec2, Vec2) -> Blow, leap: Option<Vec2>, rested: impl Fn(usize) -> bool) -> Vec<usize> {
+        let mut hit = Vec::new();
+        for (i, (foe, npc)) in self.foes.iter_mut().zip(self.npcs).enumerate() {
+            let (at, (w, h)) = (foe.position, npc.spawn.size);
+            let near = (at.0 - from.0).hypot(at.1 - from.1) < reach + h;
+            if !near || !foe.fighter.alive() || npc.traits.nimble || npc.traits.untouchable || !rested(i) {
+                continue;
+            }
+            let body = Polygon::rectangle(at, (w * 0.6, h), 0.0).filter(|b| leap.is_some() && b.overlaps(zone)).map(|_| at);
+            let Some(point) = body.or_else(|| combat::grazed(&foe.limbs(npc, self.hero), zone, from).filter(|_| leap.is_none()).map(|g| g.0)) else { continue };
+            combat::land(foe.target(i, npc), &blow(point, at));
+            if foe.turret.is_none() {
+                foe.wake(npc);
+            }
+            if let (Some(body), Some((x, y))) = (&mut foe.body, leap) {
+                body.velocity = (if x.abs() > 1.0 { x } else { body.velocity.0 }, if y.abs() > 1.0 { y } else { body.velocity.1 });
+            }
+            hit.push(i);
+        }
+        hit
     }
 
     /// Centres de ceux qui brûlent, et secondes de flammes qui leur restent.
