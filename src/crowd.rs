@@ -1,5 +1,6 @@
 //! Personnages non joueurs : repos, combat contre le joueur, santé et mort.
 use crate::actors::{self, Fixed, Hero, Limb, Npc};
+use crate::loot::Spill;
 use crate::shots::{Ammo, Explosion, Launch, Owner};
 use crate::combat::{self, Fighter, Outcome, Stance, Target, Wants, FOE_CHARGE};
 use crate::equipment::Equipment;
@@ -39,6 +40,8 @@ struct Foe<'a> {
     heading: f32,
     /// Tangente du sol vers la droite ; None en l'air.
     ground: Option<Vec2>,
+    /// Son butin est déjà tombé.
+    looted: bool,
 }
 
 /// Santé d'un adversaire à montrer : centre (pixels), demi-hauteur (pixels), part restante, opacité.
@@ -81,6 +84,7 @@ impl<'a> Crowd<'a> {
                 next_attack: 0.0,
                 heading: 0.0,
                 ground: None,
+                looted: false,
             }
         });
         Crowd { hero, npcs, foes: foes.collect(), hostile }
@@ -133,6 +137,30 @@ impl<'a> Crowd<'a> {
                 }
             }
         }
+    }
+
+    /// Butin de ceux qui viennent de mourir : leur arme et le tirage de leur fiche.
+    pub fn fallen(&mut self) -> Vec<Spill> {
+        let fresh = self.foes.iter_mut().zip(self.npcs).filter(|(f, _)| !f.fighter.alive() && !f.looted);
+        fresh.map(|(foe, npc)| {
+            foe.looted = true;
+            let weapon = Some(foe.gear.classfile.clone()).filter(|c| !c.is_empty() && !npc.traits.keeps_weapon);
+            Spill { at: foe.position, always: weapon.into_iter().collect(), ..npc.spill() }
+        }).collect()
+    }
+
+    /// Le marchand à portée de voix : son rang et le point au-dessus de lui (pixels).
+    pub fn merchant(&self, player: Vec2) -> Option<(usize, (f32, f32))> {
+        let near = self.foes.iter().zip(self.npcs).position(|(f, n)| {
+            !n.look.sells.is_empty() && !f.angry && f.fighter.alive() && (f.position.0 - player.0).abs() < 6.0 && (f.position.1 - player.1).abs() < 4.0
+        })?;
+        let (x, y) = self.foes[near].position;
+        Some((near, (x * UNIT, (y - self.npcs[near].spawn.size.1 / 2.0) * UNIT)))
+    }
+
+    /// NoAttackers : on ne commerce pas en plein combat.
+    pub fn calm(&self, player: Vec2) -> bool {
+        !self.foes.iter().any(|f| f.angry && f.fighter.alive() && (f.position.0 - player.0).hypot(f.position.1 - player.1) < LOST)
     }
 
     /// Traits lâchés pendant ce pas.

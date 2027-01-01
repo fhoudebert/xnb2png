@@ -27,16 +27,21 @@ relatif au dossier où la commande est lancée (par exemple `src/Content`). Rien
     cargo run --release --bin level -- Content Forest-hunterhouse [--capture <sortie.png>]
 
 Flèches pour déplacer la caméra, Page haut / Page bas pour zoomer, Origine pour recadrer,
-P pour cadrer le joueur, C pour voir les collisions (rouge : brosses, jaune : échelles,
+P pour cadrer le joueur, F3 pour voir les collisions (rouge : brosses, jaune : échelles,
 cyan : objets, blanc : personnages). Options : --collisions, --player.
 
-Avec `--play`, le joueur tombe et se déplace : flèches pour courir, Maj pour marcher,
+Avec `--play`, le joueur tombe et se déplace. À la souris, comme dans le jeu : le personnage
+regarde le viseur, clic gauche pour frapper ou tirer, droit pour le bouclier, milieu pour lancer l’arme tenue, molette
+pour changer d’objet ; un mouvement du viseur vers le haut ou le bas oriente le coup. Le clavier seul marche aussi :
+appuyer sur J ou I lui rend la visée. Flèches ou WASD (ZQSD sur un clavier français) pour courir, Maj pour marcher,
 Espace pour sauter, Bas pour s’accroupir, Haut et Bas pour escalader, Bas + Espace pour
 descendre d’une plateforme, E pour ouvrir une porte, changer de niveau ou ramasser un objet, J pour frapper
 (le coup part dès qu’il est chargé ; Haut ou Bas l’orientent), K pour lever le bouclier, 1 pour changer d’arme,
 Q de bouclier, F pour boire un nectar. 2 prend les flèches et javelots, 3 les bombes : tenir J pour viser (Haut et Bas
-règlent l’angle, un pointillé montre le trajet), relâcher pour tirer. I lance l’arme de corps à corps tenue ; E la reprend. `--weapon Weapons/doru --shield Shields/Hoplon` équipe le joueur au départ,
+règlent l’angle, un pointillé montre le trajet), relâcher pour tirer. I lance l’arme de corps à corps tenue ; E la reprend. 4 prend une fiole, attaquer la boit. E parle aux marchands et
+ouvre les coffres (avec un crochet s’ils sont verrouillés, comme les passages) ; C ouvre la fabrication. `--weapon Weapons/doru --shield Shields/Hoplon` équipe le joueur au départ,
 `--item Weapons/bomb:3` (répétable) ajoute des objets à l’inventaire,
+`--coins 200` remplit la bourse, `--recipe Weapons/bomb` (répétable) apprend une recette,
 `--at 669,-287` le place ailleurs, `--hostile` rend agressifs tous les personnages armés. La physique (src/physics.rs) reprend la partie de Farseer utile à un
 corps sans rotation sur un décor statique ; pas d’objets mobiles.
 Il faut Content/Levels, Content/Settings/Colors.xml, Content/packed_brushes_dict.xnb
@@ -61,12 +66,22 @@ src/shots.rs reprend CreateProjectile, CharacterObjectDamage et CauseExplosion :
 lancées et bombes. Les dégâts dépendent de la vitesse ; un trait se plante dans le décor ou dans un corps, s’use à chaque
 choc et se ramasse. Les adversaires reçoivent les objets que leur donnent le niveau et la fiche (RandomItems) ;
 ceux qui ont un arc ou un javelot tirent de loin et changent d’arme de près.
-Les murs craquelés ne cèdent qu’aux explosions, les lianes aussi aux coups. Aucun niveau ne contient de bombe à ramasser :
-elles viennent des boutiques et de la fabrication, pas encore portées, d’où `--item`.
-Simplifié : le joueur vise aux flèches et non à la souris ; ni feu, ni huile, ni pièges, ni flèches à tête chercheuse.
+Les murs craquelés ne cèdent qu’aux explosions, les lianes aussi aux coups. Les bombes s’achètent, se fabriquent ou
+sortent de certaines caisses.
+Simplifié : ni feu, ni huile, ni pièges, ni flèches à tête chercheuse.
+
+## Boutiques, fabrication et butin
+src/trade.rs reprend UpdateItemBuy et CraftScreen : achat, vente (moitié du prix), recettes, ingrédients. Dans une liste :
+haut et bas ou la souris pour choisir, Entrée, E ou clic pour valider, Tab pour passer de l’achat à la vente, Échap pour
+fermer. On sait faire le nectar dès le départ. src/loot.rs reprend Settings/ItemDrops.xml : caisses, vases, coffres et
+adversaires tués donnent pièces, armes et ingrédients. Une caisse brisée fait tomber celles qu’elle portait.
+Fioles : vigueur (dégâts doublés), alacrité (gestes plus rapides) et égide (invulnérable).
+Grisés, car leur effet n’est pas porté : feu grégeois, pièges, mines, invocations, fioles de lumière et d’ombre, trousse
+de réparation. Absents : armures, améliorations d’armes, marché noir, cadeaux des dieux, dialogues des marchands.
+Un coffre ou une caisse se remplit de nouveau quand on revient dans le niveau ; le crochetage est immédiat.
 
 ## Reste à faire
-Animaux, boutiques et fabrication, reste de l’IA, objets cassés, cordes, crochetage et portes scellées, état des portes conservé d’un niveau à l’autre, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Animaux, armures et améliorations, reste de l’IA, éclats des objets cassés, cordes, portes battantes verrouillées et portes scellées, état des portes conservé d’un niveau à l’autre, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,

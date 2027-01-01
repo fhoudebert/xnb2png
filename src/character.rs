@@ -1,4 +1,6 @@
 //! Fiches Content/Characters et couleurs Content/Settings/Colors.xml.
+use crate::inventory::path;
+use crate::trade::Offer;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,6 +23,11 @@ pub struct Traits {
     pub hide_health: bool,
     /// Distance à laquelle il attaque le joueur à vue ; None s'il faut le provoquer.
     pub attacks_within: Option<f32>,
+    /// ItemSpawnType et ItemSpawnTypeDropRate : ce qu'il lâche en mourant.
+    pub loot: Option<String>,
+    pub loot_rate: f32,
+    /// NoWeaponDrop : son arme disparaît avec lui.
+    pub keeps_weapon: bool,
 }
 
 impl Default for Traits {
@@ -37,6 +44,9 @@ impl Default for Traits {
             show_health: false,
             hide_health: false,
             attacks_within: None,
+            loot: None,
+            loot_rate: 1.0,
+            keeps_weapon: false,
         }
     }
 }
@@ -56,6 +66,12 @@ pub struct Character {
     pub items: Vec<String>,
     /// RandomItems à RandomItems4 : le jeu tire un objet dans chaque liste. Un nom vide : rien.
     pub choices: Vec<Vec<String>>,
+    /// ItemBuys d'un marchand ; vide si ce n'en est pas un, ou s'il offre (FreeItemBuy : cadeaux de l'histoire).
+    pub sells: Vec<Offer>,
+    /// Name, montré au-dessus de la boutique.
+    pub name: String,
+    /// Geste continu (ConstantUse) du personnage au repos.
+    pub habit: Option<String>,
 }
 
 fn invalid(message: String) -> io::Error {
@@ -63,7 +79,8 @@ fn invalid(message: String) -> io::Error {
 }
 
 /// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
-const TRAITS: [&str; 13] = [
+const TRAITS: [&str; 16] = [
+    "ItemSpawnType", "ItemSpawnTypeDropRate", "NoWeaponDrop",
     "Health", "HealthRecharge", "Team", "IgnoreHits", "IngoreHitsUnlessTriggered", "NoDamage", "NoDeath", "NoDeathUnlessTriggered",
     "NoExtraHeadDamage", "NoBlockStun", "DisplayHealth", "NeverDisplayHealth", "TopHealthBar",
 ];
@@ -109,6 +126,24 @@ fn string_list(xml: &str, tag: &str) -> Option<Vec<String>> {
     Some(names.map(|(name, _)| name.trim().replace('\\', "/")).collect())
 }
 
+/// ItemBuys : une recette se vend une fois, le reste sans limite quand Amount manque.
+fn offers(xml: &str) -> Option<Vec<Offer>> {
+    let list = xml.split_once("<ItemBuys>")?.1.split_once("</ItemBuys>")?.0;
+    let offer = |block: &str| {
+        let recipe = element(block, "Recipe") == Some("true");
+        let amount = element(block, "Amount").and_then(|t| t.parse().ok()).filter(|n| *n > 0);
+        Some(Offer { classfile: path(element(block, "Classfile")?), amount: if recipe { Some(1) } else { amount }, recipe })
+    };
+    Some(list.split("<ItemBuy>").skip(1).filter_map(offer).collect())
+}
+
+/// Animation des <GestureType> tenus en permanence à l'arrêt : le marchand à son établi.
+fn constant_gesture(xml: &str) -> Option<String> {
+    let gestures = xml.split("<GestureType>").skip(1).filter_map(|g| g.split_once("</GestureType>"));
+    let held = gestures.map(|g| g.0).find(|g| element(g, "ConstantUse") == Some("true") && element(g, "Animation").is_some_and(|a| !a.starts_with("torso")))?;
+    element(held, "Animation").map(str::to_string)
+}
+
 /// Distance d'attaque à vue d'une liste de CharacterAction. Les actions soumises à une condition
 /// (déclencheur, zone, état de l'IA...) ne comptent pas.
 fn attacks_within(xml: &str) -> Option<f32> {
@@ -129,6 +164,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     let (mut random, mut kind, mut scale, mut items) = (None, None, None, None);
     let mut fields: Vec<(&str, Option<String>)> = TRAITS.iter().map(|&t| (t, None)).collect();
     let mut choices: [Option<Vec<String>>; 4] = Default::default();
+    let (mut sells, mut display, mut habit, mut free) = (None, None, None, None);
     let mut attacks = None;
     for _ in 0..16 {
         let Some(current) = next.take() else { break };
@@ -142,6 +178,10 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         for (list, tag) in choices.iter_mut().zip(["RandomItems", "RandomItems2", "RandomItems3", "RandomItems4"]) {
             *list = list.take().or_else(|| string_list(&xml, tag));
         }
+        sells = sells.or_else(|| offers(&xml));
+        display = display.or_else(|| element(&xml, "Name").map(str::to_string));
+        free = free.or_else(|| element(&xml, "FreeItemBuy").map(|t| t == "true"));
+        habit = habit.or_else(|| constant_gesture(&xml));
         kind = kind.or_else(|| element(&xml, "Type").map(str::to_string));
         scale = scale.or_else(|| element(&xml, "AnimationScale").and_then(|s| s.parse().ok()));
         for (tag, value) in fields.iter_mut().filter(|f| f.1.is_none()) {
@@ -176,6 +216,9 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         show_health: flag("DisplayHealth"),
         hide_health: flag("NeverDisplayHealth") || flag("TopHealthBar"),
         attacks_within: attacks,
+        loot: field("ItemSpawnType").map(str::to_string),
+        loot_rate: number("ItemSpawnTypeDropRate").unwrap_or(1.0),
+        keeps_weapon: flag("NoWeaponDrop"),
     };
     Ok(Character {
         traits,
@@ -184,6 +227,9 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         color: color.unwrap_or_else(|| "Green".to_string()),
         scale: scale.unwrap_or(1.0),
         items: items.unwrap_or_default().into_iter().filter(|n| !n.is_empty()).collect(),
+        sells: sells.filter(|_| free != Some(true)).unwrap_or_default(),
+        name: display.unwrap_or_else(|| name.to_string()),
+        habit,
         choices: choices.into_iter().flatten().filter(|l| !l.is_empty()).collect(),
     })
 }
@@ -215,7 +261,7 @@ mod tests {
         fs::write(dir.join("fils.xml"), "<C><!-- <Skinfile>non</Skinfile> --><BaseFile>zone\\Base</BaseFile><CharacterColor>Blue</CharacterColor></C>").unwrap();
         let c = load(&dir, "fils").unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(c, Character { traits: Traits::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, items: vec![], choices: vec![] });
+        assert_eq!(c, Character { traits: Traits::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, items: vec![], choices: vec![], sells: vec![], name: "fils".into(), habit: None });
     }
 
     #[test]

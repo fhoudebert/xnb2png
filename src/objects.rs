@@ -10,6 +10,10 @@ use std::path::Path;
 pub struct Class {
     fields: HashMap<String, String>,
     pub random_textures: Vec<String>,
+    /// ItemDrop : ce qu'il lâche toujours en se brisant.
+    pub drops: Vec<String>,
+    /// NeededIngredients : nom et nombre.
+    pub needs: Vec<(String, usize)>,
 }
 
 impl Class {
@@ -30,11 +34,26 @@ impl Class {
     fn merge(&mut self, xml: &str) -> Result<(), roxmltree::Error> {
         let doc = Document::parse(xml.trim_start_matches('\u{feff}'))?;
         let inherit_textures = self.random_textures.is_empty();
+        let (inherit_drops, inherit_needs) = (self.drops.is_empty(), self.needs.is_empty());
         for node in doc.root_element().children().filter(|n| n.is_element()) {
             let name = node.tag_name().name();
             if name == "RandomTextures" {
                 if inherit_textures {
                     self.random_textures = node.children().filter_map(|c| c.text()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect();
+                }
+                continue;
+            }
+            if name == "ItemDrop" {
+                if inherit_drops {
+                    self.drops = node.children().filter_map(|c| c.text()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect();
+                }
+                continue;
+            }
+            if name == "NeededIngredients" {
+                let field = |n: roxmltree::Node, tag: &str| n.children().find(|c| c.has_tag_name(tag)).and_then(|c| c.text()).map(|t| t.trim().to_string());
+                if inherit_needs {
+                    let list = node.children().filter(|n| n.is_element());
+                    self.needs = list.filter_map(|n| Some((field(n, "Classfile")?, field(n, "Number").and_then(|t| t.parse().ok()).unwrap_or(1)))).collect();
                 }
                 continue;
             }

@@ -10,7 +10,17 @@ pub enum Tab {
     Arrows,
     Bombs,
     Item,
+    /// Ingrédients et crochets : ils ne se prennent pas en main.
+    Misc,
     Shield,
+}
+
+/// PotionType, pour les fioles dont l'effet est porté.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Potion {
+    Power,
+    Dexterity,
+    Ward,
 }
 
 /// Une sorte d'objet.
@@ -29,10 +39,12 @@ pub struct Ware {
     pub hands: bool,
     pub heal: f32,
     pub cover: Option<Cover>,
+    /// Fiole à effet, et sa durée en secondes.
+    pub potion: Option<(Potion, f32)>,
 }
 
 /// Un chemin de classe, toujours avec des « / » simples.
-fn path(classfile: &str) -> String {
+pub fn path(classfile: &str) -> String {
     classfile.replace('\\', "/").replace("//", "/")
 }
 
@@ -40,7 +52,7 @@ fn path(classfile: &str) -> String {
 pub fn collectable(class: &Class) -> bool {
     match class.kind() {
         "BUNDLE" => class.text("AmmoClassfile").is_some(),
-        "WEAPON" | "SHIELD" | "PICKUPITEM" => tab(class).is_some() && class.text("HudTextureName").is_some() && !class.flag("UseOnPickup"),
+        "WEAPON" | "SHIELD" | "PICKUPITEM" | "LOCKPICK" => tab(class).is_some() && class.text("HudTextureName").is_some() && !class.flag("UseOnPickup"),
         _ => false,
     }
 }
@@ -54,6 +66,7 @@ fn tab(class: &Class) -> Option<Tab> {
         "ARROWS" => Some(Tab::Arrows),
         "BOMBS" => Some(Tab::Bombs),
         "ITEM" => Some(Tab::Item),
+        "MISC" => Some(Tab::Misc),
         _ => None,
     }
 }
@@ -86,6 +99,7 @@ impl Ware {
             hands: false,
             heal: class.number("HealthAmount").unwrap_or(0.0),
             cover: Cover::read(&class),
+            potion: potion(&class),
             classfile,
         };
         Some((ware, 1))
@@ -104,8 +118,24 @@ impl Ware {
             hands: true,
             heal: 0.0,
             cover: None,
+            potion: None,
         }
     }
+
+    #[cfg(test)]
+    pub fn simple(name: &str, tab: Tab, max: usize) -> Ware {
+        Ware { classfile: name.into(), name: name.into(), plural: format!("{name}s"), max, hands: false, ..Ware::fists(tab) }
+    }
+}
+
+fn potion(class: &Class) -> Option<(Potion, f32)> {
+    let kind = match class.text("PotionType")? {
+        "POWER" => Potion::Power,
+        "DEXTERITY" => Potion::Dexterity,
+        "FULLSHIELD" => Potion::Ward,
+        _ => return None,
+    };
+    Some((kind, class.number("PotionTime")?))
 }
 
 /// Des exemplaires d'une même sorte, avec la solidité de chacun. Le premier est celui qui sert.
@@ -174,6 +204,24 @@ impl Inventory {
             let s = &self.stacks[i];
             s.count() < ware.max || s.strengths.iter().any(|&v| v < ware.strength)
         })
+    }
+
+    /// CheckForMaxInventory avant un achat ; un bouclier identique est refusé.
+    pub fn has_room(&self, ware: &Ware) -> bool {
+        self.accepts(ware) && self.find(&ware.classfile).is_none_or(|i| self.stacks[i].count() < ware.max.max(1))
+    }
+
+    pub fn count(&self, classfile: &str) -> usize {
+        self.find(classfile).map_or(0, |i| self.stacks[i].count())
+    }
+
+    /// Retire `n` exemplaires, vendus ou consommés.
+    pub fn remove(&mut self, classfile: &str, n: usize) {
+        for _ in 0..n {
+            if let Some(i) = self.find(classfile) {
+                self.lose(i);
+            }
+        }
     }
 
     /// Ajoute `count` exemplaires neufs ; au-delà du maximum, ils remplacent les plus usés.

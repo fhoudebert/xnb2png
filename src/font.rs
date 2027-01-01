@@ -109,6 +109,7 @@ impl Font {
     fn glyph(&self, c: char) -> Option<&Glyph> {
         let plain = match c {
             'é' | 'è' | 'ê' => 'e',
+            'É' | 'È' => 'E',
             'à' | 'â' => 'a',
             'î' | 'ï' => 'i',
             'ô' => 'o',

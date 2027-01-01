@@ -1,0 +1,374 @@
+//! Boutiques, vente et fabrication (UpdateItemBuy et DrawItemInfo d'ApotheonGame.cs, CraftScreen.cs).
+use crate::inventory::{self, Inventory, Ware};
+use crate::objects::{self, Class};
+use std::collections::HashMap;
+use std::path::Path;
+
+/// Objets vendus ou fabriqués dans le jeu, mais dont l'effet n'est pas encore porté.
+const UNPORTED: [&str; 13] = [
+    "Weapons/bomb-oil", "Weapons/snakebite", "Weapons/caltrop", "Weapons/mineblast", "Weapons/sentry-trap", "Weapons/rare-summon-wolf",
+    "Weapons/rare-summon-hawk", "Weapons/rare-summon-avenger", "Consumables/PotionSunlight", "Consumables/PotionInvisible",
+    "Consumables/PotionFly", "Consumables/repair-hammer", "Consumables/DionysusWine",
+];
+/// Recettes visibles à la fois (CraftScreen).
+const ROWS: usize = 10;
+/// AIDialog : neuf objets au plus proposés à la vente.
+const SALES: usize = 9;
+
+pub fn unported(classfile: &str) -> bool {
+    UNPORTED.iter().any(|u| u.eq_ignore_ascii_case(classfile))
+}
+
+/// Tout ce qu'une boutique doit savoir d'une classe d'objet.
+#[derive(Clone, Debug)]
+pub struct Article {
+    /// Ce qui entre dans l'inventaire, et en quel nombre : un fagot donne cinq flèches.
+    pub ware: Ware,
+    pub count: usize,
+    pub name: String,
+    pub plural: String,
+    pub icon: String,
+    pub recipe_icon: String,
+    pub price: i32,
+    pub recipe_price: i32,
+    /// Ce qu'en donne un marchand ; None s'il n'en veut pas.
+    pub resale: Option<i32>,
+    /// Classe et nombre de chaque ingrédient.
+    pub needs: Vec<(String, usize)>,
+    /// Texte de DrawItemInfo : description, puis une ligne par qualité.
+    pub info: String,
+    pub facts: Vec<String>,
+    pub unported: bool,
+}
+
+impl Article {
+    fn load(content: &Path, classfile: &str) -> Option<Article> {
+        let classfile = inventory::path(classfile);
+        let class = objects::load_class(content, &classfile)?;
+        let (ware, count) = Ware::load(content, &classfile)?;
+        let ammo = class.text("AmmoClassfile").and_then(|c| objects::load_class(content, &inventory::path(c)));
+        let n = |name: &str| class.number(name).unwrap_or(0.0) as i32;
+        let price = n("Price");
+        // Classes.cs : une recette sans prix vaut deux fois l'objet.
+        let recipe_price = if n("RecipePrice") > 0 { n("RecipePrice") } else { price * 2 };
+        let resale = (price >= 3 && !class.flag("NoSell") && !class.flag("NoWeapon")).then(|| if n("SellPrice") > 0 { n("SellPrice") } else { price / 2 });
+        let name = class.text("Displayname").unwrap_or(&classfile).to_string();
+        let icon = class.text("HudTextureName").unwrap_or("").to_string();
+        Some(Article {
+            facts: facts(ammo.as_ref().unwrap_or(&class)),
+            info: class.text("ItemInfo").unwrap_or("").replace("\\n", "\n"),
+            plural: class.text("DisplaynamePlural").map_or_else(|| format!("{name}s"), str::to_string),
+            name,
+            recipe_icon: class.text("HudTextureNameRecipe").map_or_else(|| icon.clone(), str::to_string),
+            icon,
+            price,
+            recipe_price,
+            resale,
+            needs: class.needs.iter().map(|(name, n)| (format!("Ingredients/{name}"), *n)).collect(),
+            unported: unported(&classfile),
+            ware,
+            count,
+        })
+    }
+}
+
+/// Qualités de DrawItemInfo, dans le même ordre.
+fn facts(class: &Class) -> Vec<String> {
+    let n = |name: &str| class.number(name).unwrap_or(0.0);
+    let mut out = Vec::new();
+    if n("PotionTime") > 0.0 {
+        out.push(format!("-Lasts for {} seconds.", n("PotionTime")));
+    }
+    if n("HealthAmount") > 0.0 {
+        out.push(format!("-Restores {} health.", n("HealthAmount")));
+    }
+    if n("MaxDamage") > 1.0 {
+        out.push(format!("-{} damage", n("MaxDamage")));
+    }
+    let max = n("MaxInventory");
+    if max > 1.0 && max < 99.0 {
+        out.push(format!("-{max} max"));
+    }
+    out
+}
+
+/// Articles déjà lus. None : la classe ne se porte pas (clés, symboles...).
+#[derive(Default)]
+pub struct Catalog {
+    known: HashMap<String, Option<Article>>,
+}
+
+impl Catalog {
+    /// Lit la classe et celles de ses ingrédients.
+    pub fn learn(&mut self, content: &Path, classfile: &str) -> bool {
+        let classfile = inventory::path(classfile);
+        if !self.known.contains_key(&classfile) {
+            let article = Article::load(content, &classfile);
+            let needs: Vec<String> = article.iter().flat_map(|a| a.needs.iter().map(|n| n.0.clone())).collect();
+            self.known.insert(classfile.clone(), article);
+            for need in needs {
+                self.learn(content, &need);
+            }
+        }
+        self.get(&classfile).is_some()
+    }
+
+    pub fn get(&self, classfile: &str) -> Option<&Article> {
+        self.known.get(classfile)?.as_ref()
+    }
+}
+
+/// ItemBuy : ce que propose un marchand. `amount` None : stock illimité.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Offer {
+    pub classfile: String,
+    pub amount: Option<usize>,
+    pub recipe: bool,
+}
+
+/// Ce que le joueur garde en plus de son sac.
+#[derive(Clone, Debug)]
+pub struct Purse {
+    pub coins: i32,
+    /// FoundRecipes, dans l'ordre où elles ont été apprises.
+    pub recipes: Vec<String>,
+}
+
+impl Default for Purse {
+    /// Comme une partie commencée après le village : on sait faire le nectar.
+    fn default() -> Self {
+        Purse { coins: 0, recipes: vec!["Consumables/PotionHealth".to_string()] }
+    }
+}
+
+impl Purse {
+    pub fn knows(&self, classfile: &str) -> bool {
+        self.recipes.iter().any(|r| r.eq_ignore_ascii_case(classfile))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Desk {
+    Buy,
+    Sell,
+    Craft,
+    /// Coffre ouvert : on prend sans payer.
+    Chest,
+}
+
+/// Liste ouverte à l'écran : le joueur y choisit au lieu de bouger.
+pub struct Panel {
+    pub desk: Desk,
+    pub offers: Vec<Offer>,
+    pub at: usize,
+    /// Première ligne visible.
+    pub top: usize,
+    /// Marchand ou coffre concerné, pour lui rendre son stock.
+    pub owner: usize,
+    /// Dernière ligne achetée, qui s'éclaire un instant.
+    pub flash: f32,
+}
+
+/// Issue d'un choix : le texte à montrer, et s'il a changé le sac.
+pub struct Deal {
+    pub text: String,
+    pub done: bool,
+}
+
+fn refused(text: String) -> Deal {
+    Deal { text, done: false }
+}
+
+impl Panel {
+    pub fn new(desk: Desk, offers: Vec<Offer>, owner: usize) -> Self {
+        Panel { desk, offers, at: 0, top: 0, owner, flash: 0.0 }
+    }
+
+    pub fn craft(purse: &Purse) -> Self {
+        let offers = purse.recipes.iter().map(|r| Offer { classfile: r.clone(), amount: None, recipe: false }).collect();
+        Panel::new(Desk::Craft, offers, 0)
+    }
+
+    /// Ce que le joueur peut vendre, du plus cher au moins cher.
+    pub fn sell(bag: &Inventory, catalog: &Catalog, owner: usize) -> Self {
+        let sold = bag.stacks.iter().filter(|s| catalog.get(&s.ware.classfile).is_some_and(|a| a.resale.is_some()));
+        let mut offers: Vec<Offer> = sold.take(SALES).map(|s| Offer { classfile: s.ware.classfile.clone(), amount: Some(s.count()), recipe: false }).collect();
+        offers.sort_by_key(|o| -catalog.get(&o.classfile).map_or(0, |a| a.price));
+        Panel::new(Desk::Sell, offers, owner)
+    }
+
+    pub fn rows(&self) -> std::ops::Range<usize> {
+        self.top..(self.top + ROWS).min(self.offers.len())
+    }
+
+    pub fn select(&mut self, at: usize) {
+        self.at = at.min(self.offers.len().saturating_sub(1));
+        self.top = self.top.clamp((self.at + 1).saturating_sub(ROWS), self.at);
+    }
+
+    /// Ligne suivante ou précédente, en boucle.
+    pub fn step(&mut self, by: i32) {
+        if !self.offers.is_empty() {
+            self.select((self.at as i32 + by).rem_euclid(self.offers.len() as i32) as usize);
+        }
+    }
+
+    /// Prix affiché d'une ligne ; None quand rien ne se paie.
+    pub fn price(&self, offer: &Offer, catalog: &Catalog) -> Option<i32> {
+        let article = catalog.get(&offer.classfile)?;
+        match self.desk {
+            Desk::Buy if offer.recipe => Some(article.recipe_price),
+            Desk::Buy => Some(article.price),
+            Desk::Sell => article.resale,
+            Desk::Craft | Desk::Chest => None,
+        }
+    }
+
+    /// Cette ligne peut-elle être choisie ? Sinon elle est grisée.
+    pub fn open(&self, offer: &Offer, catalog: &Catalog, bag: &Inventory, purse: &Purse) -> bool {
+        let Some(article) = catalog.get(&offer.classfile) else { return false };
+        match self.desk {
+            Desk::Buy => !article.unported && self.price(offer, catalog).is_some_and(|p| p <= purse.coins),
+            Desk::Craft => !article.unported && article.needs.iter().all(|(name, n)| bag.count(name) >= *n),
+            Desk::Sell | Desk::Chest => true,
+        }
+    }
+
+    /// Choisit la ligne courante : achat, vente, fabrication ou prise dans un coffre.
+    pub fn choose(&mut self, catalog: &Catalog, bag: &mut Inventory, purse: &mut Purse) -> Option<Deal> {
+        let offer = self.offers.get(self.at)?.clone();
+        let article = catalog.get(&offer.classfile)?;
+        let price = self.price(&offer, catalog).unwrap_or(0);
+        if article.unported && self.desk != Desk::Sell {
+            return Some(refused(format!("{} : effet pas encore porté", article.name)));
+        }
+        if self.desk != Desk::Sell && !offer.recipe && !bag.has_room(&article.ware) {
+            return Some(refused(format!("Max {} {}", article.ware.max.max(1), article.ware.plural)));
+        }
+        let text = match self.desk {
+            Desk::Sell => {
+                bag.remove(&offer.classfile, 1);
+                purse.coins += price;
+                format!("+{price} coins")
+            }
+            Desk::Craft => {
+                if article.needs.iter().any(|(name, n)| bag.count(name) < *n) {
+                    return Some(refused(format!("You do not have the ingredients to craft {}", article.name)));
+                }
+                for (name, n) in &article.needs {
+                    bag.remove(name, *n);
+                }
+                bag.add(article.ware.clone(), article.count);
+                format!("Crafted {}", article.name)
+            }
+            Desk::Buy if price > purse.coins => {
+                let recipe = if offer.recipe { " Recipe" } else { "" };
+                return Some(refused(format!("{price} coins needed to buy {}{recipe}", article.name)));
+            }
+            Desk::Buy | Desk::Chest => {
+                purse.coins -= price;
+                if offer.recipe {
+                    purse.recipes.push(offer.classfile.clone());
+                    format!("New Recipe - {}", article.name)
+                } else {
+                    bag.add(article.ware.clone(), article.count);
+                    article.name.clone()
+                }
+            }
+        };
+        self.flash = 0.5;
+        if let Some(amount) = &mut self.offers[self.at].amount {
+            *amount -= 1;
+            if *amount == 0 {
+                self.offers.remove(self.at);
+                self.flash = 0.0;
+                self.select(self.at);
+            }
+        }
+        Some(Deal { text, done: true })
+    }
+}
+
+/// Ce que propose un marchand : sans les recettes déjà sues ni ce qui ne se porte pas.
+pub fn stock(offers: &[Offer], catalog: &Catalog, purse: &Purse) -> Vec<Offer> {
+    offers.iter().filter(|o| catalog.get(&o.classfile).is_some() && !(o.recipe && purse.knows(&o.classfile))).cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::Tab;
+
+    fn article(name: &str, tab: Tab, max: usize, price: i32, needs: &[(&str, usize)]) -> Article {
+        let ware = Ware::simple(name, tab, max);
+        Article {
+            ware,
+            count: 1,
+            name: name.into(),
+            plural: format!("{name}s"),
+            icon: String::new(),
+            recipe_icon: String::new(),
+            price,
+            recipe_price: price * 2,
+            resale: (price >= 3).then_some(price / 2),
+            needs: needs.iter().map(|(n, c)| (n.to_string(), *c)).collect(),
+            info: String::new(),
+            facts: vec![],
+            unported: false,
+        }
+    }
+
+    fn catalog() -> Catalog {
+        let known = [article("bombe", Tab::Bombs, 2, 30, &[("encens", 1), ("huile", 2)]), article("encens", Tab::Misc, 10, 0, &[]), article("huile", Tab::Misc, 10, 0, &[])];
+        Catalog { known: known.into_iter().map(|a| (a.name.clone(), Some(a))).collect() }
+    }
+
+    fn offer(name: &str, amount: Option<usize>, recipe: bool) -> Offer {
+        Offer { classfile: name.into(), amount, recipe }
+    }
+
+    #[test]
+    fn achat_et_vente() {
+        let (catalog, mut bag, mut purse) = (catalog(), Inventory::default(), Purse { coins: 130, recipes: vec![] });
+        let mut shop = Panel::new(Desk::Buy, vec![offer("bombe", None, false), offer("bombe", Some(1), true)], 0);
+        for left in [100, 70] {
+            assert!(shop.choose(&catalog, &mut bag, &mut purse).unwrap().done);
+            assert_eq!(purse.coins, left);
+        }
+        // Deux au plus : le troisième achat est refusé et ne coûte rien.
+        assert!(!shop.choose(&catalog, &mut bag, &mut purse).unwrap().done);
+        assert_eq!((purse.coins, bag.count("bombe")), (70, 2));
+        shop.step(1);
+        assert!(shop.choose(&catalog, &mut bag, &mut purse).unwrap().done);
+        assert_eq!((purse.coins, purse.knows("bombe"), shop.offers.len()), (10, true, 1));
+        assert!(stock(&[offer("bombe", Some(1), true)], &catalog, &purse).is_empty());
+
+        let mut sale = Panel::sell(&bag, &catalog, 0);
+        assert!(sale.choose(&catalog, &mut bag, &mut purse).unwrap().done && sale.choose(&catalog, &mut bag, &mut purse).unwrap().done);
+        assert_eq!((purse.coins, bag.count("bombe"), sale.offers.len()), (40, 0, 0));
+        assert!(sale.choose(&catalog, &mut bag, &mut purse).is_none());
+    }
+
+    #[test]
+    fn fabrication() {
+        let (catalog, mut bag) = (catalog(), Inventory::default());
+        let mut purse = Purse { coins: 0, recipes: vec!["bombe".into()] };
+        bag.add(Ware::simple("encens", Tab::Misc, 10), 2);
+        bag.add(Ware::simple("huile", Tab::Misc, 10), 3);
+        let mut bench = Panel::craft(&purse);
+        assert!(bench.choose(&catalog, &mut bag, &mut purse).unwrap().done);
+        assert_eq!((bag.count("bombe"), bag.count("encens"), bag.count("huile")), (1, 1, 1));
+        // Il manque une huile : rien n'est consommé.
+        assert!(!bench.choose(&catalog, &mut bag, &mut purse).unwrap().done);
+        assert_eq!((bag.count("encens"), bag.count("huile")), (1, 1));
+    }
+
+    #[test]
+    fn liste_qui_defile() {
+        let mut p = Panel::new(Desk::Craft, (0..12).map(|i| offer(&i.to_string(), None, false)).collect(), 0);
+        p.step(-1);
+        assert_eq!((p.at, p.rows()), (11, 2..12));
+        p.step(1);
+        assert_eq!((p.at, p.rows()), (0, 0..10));
+    }
+}
