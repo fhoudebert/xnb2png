@@ -1,6 +1,7 @@
 //! Rendu wgpu : un appel de dessin par os, mélange alpha prémultiplié comme XNA.
 use wgpu::util::DeviceExt;
-use xnb2png::scene::Vertex;
+use xnb2png::level::Lighting;
+use xnb2png::scene::{Mode, Vertex};
 use xnb2png::xnb::Texture;
 
 pub const BACKGROUND: wgpu::Color = wgpu::Color { r: 189.0 / 255.0, g: 150.0 / 255.0, b: 110.0 / 255.0, a: 1.0 };
@@ -11,6 +12,11 @@ pub struct Gpu {
     /// Couleur d'effacement.
     pub background: wgpu::Color,
     pipeline: wgpu::RenderPipeline,
+    /// Halos (One, One), carte multiplicative (Zero, Src) et carte « additive » (Dst, Src).
+    add: wgpu::RenderPipeline,
+    multiply: wgpu::RenderPipeline,
+    double: wgpu::RenderPipeline,
+    format: wgpu::TextureFormat,
     images: Vec<wgpu::BindGroup>,
     sampler: wgpu::Sampler,
     tint: wgpu::Buffer,
@@ -23,9 +29,27 @@ impl Gpu {
             &wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() },
         ))?;
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        // Une même disposition : les pipelines partagent les mêmes groupes de liaison.
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
+        let image_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            layout: None,
+            entries: &[
+                entry(0, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+                entry(1, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            ],
+        });
+        let tint_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[entry(0, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None })],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&image_layout), Some(&tint_layout)],
+            immediate_size: 0,
+        });
+        let build = |blend: wgpu::BlendState| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vertex"),
@@ -45,13 +69,22 @@ impl Gpu {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    blend: Some(blend),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
             multiview_mask: None,
             cache: None,
         });
+        let factors = |src, dst| {
+            let part = wgpu::BlendComponent { src_factor: src, dst_factor: dst, operation: wgpu::BlendOperation::Add };
+            wgpu::BlendState { color: part, alpha: part }
+        };
+        use wgpu::BlendFactor::{Dst, One, Src, Zero};
+        let pipeline = build(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let add = build(factors(One, One));
+        let multiply = build(wgpu::BlendState { color: factors(Zero, Src).color, alpha: factors(Zero, One).color });
+        let double = build(wgpu::BlendState { color: factors(Dst, Src).color, alpha: factors(Zero, One).color });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -67,10 +100,10 @@ impl Gpu {
         });
         let tint_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &pipeline.get_bind_group_layout(1),
+            layout: &tint_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: tint.as_entire_binding() }],
         });
-        let mut gpu = Gpu { device, queue, background: BACKGROUND, pipeline, images: Vec::new(), sampler, tint, tint_group };
+        let mut gpu = Gpu { device, queue, background: BACKGROUND, pipeline, add, multiply, double, format, images: Vec::new(), sampler, tint, tint_group };
         gpu.set_textures(textures);
         Ok(gpu)
     }
@@ -124,38 +157,95 @@ impl Gpu {
         self.queue.write_buffer(&self.tint, 16, bytemuck::cast_slice(&color));
     }
 
-    pub fn draw(&self, target: &wgpu::TextureView, quads: &[(usize, [Vertex; 6])]) {
-        let vertices: Vec<Vertex> = quads.iter().flat_map(|q| q.1).collect();
+    /// Une passe de rendu : `clear` efface d'abord la cible.
+    fn pass(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, clear: Option<wgpu::Color>, batches: &[(&wgpu::RenderPipeline, Vec<(&wgpu::BindGroup, [Vertex; 6])>)]) {
+        let vertices: Vec<Vertex> = batches.iter().flat_map(|b| b.1.iter().flat_map(|q| q.1)).collect();
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: bytemuck::cast_slice(&vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(self.background), store: wgpu::StoreOp::Store },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.set_bind_group(1, &self.tint_group, &[]);
-            for (i, (image, _)) in quads.iter().enumerate() {
-                pass.set_bind_group(0, &self.images[*image], &[]);
-                let first = i as u32 * 6;
+        let load = clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        if vertices.is_empty() {
+            return;
+        }
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        pass.set_bind_group(1, &self.tint_group, &[]);
+        let mut first = 0;
+        for (pipeline, quads) in batches {
+            pass.set_pipeline(pipeline);
+            for (group, _) in quads {
+                pass.set_bind_group(0, *group, &[]);
                 pass.draw(first..first + 6, 0..1);
+                first += 6;
             }
         }
+    }
+
+    fn bound<'a>(&'a self, quads: &[(usize, [Vertex; 6])]) -> Vec<(&'a wgpu::BindGroup, [Vertex; 6])> {
+        quads.iter().map(|(i, v)| (&self.images[*i], *v)).collect()
+    }
+
+    /// Scène seule, sans éclairage.
+    pub fn draw(&self, target: &wgpu::TextureView, quads: &[(usize, [Vertex; 6])]) {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.pass(&mut encoder, target, Some(self.background), &[(&self.pipeline, self.bound(quads))]);
         self.queue.submit([encoder.finish()]);
     }
 
+    /// Scène, éclairage de Krypton, puis `over` (FULLBRIGHT et interface) non éclairé.
+    pub fn draw_lit(&self, target: &wgpu::TextureView, size: (u32, u32), scene: &[(usize, [Vertex; 6])], light: Option<&Lighting>, over: &[(usize, [Vertex; 6])]) {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.pass(&mut encoder, target, Some(self.background), &[(&self.pipeline, self.bound(scene))]);
+        if let Some(light) = light {
+            let map = self.light_map(size);
+            let double = self.light_map(size);
+            let gray = |v: f64| wgpu::Color { r: v, g: v, b: v, a: 0.0 };
+            // KryptonEngine : AmbientColor 0,1 ; la carte « additive » part d'un gris neutre.
+            self.pass(&mut encoder, &map.0, Some(gray(0.1)), &[(&self.pipeline, self.bound(&light.map)), (&self.add, self.bound(&light.map_lights))]);
+            self.pass(&mut encoder, &double.0, Some(gray(0.5)), &[(&self.pipeline, self.bound(&light.additive)), (&self.add, self.bound(&light.additive_lights))]);
+            let screen = |group| vec![(group, fullscreen())];
+            self.pass(&mut encoder, target, None, &[(&self.multiply, screen(&map.1)), (&self.double, screen(&double.1))]);
+        }
+        self.pass(&mut encoder, target, None, &[(&self.pipeline, self.bound(over))]);
+        self.queue.submit([encoder.finish()]);
+    }
+
+    fn light_map(&self, (width, height): (u32, u32)) -> (wgpu::TextureView, wgpu::BindGroup) {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&Default::default());
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        (view, group)
+    }
+
     /// Dessine hors écran et relit les pixels RGBA (pour les vérifications).
-    pub fn capture(&self, (width, height): (u32, u32), quads: &[(usize, [Vertex; 6])]) -> Vec<u8> {
+    pub fn capture(&self, (width, height): (u32, u32), quads: &[(usize, [Vertex; 6])], light: Option<&Lighting>, over: &[(usize, [Vertex; 6])]) -> Vec<u8> {
         let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -168,7 +258,7 @@ impl Gpu {
             view_formats: &[],
                         texture_binding_view_dimension: None,
         });
-        self.draw(&texture.create_view(&Default::default()), quads);
+        self.draw_lit(&texture.create_view(&Default::default()), (width, height), quads, light, over);
         // Chaque ligne d'une copie vers un tampon doit être alignée sur 256 octets.
         let row = (width * 4).next_multiple_of(256);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -192,4 +282,16 @@ impl Gpu {
         let data = buffer.slice(..).get_mapped_range().expect("tampon non projeté");
         data.chunks(row as usize).flat_map(|l| l[..width as usize * 4].to_vec()).collect()
     }
+}
+
+/// Un rectangle couvrant l'écran, pour appliquer une carte de lumière.
+fn fullscreen() -> [Vertex; 6] {
+    let corner = |x: f32, y: f32| Vertex {
+        position: [x * 2.0 - 1.0, 1.0 - y * 2.0],
+        uv: [x, y],
+        color: [1.0; 4],
+        mode: Mode::Plain as u32,
+    };
+    let q = [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)];
+    [q[0], q[1], q[2], q[2], q[1], q[3]]
 }

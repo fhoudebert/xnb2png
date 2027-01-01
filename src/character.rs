@@ -13,6 +13,8 @@ pub struct Character {
     pub color: String,
     /// AnimationScale.
     pub scale: f32,
+    /// DefaultItems : classes d'objets portés.
+    pub items: Vec<String>,
 }
 
 fn invalid(message: String) -> io::Error {
@@ -54,16 +56,16 @@ fn element<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
 }
 
 /// Les <string> de <RandomSkins>, ou None si la fiche n'en définit pas.
-fn random_skins(xml: &str) -> Option<Vec<String>> {
-    let list = xml.split_once("<RandomSkins>")?.1.split_once("</RandomSkins>")?.0;
+fn string_list(xml: &str, tag: &str) -> Option<Vec<String>> {
+    let list = xml.split_once(&format!("<{tag}>"))?.1.split_once(&format!("</{tag}>"))?.0;
     let names = list.split("<string>").skip(1).filter_map(|s| s.split_once('<'));
-    Some(names.map(|(name, _)| name.trim().replace('\\', "/")).collect())
+    Some(names.map(|(name, _)| name.trim().replace('\\', "/")).filter(|n| !n.is_empty()).collect())
 }
 
 /// Charge une fiche et ses parents (BaseFile) : la valeur de l'enfant l'emporte.
 pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     let (mut skinfile, mut color, mut next) = (None, None, Some(name.to_string()));
-    let (mut random, mut kind, mut scale) = (None, None, None);
+    let (mut random, mut kind, mut scale, mut items) = (None, None, None, None);
     for _ in 0..16 {
         let Some(current) = next.take() else { break };
         let path = find(characters, &format!("{current}.xml"))
@@ -71,7 +73,8 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         let xml = without_comments(&fs::read_to_string(path)?);
         skinfile = skinfile.or_else(|| element(&xml, "Skinfile").map(|s| s.replace('\\', "/")));
         color = color.or_else(|| element(&xml, "CharacterColor").map(str::to_string));
-        random = random.or_else(|| random_skins(&xml));
+        random = random.or_else(|| string_list(&xml, "RandomSkins"));
+        items = items.or_else(|| string_list(&xml, "DefaultItems"));
         kind = kind.or_else(|| element(&xml, "Type").map(str::to_string));
         scale = scale.or_else(|| element(&xml, "AnimationScale").and_then(|s| s.parse().ok()));
         next = element(&xml, "BaseFile").map(str::to_string);
@@ -89,6 +92,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         skins,
         color: color.unwrap_or_else(|| "Green".to_string()),
         scale: scale.unwrap_or(1.0),
+        items: items.unwrap_or_default(),
     })
 }
 
@@ -119,7 +123,7 @@ mod tests {
         fs::write(dir.join("fils.xml"), "<C><!-- <Skinfile>non</Skinfile> --><BaseFile>zone\\Base</BaseFile><CharacterColor>Blue</CharacterColor></C>").unwrap();
         let c = load(&dir, "fils").unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(c, Character { kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0 });
+        assert_eq!(c, Character { kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, items: vec![] });
     }
 
     #[test]

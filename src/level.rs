@@ -1,9 +1,10 @@
 //! Niveau immobile : brosses (Brushes.DrawBrush, UseTextureDictionary à false) et objets
 //! (OFunc.DrawGameObject) de Content/Levels/<nom>.xml.
-use crate::actors::{self, Fixed, Hero, Outline, Placed};
+use crate::actors::{self, Fixed, Hero, Npc, Outline, Placed};
 use crate::physics::{Kind, Polygon, Solid};
 use crate::character::{find, player_color};
 use crate::doors::{self, Door, Leads, Portal};
+use crate::equipment;
 use crate::objects::{self, State};
 use crate::scene::{Mode, Vertex};
 use crate::tdict::{self, Bounds};
@@ -18,10 +19,15 @@ use std::path::Path;
 pub const UNIT: f32 = 24.0;
 
 /// Plans dessinés, du plus lointain au plus proche, avec leur facteur de parallaxe.
-/// Les plans d'éclairage (LIGHTMAP, BUMPMAP, FULLBRIGHT) ne sont pas gérés.
-const LAYERS: [(&str, f32); 6] =
-    [("HORIZON3", 0.3), ("HORIZON2", 0.15), ("HORIZON1", 0.075), ("BACKGROUND", 0.0), ("FOREGROUND", 0.0), ("GAME", 0.0)];
+/// Les deux derniers vont dans les cartes de lumière ; FULLBRIGHT passe après l'éclairage.
+const LAYERS: [(&str, f32); 9] = [
+    ("HORIZON3", 0.3), ("HORIZON2", 0.15), ("HORIZON1", 0.075), ("BACKGROUND", 0.0), ("FOREGROUND", 0.0), ("GAME", 0.0),
+    ("FULLBRIGHT", 0.0), ("LIGHTMAP", 0.0), ("LIGHTMAPADDITIVE", 0.0),
+];
 const GAME: usize = 5;
+const FULLBRIGHT: usize = 6;
+const LIGHTMAP: usize = 7;
+const LIGHTMAP_ADDITIVE: usize = 8;
 
 /// Point de rotation d'un objet, en pixels de sa texture.
 #[derive(Clone, Copy)]
@@ -31,8 +37,10 @@ enum Origin {
     Outline(f32, f32),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Shape {
+    /// Brosse polygonale : sommets en pixels autour du centre, texture étirée sur `size`.
+    Polygon { points: std::rc::Rc<[(f32, f32)]>, size: (f32, f32) },
     /// Rectangle centré, texture répétée (brosses et objets Tile) ou étirée une fois.
     Area { size: (f32, f32), stretch: bool, scale: f32 },
     /// Objet redimensionnable : texture entière étirée autour de son origine.
@@ -62,12 +70,46 @@ struct Image {
     centroid: (f32, f32),
 }
 
+/// Arme ou bouclier posé dans le niveau.
+pub struct Item {
+    id: i32,
+    pub classfile: String,
+    /// Nom affiché dans l'info-bulle.
+    pub name: String,
+    /// Centre en pixels, taille en unités du monde.
+    pub position: (f32, f32),
+    pub size: (f32, f32),
+}
+
+/// Halo de Krypton (Light2D) : texture teintée, de demi-côté `range`.
+struct Light {
+    texture: String,
+    position: (f32, f32),
+    rotation: f32,
+    /// Demi-côté en pixels.
+    range: f32,
+    color: [f32; 3],
+    intensity: f32,
+    additive: bool,
+}
+
+/// Les deux cartes de lumière : plans en aplats, halos ajoutés par-dessus.
+#[derive(Default)]
+pub struct Lighting {
+    pub map: Vec<(usize, [Vertex; 6])>,
+    pub map_lights: Vec<(usize, [Vertex; 6])>,
+    pub additive: Vec<(usize, [Vertex; 6])>,
+    pub additive_lights: Vec<(usize, [Vertex; 6])>,
+}
+
 pub struct Level {
+    lights: Vec<Light>,
+    pub items: Vec<Item>,
     /// Dans l'ordre de dessin.
     pieces: Vec<Piece>,
     images: HashMap<String, Image>,
-    /// Personnages, dessinés après le plan de jeu.
-    actors: Vec<Fixed>,
+    /// Personnages non joueurs, animés par actors::Crowd.
+    pub npcs: Vec<Npc>,
     /// Traits des formes de collision, dessinés en dernier sur demande.
     collisions: Vec<Fixed>,
     pub hero: Option<Hero>,
@@ -161,6 +203,8 @@ struct Parser<'a> {
     solids: Vec<Solid>,
     doors: Vec<Door>,
     portals: Vec<Portal>,
+    items: Vec<Item>,
+    lights: Vec<Light>,
     skipped: HashMap<String, usize>,
 }
 
@@ -218,10 +262,6 @@ impl Parser<'_> {
 
     fn brush(&mut self, e: Node, layer: usize, position: (f32, f32)) -> Option<Piece> {
         self.brush_collision(e, position);
-        if child(e, "PolygonPoints").is_some() {
-            self.skip("brosse polygonale");
-            return None;
-        }
         let Some(texture) = text(e, "TextureName") else {
             self.skip("brosse sans texture");
             return None;
@@ -242,12 +282,45 @@ impl Parser<'_> {
             color,
             // Le plan GAME passe par GameObjectShader, brosses comprises.
             mode: if layer == GAME { Mode::Object } else { Mode::Plain },
-            shape: Shape::Area {
-                size: (number(e, "Width") * UNIT, number(e, "Height") * UNIT),
-                stretch: text(e, "Stretch") == Some("true"),
-                scale: text(e, "Scale").and_then(|t| t.parse().ok()).filter(|s| *s > 0.0).unwrap_or(1.0),
+            shape: {
+                let size = (number(e, "Width") * UNIT, number(e, "Height") * UNIT);
+                match child(e, "PolygonPoints") {
+                    Some(list) => Shape::Polygon {
+                        points: list.children().filter(|p| p.is_element()).map(|p| (number(p, "X") * UNIT, number(p, "Y") * UNIT)).collect(),
+                        size,
+                    },
+                    None => Shape::Area {
+                        size,
+                        stretch: text(e, "Stretch") == Some("true"),
+                        scale: text(e, "Scale").and_then(|t| t.parse().ok()).filter(|s| *s > 0.0).unwrap_or(1.0),
+                    },
+                }
             },
         })
+    }
+
+    fn named_color(&self, name: Option<&str>) -> Option<[f32; 3]> {
+        name.and_then(|n| self.brush_colors.get(n)).map(|c| [c[0], c[1], c[2]])
+    }
+
+    fn light_entity(&mut self, e: Node) {
+        let (Some(position), Some(info)) = (child(e, "Position"), child(e, "LightInfo")) else { return };
+        if text(e, "Disabled") == Some("true") || text(info, "IsOn") == Some("false") {
+            return;
+        }
+        let color = self.named_color(text(e, "LightColor")).or_else(|| child(info, "Color").map(|c| {
+            let [r, g, b, _] = rgba(c);
+            [r, g, b]
+        }));
+        self.lights.push(Light {
+            texture: format!("Lights/{}", text(e, "LightTextureName").unwrap_or("light")),
+            position: (number(position, "X") * UNIT, number(position, "Y") * UNIT),
+            rotation: number(info, "Angle"),
+            range: number(info, "Range") * UNIT,
+            color: color.unwrap_or([1.0; 3]),
+            intensity: text(info, "Intensity").and_then(|t| t.parse().ok()).unwrap_or(1.0),
+            additive: text(info, "m_additive") == Some("true") || text(info, "Additive") == Some("true"),
+        });
     }
 
     /// Renvoie les pièces d'un objet (avec sa texture centrale éventuelle) et SendToBack.
@@ -267,7 +340,26 @@ impl Parser<'_> {
         }
         let on = |name| text(e, name) == Some("true");
         let door = matches!(class.kind(), "DOOR" | "ACHERON_DOOR") && class.flag("Solid");
+        // Objet lumineux (feu, lampe) : la couleur nommée l'emporte sur celle de la classe.
+        let glows = text(e, "On") == Some("true") || class.flag("StartOn");
+        let light = class.text("LightInfo.TextureName").filter(|_| glows).map(|texture| {
+            let channel = |c| class.number(&format!("LightInfo.Color.{c}")).unwrap_or(255.0) / 255.0;
+            let range = Some(number(e, "LightRange")).filter(|r| *r > 0.0).or_else(|| class.number("LightInfo.Range"));
+            let named = text(e, "LightColor").or_else(|| class.text("LightColor"));
+            Light {
+                texture: texture.replace('\\', "/").replace("//", "/"),
+                position,
+                rotation: 0.0,
+                range: range.unwrap_or(1.0) * UNIT,
+                color: named.and_then(|n| self.brush_colors.get(n)).map_or_else(|| ["R", "G", "B"].map(channel), |c| [c[0], c[1], c[2]]),
+                intensity: class.number("LightInfo.Intensity").unwrap_or(1.0),
+                additive: false,
+            }
+        });
+        self.lights.extend(light);
         let side = class.flag("SideDoor");
+        // Lu ici : `class` n'est plus emprunté quand on ajoute les solides.
+        let display_name = class.text("Displayname").unwrap_or(classfile).to_string();
         let leads = match class.kind() {
             // Levels.cs : sans ToLevelname, Trigger donne le niveau.
             "LEVELDOOR" => text(e, "ToLevelname").or_else(|| text(e, "Trigger")).map(|t| Leads::Level(t.to_string())),
@@ -356,6 +448,7 @@ impl Parser<'_> {
         let send_to_back = class.flag("SendToBack") && layer == GAME;
         let (w, h) = (number(e, "Width"), number(e, "Height"));
         let flag = |name| text(e, name) == Some("true");
+        let wearable = equipment::slot(class.kind(), "", "").is_some() && layer == GAME;
         if door {
             let solid = self.solids.len();
             self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, Kind::Plain, false);
@@ -365,6 +458,12 @@ impl Parser<'_> {
                     self.doors.push(Door { id, solid, side, length: h, opening: false, risen: 0.0 });
                 }
             }
+        }
+        if wearable {
+            // Boîte englobante : les armes de râtelier sont couchées.
+            let (s, c) = rotation.sin_cos();
+            let size = ((c * w).abs() + (s * h).abs(), (s * w).abs() + (c * h).abs());
+            self.items.push(Item { id, classfile: classfile.to_string(), name: display_name, position, size });
         }
         if let Some(leads) = leads {
             self.portals.push(Portal {
@@ -401,6 +500,8 @@ impl Level {
             solids: Vec::new(),
             doors: Vec::new(),
             portals: Vec::new(),
+            items: Vec::new(),
+            lights: Vec::new(),
             skipped: HashMap::new(),
         };
 
@@ -427,8 +528,13 @@ impl Level {
                     position,
                     facing_left: text(e, "FacingLeft") == Some("true"),
                     size: (w, h),
+                    state: text(e, "State").unwrap_or("UP").to_string(),
                     skinfile: text(e, "Skinfile").filter(|t| !t.is_empty()).map(|t| t.replace('\\', "/")),
                 });
+                continue;
+            }
+            if kind == "Light" {
+                parser.light_entity(e);
                 continue;
             }
             if kind != "Brush" && kind != "GameObject" {
@@ -474,7 +580,11 @@ impl Level {
             if images.contains_key(&piece.texture) {
                 continue;
             }
-            let file = find(content, &format!("{}.xnb", piece.texture)).and_then(|p| fs::read(p).ok());
+            let file = find(content, &format!("{}.xnb", piece.texture)).and_then(|p| fs::read(p).ok()).or_else(|| {
+                // Repli : Content/Lights porte les mêmes noms que les halos de Content/Brushes.
+                let name = piece.texture.strip_prefix("Brushes/").filter(|n| n.starts_with("light"))?;
+                fs::read(find(content, &format!("Lights/{name}.xnb"))?).ok()
+            });
             let loaded = match file.map(|data| xnb::read_texture(&data)) {
                 Some(Ok(t)) => Some(t),
                 other => {
@@ -490,11 +600,24 @@ impl Level {
                 textures.push(t);
             }
         }
+        for light in &parser.lights {
+            if images.contains_key(&light.texture) {
+                continue;
+            }
+            let file = find(content, &format!("{}.xnb", light.texture)).and_then(|p| fs::read(p).ok());
+            match file.map(|data| xnb::read_texture(&data)) {
+                Some(Ok(t)) => {
+                    images.insert(light.texture.clone(), Image { index: textures.len(), centroid: (0.0, 0.0) });
+                    textures.push(t);
+                }
+                _ => *parser.skipped.entry(format!("texture introuvable {}", light.texture)).or_default() += 1,
+            }
+        }
         for piece in ordered.iter().filter(|p| !images.contains_key(&p.texture)) {
             *parser.skipped.entry(format!("texture introuvable {}", piece.texture)).or_default() += 1;
         }
         let mut skipped = parser.skipped;
-        let (actors, hero) = {
+        let (npcs, hero) = {
             actors::humans(content, placed, &parser.colors_xml, &mut textures, &mut |what| {
                 *skipped.entry(what).or_default() += 1;
             })
@@ -502,23 +625,39 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, actors, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals })
+        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items, lights: parser.lights })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
     pub fn open_door(&mut self, player: (f32, f32), body: (f32, f32)) -> bool {
-        for door in self.doors.iter_mut().filter(|d| !d.opening) {
-            let Some(piece) = self.pieces.iter().find(|p| p.id == door.id) else { continue };
-            let Shape::Area { size: (w, h), .. } = piece.shape else { continue };
+        let found = self.door_at(player, body);
+        if let Some((i, _)) = found {
+            self.doors[i].opening = true;
+        }
+        found.is_some()
+    }
+
+    /// Retire et renvoie l'arme ou le bouclier le plus proche que touche le joueur.
+    pub fn take_item(&mut self, player: (f32, f32), body: (f32, f32), accept: impl Fn(&Item) -> bool) -> Option<Item> {
+        let distance = |i: &Item| (i.position.0 - player.0).hypot(i.position.1 - player.1);
+        let index = (0..self.items.len())
+            .filter(|&i| doors::overlaps(player, body, self.items[i].position, self.items[i].size) && accept(&self.items[i]))
+            .min_by(|&a, &b| distance(&self.items[a]).total_cmp(&distance(&self.items[b])))?;
+        let item = self.items.remove(index);
+        self.pieces.retain(|p| p.id != item.id);
+        Some(item)
+    }
+
+    /// Centre (pixels) de la porte battante fermée que touche le joueur.
+    pub fn door_at(&self, player: (f32, f32), body: (f32, f32)) -> Option<(usize, (f32, f32))> {
+        self.doors.iter().enumerate().filter(|(_, d)| !d.opening).find_map(|(i, door)| {
+            let piece = self.pieces.iter().find(|p| p.id == door.id)?;
+            let Shape::Area { size: (w, h), .. } = piece.shape else { return None };
             let (s, c) = piece.rotation.sin_cos();
             // Boîte englobante de la porte, élargie d'une unité.
             let size = (((c * w).abs() + (s * h).abs()) / UNIT + 1.0, ((s * w).abs() + (c * h).abs()) / UNIT + 1.0);
-            if doors::overlaps(player, body, piece.position, size) {
-                door.opening = true;
-                return true;
-            }
-        }
-        false
+            doors::overlaps(player, body, piece.position, size).then_some((i, piece.position))
+        })
     }
 
     /// Fait avancer les portes : le solide se déplace, l'image se rétracte par le bas.
@@ -550,6 +689,11 @@ impl Level {
             Origin::Outline(x, y) => (image.centroid.0 + x, image.centroid.1 + y),
         };
         match piece.shape {
+            Shape::Polygon { ref points, .. } => {
+                let min = points.iter().fold((f32::MAX, f32::MAX), |m, p| (m.0.min(p.0), m.1.min(p.1)));
+                let max = points.iter().fold((f32::MIN, f32::MIN), |m, p| (m.0.max(p.0), m.1.max(p.1)));
+                (min, max, (1.0, 1.0))
+            }
             Shape::Area { size: (w, h), stretch, scale } => {
                 let tiles = if stretch { (1.0, 1.0) } else { (w / scale / tw, h / scale / th) };
                 ((-w / 2.0, -h / 2.0), (w / 2.0, h / 2.0), tiles)
@@ -570,7 +714,7 @@ impl Level {
     pub fn fit(&self, screen: (f32, f32)) -> Camera {
         let (mut min, mut max) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
         // Les grands aplats _full* masquent les abords : ils fausseraient le cadrage.
-        for p in self.pieces.iter().filter(|p| p.layer >= 4 && !p.texture.contains("/_full")) {
+        for p in self.pieces.iter().filter(|p| (4..=GAME).contains(&p.layer) && !p.texture.contains("/_full")) {
             let Some(image) = self.images.get(&p.texture) else { continue };
             let (a, b, _) = self.local_rect(p, image);
             let (s, c) = p.rotation.sin_cos();
@@ -590,12 +734,89 @@ impl Level {
     /// Triangles visibles à l'écran, avec l'indice de leur texture.
     /// `dynamic` : ce qui bouge (le joueur), dessiné en dernier.
     pub fn build(&self, camera: &Camera, screen: (f32, f32), collisions: bool, dynamic: &[Fixed]) -> Vec<(usize, [Vertex; 6])> {
+        let mut quads = self.layers(camera, screen, 0..=GAME);
+        let overlay = if collisions { &self.collisions[..] } else { &[] };
+        // Les collisions passent sous ce qui bouge.
+        for f in overlay.iter().chain(dynamic) {
+            let q = f.corners.map(|((x, y), (u, v))| Vertex {
+                position: [
+                    (x - camera.center.0) * camera.zoom * 2.0 / screen.0,
+                    -(y - camera.center.1) * camera.zoom * 2.0 / screen.1,
+                ],
+                uv: [u, v],
+                color: f.color,
+                mode: f.mode as u32,
+            });
+            quads.push((f.image, [q[0], q[1], q[2], q[2], q[1], q[3]]));
+        }
+        quads
+    }
+
+    /// Plan FULLBRIGHT, dessiné après l'éclairage.
+    pub fn fullbright(&self, camera: &Camera, screen: (f32, f32)) -> Vec<(usize, [Vertex; 6])> {
+        self.layers(camera, screen, FULLBRIGHT..=FULLBRIGHT)
+    }
+
+    pub fn lighting(&self, camera: &Camera, screen: (f32, f32)) -> Lighting {
+        let mut lighting = Lighting {
+            map: self.layers(camera, screen, LIGHTMAP..=LIGHTMAP),
+            additive: self.layers(camera, screen, LIGHTMAP_ADDITIVE..=LIGHTMAP_ADDITIVE),
+            ..Lighting::default()
+        };
+        for light in &self.lights {
+            let Some(image) = self.images.get(&light.texture) else { continue };
+            let (s, c) = light.rotation.sin_cos();
+            let [r, g, b] = light.color;
+            // PointLight_Light : la texture est élevée à la puissance 1 / intensité².
+            let exponent = 1.0 / light.intensity.max(0.05).powi(2);
+            let corner = |cx: f32, cy: f32| {
+                let (lx, ly) = ((cx * 2.0 - 1.0) * light.range, (cy * 2.0 - 1.0) * light.range);
+                let x = light.position.0 + lx * c - ly * s - camera.center.0;
+                let y = light.position.1 + lx * s + ly * c - camera.center.1;
+                Vertex {
+                    position: [x * camera.zoom * 2.0 / screen.0, -y * camera.zoom * 2.0 / screen.1],
+                    uv: [cx, cy],
+                    color: [r, g, b, exponent],
+                    mode: Mode::Light as u32,
+                }
+            };
+            let q = [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)];
+            let outside = |axis: usize, side: f32| q.iter().all(|v| v.position[axis] * side > 1.0);
+            if outside(0, 1.0) || outside(0, -1.0) || outside(1, 1.0) || outside(1, -1.0) {
+                continue;
+            }
+            let list = if light.additive { &mut lighting.additive_lights } else { &mut lighting.map_lights };
+            list.push((image.index, [q[0], q[1], q[2], q[2], q[1], q[3]]));
+        }
+        lighting
+    }
+
+    fn layers(&self, camera: &Camera, screen: (f32, f32), which: std::ops::RangeInclusive<usize>) -> Vec<(usize, [Vertex; 6])> {
         let mut quads = Vec::new();
-        for p in &self.pieces {
+        for p in self.pieces.iter().filter(|p| which.contains(&p.layer)) {
             let Some(image) = self.images.get(&p.texture) else { continue };
             let (a, b, tiles) = self.local_rect(p, image);
             let (s, c) = p.rotation.sin_cos();
             let parallax = 1.0 - LAYERS[p.layer].1;
+            if let Shape::Polygon { points, size } = &p.shape {
+                // TexturePolygon : triangles en éventail depuis le premier sommet.
+                let vertex = |&(lx, ly): &(f32, f32)| {
+                    let x = p.position.0 + lx * c - ly * s - camera.center.0 * parallax;
+                    let y = p.position.1 + lx * s + ly * c - camera.center.1 * parallax;
+                    Vertex {
+                        position: [x * camera.zoom * 2.0 / screen.0, -y * camera.zoom * 2.0 / screen.1],
+                        uv: [((lx + size.0 / 2.0) / size.0).abs(), ((ly + size.1 / 2.0) / size.1).abs()],
+                        color: p.color,
+                        mode: p.mode as u32,
+                    }
+                };
+                let corners: Vec<Vertex> = points.iter().map(vertex).collect();
+                for pair in corners.windows(2).skip(1) {
+                    let (a, b, d) = (corners[0], pair[0], pair[1]);
+                    quads.push((image.index, [a, b, d, d, d, d]));
+                }
+                continue;
+            }
             // cx et cy valent 0 ou 1 : les quatre coins.
             let corner = |cx: f32, cy: f32| {
                 let lx = a.0 + (b.0 - a.0) * cx;
@@ -617,19 +838,6 @@ impl Level {
             if !(outside(0, 1.0) || outside(0, -1.0) || outside(1, 1.0) || outside(1, -1.0)) {
                 quads.push((image.index, [q[0], q[1], q[2], q[2], q[1], q[3]]));
             }
-        }
-        let overlay = if collisions { &self.collisions[..] } else { &[] };
-        for f in self.actors.iter().chain(overlay).chain(dynamic) {
-            let q = f.corners.map(|((x, y), (u, v))| Vertex {
-                position: [
-                    (x - camera.center.0) * camera.zoom * 2.0 / screen.0,
-                    -(y - camera.center.1) * camera.zoom * 2.0 / screen.1,
-                ],
-                uv: [u, v],
-                color: f.color,
-                mode: f.mode as u32,
-            });
-            quads.push((f.image, [q[0], q[1], q[2], q[2], q[1], q[3]]));
         }
         quads
     }

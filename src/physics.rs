@@ -225,6 +225,8 @@ pub struct Body {
     crouching: Polygon,
     /// Contacts acceptés au pas précédent : (solide, impulsions normale et tangente).
     impulses: Vec<(usize, f32, f32)>,
+    /// Plateformes traversées : ignorées tant que le corps les recouvre.
+    dropped: Vec<usize>,
 }
 
 /// Contact vu après un pas : normale (vers le corps), premier point et solide.
@@ -253,6 +255,7 @@ impl Body {
             standing,
             crouching,
             impulses: vec![],
+            dropped: vec![],
         })
     }
 
@@ -285,21 +288,27 @@ impl Body {
         }
     }
 
-    fn contacts(&self, solids: &[Solid]) -> Vec<(usize, Manifold)> {
+    fn contacts(&mut self, solids: &[Solid]) -> Vec<(usize, Manifold)> {
         let shape = if self.crouched { &self.crouching } else { &self.standing };
         let body = shape.translated(self.position);
-        solids
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| {
-                let m = collide(&s.shape, &body)?;
-                // Farseer n'interroge le rappel qu'au début du contact.
-                let touching = self.impulses.iter().any(|c| c.0 == i);
-                // Bas + saut rompt les contacts des plateformes et des échelles.
-                let dropped = self.intent.jumping_down && matches!(s.kind, Kind::TopOnly | Kind::Ladder | Kind::VLadder { .. });
-                (!dropped && (touching || self.accepts(s, &m))).then_some((i, m))
-            })
-            .collect()
+        // Jugé avec la forme debout : s'accroupir ne doit pas faire oublier une plateforme.
+        let standing = self.standing.translated(self.position);
+        self.dropped.retain(|&i| solids.get(i).is_some_and(|s| collide(&s.shape, &standing).is_some()));
+        let mut found = Vec::new();
+        for (i, s) in solids.iter().enumerate() {
+            let Some(m) = collide(&s.shape, &body) else { continue };
+            // Bas + saut rompt les contacts des plateformes et des échelles.
+            let passable = matches!(s.kind, Kind::TopOnly | Kind::Ladder | Kind::VLadder { .. });
+            if passable && self.intent.jumping_down && !self.dropped.contains(&i) {
+                self.dropped.push(i);
+            }
+            // Farseer n'interroge le rappel qu'au début du contact.
+            let touching = self.impulses.iter().any(|c| c.0 == i);
+            if !self.dropped.contains(&i) && (touching || self.accepts(s, &m)) {
+                found.push((i, m));
+            }
+        }
+        found
     }
 
     /// Vrai si un des trois points au-dessus de la tête est dans un solide : on reste accroupi.
@@ -443,7 +452,8 @@ mod tests {
         assert!((body.position.1 - (9.75 - 3.625)).abs() < 0.05, "{:?}", body.position);
         // Bas + saut : on passe au travers jusqu'au sol.
         body.intent.jumping_down = true;
-        run(&mut body, &solids, 20);
+        // Un appui bref suffit : la plateforme reste ignorée tant qu'on la traverse.
+        run(&mut body, &solids, 1);
         body.intent.jumping_down = false;
         run(&mut body, &solids, 120);
         assert!((body.position.1 - (19.5 - 3.625)).abs() < 0.05, "{:?}", body.position);

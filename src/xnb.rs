@@ -9,6 +9,53 @@ pub struct Texture {
     pub rgba: Vec<u8>,
 }
 
+/// Décompresse DXT1, DXT3 ou DXT5 (BC1 à BC3).
+fn dxt(data: &[u8], width: usize, height: usize, kind: u8) -> Vec<u8> {
+    let mut out = vec![0; width * height * 4];
+    let size = if kind == 1 { 8 } else { 16 };
+    let across = width.div_ceil(4);
+    for (i, block) in data.chunks_exact(size).enumerate() {
+        let (bx, by) = (i % across * 4, i / across * 4);
+        let colors = &block[size - 8..];
+        let c0 = u16::from_le_bytes([colors[0], colors[1]]);
+        let c1 = u16::from_le_bytes([colors[2], colors[3]]);
+        let rgb = |c: u16| [u32::from(c >> 11) * 255 / 31, u32::from(c >> 5 & 63) * 255 / 63, u32::from(c & 31) * 255 / 31];
+        let (a, b) = (rgb(c0), rgb(c1));
+        let mix = |x: u32, y: u32| [0, 1, 2].map(|k| (a[k] * x + b[k] * y) / (x + y));
+        // En DXT1, c0 <= c1 donne une couleur moyenne et un pixel transparent.
+        let punch = kind == 1 && c0 <= c1;
+        let palette = if punch { [a, b, mix(1, 1), [0; 3]] } else { [a, b, mix(2, 1), mix(1, 2)] };
+        let indices = u32::from_le_bytes([colors[4], colors[5], colors[6], colors[7]]);
+        let alpha_bits = if kind == 1 { 0 } else { u64::from_le_bytes(block[..8].try_into().unwrap()) };
+        for p in 0..16 {
+            let (x, y) = (bx + p % 4, by + p / 4);
+            if x >= width || y >= height {
+                continue;
+            }
+            let index = (indices >> (2 * p) & 3) as usize;
+            let alpha = match kind {
+                3 => (alpha_bits >> (4 * p) & 15) as u32 * 17,
+                5 => {
+                    let (a0, a1) = (u32::from(block[0]), u32::from(block[1]));
+                    match (alpha_bits >> (16 + 3 * p) & 7) as u32 {
+                        0 => a0,
+                        1 => a1,
+                        n if a0 > a1 => ((8 - n) * a0 + (n - 1) * a1) / 7,
+                        6 => 0,
+                        7 => 255,
+                        n => ((6 - n) * a0 + (n - 1) * a1) / 5,
+                    }
+                }
+                _ if punch && index == 3 => 0,
+                _ => 255,
+            };
+            let [r, g, b] = palette[index];
+            out[(y * width + x) * 4..][..4].copy_from_slice(&[r as u8, g as u8, b as u8, alpha as u8]);
+        }
+    }
+    out
+}
+
 impl Texture {
     /// Copie le rectangle [x, y, largeur, hauteur], ou None s'il dépasse l'image.
     pub fn crop(&self, rect: [i32; 4]) -> Option<Texture> {
@@ -155,12 +202,19 @@ pub fn read_texture(file: &[u8]) -> io::Result<Texture> {
     let width = r.u32()?;
     let height = r.u32()?;
     let _mip_count = r.u32()?;
-    if format != 0 {
-        return Err(bad(format!("format de surface {format} non géré (seul Color l'est)")));
-    }
     let len = r.u32()? as usize; // premier niveau de mipmap seulement
-    if u64::from(width) * u64::from(height) * 4 != len as u64 {
-        return Err(bad("dimensions incohérentes"));
+    if width == 0 || height == 0 || width > 16384 || height > 16384 {
+        return Err(bad("dimensions de texture invalides"));
     }
-    Ok(Texture { width, height, rgba: r.bytes(len)?.to_vec() })
+    let data = r.bytes(len)?;
+    let (w, h) = (width as usize, height as usize);
+    let blocks = w.div_ceil(4) * h.div_ceil(4);
+    let rgba = match format {
+        0 if len == w * h * 4 => data.to_vec(),
+        4 if len == blocks * 8 => dxt(data, w, h, 1),
+        5 if len == blocks * 16 => dxt(data, w, h, 3),
+        6 if len == blocks * 16 => dxt(data, w, h, 5),
+        _ => return Err(bad(format!("format de surface {format} ou taille non gérés"))),
+    };
+    Ok(Texture { width, height, rgba })
 }
