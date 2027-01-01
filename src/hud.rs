@@ -180,7 +180,9 @@ impl Painter<'_> {
         if number {
             let (value, max) = (value.max(0.0) as i32, max as i32);
             let text = if value > max { format!("{value}/{max}") } else { value.to_string() };
-            self.text(&hud.medium, &text, x + 3.0, y + 8.0, WHITE);
+            // Petite police sur un petit écran (ScreenScale < 0,9).
+            let font = if self.screen.0 < 1728.0 { &hud.small } else { &hud.medium };
+            self.text(font, &text, x + 3.0, y + 8.0, WHITE);
         }
     }
 
@@ -311,8 +313,16 @@ impl Hud {
         let (_, height) = p.size("life-bar-box");
         let y = (screen.1 - height - MARGIN).floor();
         let max = fighter.max_health;
-        let x = (screen.0 / 2.0 - max.max(fighter.health) / 2.0).floor();
+        let (end, _) = p.size("life-bar-box-end");
+        let armored = fighter.armor > 1.0 || fighter.max_armor > 1.0;
+        let plates = fighter.max_armor.max(fighter.armor);
+        // Les deux barres, santé puis armure, restent centrées ensemble.
+        let x = (screen.0 / 2.0 - max.max(fighter.health) / 2.0 - if armored { (plates + end) / 2.0 } else { 0.0 }).floor();
         p.bar("life-bar", (x, y), max, fighter.health, RECHARGE_MAX.min(max), true);
+        if armored {
+            let at = x + max.max(fighter.health).floor() + end * 2.0 - 4.0;
+            p.bar("armor-bar", (at, y), fighter.max_armor, fighter.armor, 0.0, true);
+        }
         p.bar("stamina-bar", ((150.0 + 150.0 * scale + MARGIN).floor(), y), 100.0, fighter.stamina * 100.0, 0.0, false);
         self.nectars(&mut p, bag, x, y);
         self.potions(&mut p, fighter, screen);
@@ -459,6 +469,9 @@ impl Hud {
     fn sheet(&self, p: &mut Painter, panel: &Panel, offer: &Offer, article: &Article, catalog: &Catalog, bag: &Inventory, (x, y): (f32, f32)) {
         let Some((font, _)) = &self.medium else { return };
         let mut title = article.name.clone();
+        if article.ware.plate.is_some() && panel.desk == Desk::Buy {
+            title = format!("Upgrade to {title}");
+        }
         if offer.recipe {
             title += " Recipe";
         } else if let Some(n) = offer.amount.filter(|n| *n > 1 && panel.desk == Desk::Sell) {

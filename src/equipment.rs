@@ -3,6 +3,7 @@ use crate::character::find;
 use crate::combat::{Cover, Guard, Moves, Weapon};
 use crate::objects;
 use crate::shots::Ammo;
+use crate::skin::Skin;
 use crate::xnb::{self, Texture};
 use std::fs;
 use std::path::Path;
@@ -29,6 +30,8 @@ pub struct Equipment {
     pub missile: Option<(Ammo, Gear)>,
     /// Fiole ou outil tenu en main : attaquer s'en sert.
     pub tool: bool,
+    /// Armure : textures qui passent devant celles de l'apparence.
+    pub skin: Skin,
     /// Classe de l'arme, que lâche un adversaire tué.
     pub classfile: String,
 }

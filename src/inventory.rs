@@ -13,6 +13,40 @@ pub enum Tab {
     /// Ingrédients et crochets : ils ne se prennent pas en main.
     Misc,
     Shield,
+    /// Pièces d'armure : toutes celles possédées protègent, une par partie du corps se voit.
+    Armor,
+}
+
+/// ArmorType, dans l'ordre où l'habillage s'applique.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part {
+    Head,
+    Torso,
+    Arms,
+    Legs,
+}
+
+/// Pièce d'armure.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Plate {
+    pub part: Part,
+    /// ArmorLevel ; 0 : pièce rare, hors de la progression des marchands.
+    pub level: u32,
+    /// ArmorStatBoost.
+    pub boost: f32,
+}
+
+impl Plate {
+    fn read(class: &Class) -> Option<Plate> {
+        let part = match class.text("ArmorType")? {
+            "HEAD" => Part::Head,
+            "TORSO" => Part::Torso,
+            "ARMS" => Part::Arms,
+            "LEGS" => Part::Legs,
+            _ => return None,
+        };
+        Some(Plate { part, level: class.number("ArmorLevel").unwrap_or(0.0) as u32, boost: class.number("ArmorStatBoost").unwrap_or(0.0) })
+    }
 }
 
 /// PotionType, pour les fioles dont l'effet est porté.
@@ -41,6 +75,9 @@ pub struct Ware {
     pub cover: Option<Cover>,
     /// Fiole à effet, et sa durée en secondes.
     pub potion: Option<(Potion, f32)>,
+    /// ArmorAmount : ce que répare une trousse.
+    pub mend: f32,
+    pub plate: Option<Plate>,
 }
 
 /// Un chemin de classe, toujours avec des « / » simples.
@@ -67,6 +104,7 @@ fn tab(class: &Class) -> Option<Tab> {
         "BOMBS" => Some(Tab::Bombs),
         "ITEM" => Some(Tab::Item),
         "MISC" => Some(Tab::Misc),
+        "ARMOR" => Plate::read(class).map(|_| Tab::Armor),
         _ => None,
     }
 }
@@ -100,6 +138,8 @@ impl Ware {
             heal: class.number("HealthAmount").unwrap_or(0.0),
             cover: Cover::read(&class),
             potion: potion(&class),
+            mend: class.number("ArmorAmount").unwrap_or(0.0),
+            plate: Plate::read(&class),
             classfile,
         };
         Some((ware, 1))
@@ -119,6 +159,8 @@ impl Ware {
             heal: 0.0,
             cover: None,
             potion: None,
+            mend: 0.0,
+            plate: None,
         }
     }
 
@@ -165,12 +207,14 @@ pub struct Inventory {
     shield: usize,
     /// Dernière arme de corps à corps tenue, à reprendre ensuite.
     melee: String,
+    /// Classes des pièces d'armure visibles (CurrentArmor), une par partie du corps.
+    worn: [Option<String>; 4],
 }
 
 impl Default for Inventory {
     fn default() -> Self {
         let fists = |tab| Stack { ware: Ware::fists(tab), strengths: vec![0.0] };
-        Inventory { stacks: vec![fists(Tab::Weapon), fists(Tab::Shield)], weapon: 0, shield: 1, melee: String::new() }
+        Inventory { stacks: vec![fists(Tab::Weapon), fists(Tab::Shield)], weapon: 0, shield: 1, melee: String::new(), worn: Default::default() }
     }
 }
 
@@ -215,6 +259,28 @@ impl Inventory {
         self.find(classfile).map_or(0, |i| self.stacks[i].count())
     }
 
+    /// MaxArmor : la somme de toutes les pièces possédées, anciennes comprises.
+    pub fn max_armor(&self) -> f32 {
+        self.stacks.iter().filter_map(|s| s.ware.plate.as_ref()).map(|p| p.boost).fold(0.0, |a, b| a + b)
+    }
+
+    /// Plus haut niveau possédé pour cette partie du corps.
+    pub fn armor_level(&self, part: Part) -> u32 {
+        self.stacks.iter().filter_map(|s| s.ware.plate.as_ref()).filter(|p| p.part == part).map(|p| p.level).max().unwrap_or(0)
+    }
+
+    pub fn worn(&self) -> impl Iterator<Item = &str> {
+        self.worn.iter().flatten().map(String::as_str)
+    }
+
+    /// Montre cette pièce plutôt qu'une autre ; la protection ne change pas.
+    pub fn wear(&mut self, classfile: &str) {
+        let part = self.find(classfile).and_then(|i| self.stacks[i].ware.plate.as_ref()).map(|p| p.part);
+        if let Some(part) = part {
+            self.worn[part as usize] = Some(classfile.to_string());
+        }
+    }
+
     /// Retire `n` exemplaires, vendus ou consommés.
     pub fn remove(&mut self, classfile: &str, n: usize) {
         for _ in 0..n {
@@ -228,6 +294,9 @@ impl Inventory {
     pub fn add(&mut self, ware: Ware, count: usize) {
         let (weapon, shield) = (self.weapon().ware.classfile.clone(), self.shield().ware.classfile.clone());
         let held = self.current();
+        if let Some(plate) = &ware.plate {
+            self.worn[plate.part as usize] = Some(ware.classfile.clone());
+        }
         let i = self.find(&ware.classfile).unwrap_or_else(|| {
             self.stacks.push(Stack { ware: ware.clone(), strengths: vec![] });
             self.stacks.len() - 1
@@ -387,6 +456,21 @@ mod tests {
     fn ware(name: &str, tab: Tab, max: usize, strength: f32, weight: i32) -> Ware {
         let cover = (tab == Tab::Shield).then_some(Cover::Medium);
         Ware { classfile: name.into(), name: name.into(), plural: format!("{name}s"), tab, max, strength, weight, hands: false, cover, ..Ware::fists(tab) }
+    }
+
+    #[test]
+    fn armures() {
+        let plate = |name: &str, part, level| Ware { plate: Some(Plate { part, level, boost: 10.0 }), ..ware(name, Tab::Armor, 1, 0.0, 0) };
+        let mut bag = Inventory::default();
+        bag.add(plate("tunique", Part::Torso, 1), 1);
+        bag.add(plate("cuirasse", Part::Torso, 2), 1);
+        bag.add(plate("casque", Part::Head, 1), 1);
+        // Chaque pièce compte, la dernière se voit.
+        assert_eq!((bag.max_armor(), bag.armor_level(Part::Torso), bag.armor_level(Part::Legs)), (30.0, 2, 0));
+        assert_eq!(bag.worn().collect::<Vec<_>>(), ["casque", "cuirasse"]);
+        bag.wear("tunique");
+        assert_eq!(bag.worn().collect::<Vec<_>>(), ["casque", "tunique"]);
+        assert!(!bag.accepts(&plate("casque", Part::Head, 1)) && bag.weapon().ware.hands);
     }
 
     #[test]

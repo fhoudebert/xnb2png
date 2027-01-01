@@ -37,9 +37,9 @@ appuyer sur J ou I lui rend la visée. Flèches ou WASD (ZQSD sur un clavier fra
 Espace pour sauter, Bas pour s’accroupir, Haut et Bas pour escalader, Bas + Espace pour
 descendre d’une plateforme, E pour ouvrir une porte, changer de niveau ou ramasser un objet, J pour frapper
 (le coup part dès qu’il est chargé ; Haut ou Bas l’orientent), K pour lever le bouclier, 1 pour changer d’arme,
-Q de bouclier, F pour boire un nectar. 2 prend les flèches et javelots, 3 les bombes : tenir J pour viser (Haut et Bas
+Q de bouclier, F pour boire un nectar (ou réparer l’armure, sans nectar ou en pleine santé). 2 prend les flèches et javelots, 3 les bombes : tenir J pour viser (Haut et Bas
 règlent l’angle, un pointillé montre le trajet), relâcher pour tirer. I lance l’arme de corps à corps tenue ; E la reprend. 4 prend une fiole, attaquer la boit. E parle aux marchands et
-ouvre les coffres (avec un crochet s’ils sont verrouillés, comme les passages) ; C ouvre la fabrication. `--weapon Weapons/doru --shield Shields/Hoplon` équipe le joueur au départ,
+ouvre les coffres (avec un crochet s’ils sont verrouillés, comme les passages) ; C ouvre la fabrication, V le choix des pièces d’armure visibles. `--weapon Weapons/doru --shield Shields/Hoplon` équipe le joueur au départ,
 `--item Weapons/bomb:3` (répétable) ajoute des objets à l’inventaire,
 `--coins 200` remplit la bourse, `--recipe Weapons/bomb` (répétable) apprend une recette,
 `--at 669,-287` le place ailleurs, `--hostile` rend agressifs tous les personnages armés. La physique (src/physics.rs) reprend la partie de Farseer utile à un
@@ -57,7 +57,7 @@ src/crowd.rs : les adversaires approchent à pied, parent et frappent ; ceux que
 répliquent seulement. src/inventory.rs et src/hud.rs : ramassage, piles, barres et cases de packed_UI_dict.
 À la mort du joueur, le niveau reprend au bout de trois secondes avec l’inventaire de l’entrée.
 
-Simplifié ou absent : chute par animation (death-quick) au lieu du corps articulé, pas de mise à terre, d’armure, de
+Simplifié ou absent : chute par animation (death-quick) au lieu du corps articulé, pas de mise à terre ni de
 coup de bouclier (les potions autres que le nectar se ramassent mais ne servent pas), pas de
 butin, de particules ni de sons.
 
@@ -76,12 +76,20 @@ haut et bas ou la souris pour choisir, Entrée, E ou clic pour valider, Tab pour
 fermer. On sait faire le nectar dès le départ. src/loot.rs reprend Settings/ItemDrops.xml : caisses, vases, coffres et
 adversaires tués donnent pièces, armes et ingrédients. Une caisse brisée fait tomber celles qu’elle portait.
 Fioles : vigueur (dégâts doublés), alacrité (gestes plus rapides) et égide (invulnérable).
-Grisés, car leur effet n’est pas porté : feu grégeois, pièges, mines, invocations, fioles de lumière et d’ombre, trousse
-de réparation. Absents : armures, améliorations d’armes, marché noir, cadeaux des dieux, dialogues des marchands.
+Grisés, car leur effet n’est pas porté : feu grégeois, pièges, mines, invocations, fioles de lumière et d’ombre.
+Absents : améliorations d’armes, marché noir, cadeaux des dieux, dialogues des marchands.
 Un coffre ou une caisse se remplit de nouveau quand on revient dans le niveau ; le crochetage est immédiat.
 
+## Armures
+Comme dans InventoryFunc.cs, chaque pièce acquise (tête, torse, bras, jambes) ajoute ses points au total, même quand une
+meilleure la remplace à l’image. L’armure encaisse les coups avant la santé, ne remonte pas seule, et se répare avec les
+morceaux que lâchent les adversaires ou une trousse. Les armuriers proposent pour chaque partie du corps le niveau
+suivant (1 au village, 4 à l’Agora, tous à l’Acropole) ; les coffres peuvent en contenir, pièces rares comprises.
+L’habillage vient de Content/Skins/Armor. `--item Armor/torso-bronze` en donne une au départ.
+Absents : armure des adversaires (toujours nulle dans les fiches), bonus des symboles.
+
 ## Reste à faire
-Animaux, armures et améliorations, reste de l’IA, éclats des objets cassés, cordes, portes battantes verrouillées et portes scellées, état des portes conservé d’un niveau à l’autre, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Animaux, améliorations d’armes, reste de l’IA, éclats des objets cassés, cordes, portes battantes verrouillées et portes scellées, état des portes conservé d’un niveau à l’autre, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,

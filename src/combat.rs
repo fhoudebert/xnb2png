@@ -289,6 +289,11 @@ pub struct Fighter<'a> {
     aim: f32,
     /// Inclinaison du torse, qui suit la visée.
     tilt: f32,
+    /// Points d'armure, entamés avant la santé, et leur plafond.
+    pub armor: f32,
+    pub max_armor: f32,
+    /// Geste en cours quand il se sert d'un objet.
+    gesture: &'static str,
     /// Inclinaison propre à la tête.
     nod: f32,
     /// Fin d'effet de chaque fiole : vigueur, alacrité, égide (ordre de Potion).
@@ -340,6 +345,9 @@ impl<'a> Fighter<'a> {
             throwing: false,
             aim: 0.0,
             tilt: 0.0,
+            armor: 0.0,
+            max_armor: 0.0,
+            gesture: "torso-item-drink",
             nod: 0.0,
             potions: [0.0; 3],
             loosed: None,
@@ -414,13 +422,20 @@ impl<'a> Fighter<'a> {
         if self.under(Potion::Power) { (2.0, 3.0) } else { (1.0, 1.0) }
     }
 
-    /// Porte une fiole à la bouche ; false si les mains sont prises.
-    pub fn sip(&mut self) -> bool {
+    /// Se sert de ce qu'il tient (UseAnimation) ; false si les mains sont prises.
+    pub fn handle(&mut self, gesture: &'static str) -> bool {
         let free = self.alive() && !self.busy() && self.drink_until <= self.time;
         if free {
-            self.drink_until = self.time + self.moves.duration("torso-item-drink");
+            self.gesture = gesture;
+            self.drink_until = self.time + self.moves.duration(gesture);
         }
         free
+    }
+
+    /// Possède désormais `max` points d'armure au plus ; une pièce neuve arrive entière.
+    pub fn outfit(&mut self, max: f32) {
+        self.armor += (max - self.max_armor).max(0.0);
+        self.max_armor = max;
     }
 
     /// CFunc.ResetFiring.
@@ -434,10 +449,9 @@ impl<'a> Fighter<'a> {
 
     /// Boit un nectar ; false si les mains sont prises.
     pub fn drink(&mut self, heal: f32) -> bool {
-        if !self.alive() || self.busy() || self.drink_until > self.time || self.health >= self.max_health {
+        if self.health >= self.max_health || !self.handle("torso-item-drink") {
             return false;
         }
-        self.drink_until = self.time + self.moves.duration("torso-item-drink");
         self.health += heal;
         self.shown = 1.0;
         true
@@ -460,6 +474,11 @@ impl<'a> Fighter<'a> {
         }
         if self.next_health < self.time && self.health < RECHARGE_MAX.min(self.max_health) {
             self.health += self.recharge;
+        }
+        // Ce qui dépasse le plafond s'effrite peu à peu.
+        let excess = self.armor - self.max_armor;
+        if excess >= 1.0 {
+            self.armor -= if excess > 30.0 { excess * 0.00075 } else { 0.025 };
         }
         if self.health >= 5.0 {
             self.escape = None;
@@ -532,7 +551,7 @@ impl<'a> Fighter<'a> {
         let (wanted, duration) = if stunned {
             (self.moves.find("torso-blockstun"), 0.1)
         } else if drinking {
-            (self.moves.find("torso-item-drink"), 0.1)
+            (self.moves.find(self.gesture), 0.1)
         } else if shielding {
             (self.moves.find("torso-shield-block"), 0.1)
         } else if self.charge > 0.0 {
@@ -660,7 +679,16 @@ impl<'a> Fighter<'a> {
         if damage > 5.0 && interrupts && flinch {
             self.interrupt();
         }
-        self.health -= damage;
+        if self.armor > 1.0 {
+            // L'armure encaisse tout ; seul le reste du coup qui la perce touche la santé.
+            self.armor -= damage;
+            if self.armor < 1.0 {
+                self.health += self.armor - 1.0;
+                self.armor = 0.0;
+            }
+        } else {
+            self.health -= damage;
+        }
         // EscapeDeath : le joueur à bout de forces a deux secondes de sursis.
         if player && self.health <= 1.0 && *self.escape.get_or_insert(self.time) > self.time - 2.0 {
             self.health = 1.0;

@@ -1,14 +1,16 @@
 //! Boutiques, vente et fabrication (UpdateItemBuy et DrawItemInfo d'ApotheonGame.cs, CraftScreen.cs).
-use crate::inventory::{self, Inventory, Ware};
+use crate::character::find;
+use crate::inventory::{self, Inventory, Plate, Ware};
 use crate::objects::{self, Class};
 use std::collections::HashMap;
+use std::fs;
 use std::path::Path;
 
 /// Objets vendus ou fabriqués dans le jeu, mais dont l'effet n'est pas encore porté.
-const UNPORTED: [&str; 13] = [
+const UNPORTED: [&str; 12] = [
     "Weapons/bomb-oil", "Weapons/snakebite", "Weapons/caltrop", "Weapons/mineblast", "Weapons/sentry-trap", "Weapons/rare-summon-wolf",
     "Weapons/rare-summon-hawk", "Weapons/rare-summon-avenger", "Consumables/PotionSunlight", "Consumables/PotionInvisible",
-    "Consumables/PotionFly", "Consumables/repair-hammer", "Consumables/DionysusWine",
+    "Consumables/PotionFly", "Consumables/DionysusWine",
 ];
 /// Recettes visibles à la fois (CraftScreen).
 const ROWS: usize = 10;
@@ -48,10 +50,13 @@ impl Article {
         let (ware, count) = Ware::load(content, &classfile)?;
         let ammo = class.text("AmmoClassfile").and_then(|c| objects::load_class(content, &inventory::path(c)));
         let n = |name: &str| class.number(name).unwrap_or(0.0) as i32;
-        let price = n("Price");
+        let price = match &ware.plate {
+            Some(plate) if n("Price") == 0 => plate_price(plate),
+            _ => n("Price"),
+        };
         // Classes.cs : une recette sans prix vaut deux fois l'objet.
         let recipe_price = if n("RecipePrice") > 0 { n("RecipePrice") } else { price * 2 };
-        let resale = (price >= 3 && !class.flag("NoSell") && !class.flag("NoWeapon")).then(|| if n("SellPrice") > 0 { n("SellPrice") } else { price / 2 });
+        let resale = (price >= 3 && ware.plate.is_none() && !class.flag("NoSell") && !class.flag("NoWeapon")).then(|| if n("SellPrice") > 0 { n("SellPrice") } else { price / 2 });
         let name = class.text("Displayname").unwrap_or(&classfile).to_string();
         let icon = class.text("HudTextureName").unwrap_or("").to_string();
         Some(Article {
@@ -72,12 +77,21 @@ impl Article {
     }
 }
 
+/// Classes.cs : le prix d'une pièce d'armure vient de son niveau.
+fn plate_price(plate: &Plate) -> i32 {
+    let level = plate.level as f32;
+    (if plate.level == 1 { plate.boost } else { level * level * plate.boost * 0.6 }) as i32
+}
+
 /// Qualités de DrawItemInfo, dans le même ordre.
 fn facts(class: &Class) -> Vec<String> {
     let n = |name: &str| class.number(name).unwrap_or(0.0);
     let mut out = Vec::new();
     if n("PotionTime") > 0.0 {
         out.push(format!("-Lasts for {} seconds.", n("PotionTime")));
+    }
+    if n("ArmorAmount") > 0.0 {
+        out.push(format!("-Repairs {} armour.", n("ArmorAmount")));
     }
     if n("HealthAmount") > 0.0 {
         out.push(format!("-Restores {} health.", n("HealthAmount")));
@@ -89,7 +103,19 @@ fn facts(class: &Class) -> Vec<String> {
     if max > 1.0 && max < 99.0 {
         out.push(format!("-{max} max"));
     }
+    if let (Some(part), true) = (class.text("ArmorType"), n("ArmorLevel") > 0.0) {
+        out.push(format!("-{}{} Level {}", &part[..1], part[1..].to_lowercase(), n("ArmorLevel")));
+    }
+    if n("ArmorStatBoost") > 0.0 {
+        out.push(format!("-Armour: +{}", n("ArmorStatBoost")));
+    }
     out
+}
+
+/// Classes de Content/GameObjects/Armor.
+pub fn armors(content: &Path) -> Vec<String> {
+    let files = find(content, "GameObjects/Armor").and_then(|dir| fs::read_dir(dir).ok()).into_iter().flatten().flatten();
+    files.map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "xml")).filter_map(|p| Some(format!("Armor/{}", p.file_stem()?.to_str()?))).collect()
 }
 
 /// Articles déjà lus. None : la classe ne se porte pas (clés, symboles...).
@@ -111,6 +137,22 @@ impl Catalog {
             }
         }
         self.get(&classfile).is_some()
+    }
+
+    /// Lit toutes les pièces d'armure du jeu.
+    pub fn learn_armors(&mut self, content: &Path) {
+        for name in armors(content) {
+            self.learn(content, &name);
+        }
+    }
+
+    /// GetArmorList : pour chaque partie du corps, la prochaine pièce à acquérir, jusqu'au niveau `most`.
+    pub fn next_armors(&self, bag: &Inventory, most: u32) -> Vec<Offer> {
+        let plates = self.known.values().flatten().filter_map(|a| Some((a, a.ware.plate.as_ref()?)));
+        let open: Vec<(&Article, &Plate)> = plates.filter(|(_, p)| p.level > bag.armor_level(p.part) && p.level <= most).collect();
+        let mut next: Vec<&(&Article, &Plate)> = open.iter().filter(|(_, p)| !open.iter().any(|(_, q)| q.part == p.part && q.level < p.level)).collect();
+        next.sort_by_key(|(_, p)| p.part as usize);
+        next.into_iter().map(|(a, _)| Offer { classfile: a.ware.classfile.clone(), amount: Some(1), recipe: false }).collect()
     }
 
     pub fn get(&self, classfile: &str) -> Option<&Article> {
@@ -154,6 +196,8 @@ pub enum Desk {
     Craft,
     /// Coffre ouvert : on prend sans payer.
     Chest,
+    /// Pièces d'armure possédées : on choisit celles qui se voient.
+    Wear,
 }
 
 /// Liste ouverte à l'écran : le joueur y choisit au lieu de bouger.
@@ -189,6 +233,12 @@ impl Panel {
         Panel::new(Desk::Craft, offers, 0)
     }
 
+    pub fn wardrobe(bag: &Inventory) -> Self {
+        let mut owned: Vec<(&Plate, &Ware)> = bag.stacks.iter().filter_map(|s| Some((s.ware.plate.as_ref()?, &s.ware))).collect();
+        owned.sort_by_key(|(p, _)| (p.part as usize, p.level));
+        Panel::new(Desk::Wear, owned.into_iter().map(|(_, w)| Offer { classfile: w.classfile.clone(), amount: None, recipe: false }).collect(), 0)
+    }
+
     /// Ce que le joueur peut vendre, du plus cher au moins cher.
     pub fn sell(bag: &Inventory, catalog: &Catalog, owner: usize) -> Self {
         let sold = bag.stacks.iter().filter(|s| catalog.get(&s.ware.classfile).is_some_and(|a| a.resale.is_some()));
@@ -220,7 +270,7 @@ impl Panel {
             Desk::Buy if offer.recipe => Some(article.recipe_price),
             Desk::Buy => Some(article.price),
             Desk::Sell => article.resale,
-            Desk::Craft | Desk::Chest => None,
+            Desk::Craft | Desk::Chest | Desk::Wear => None,
         }
     }
 
@@ -231,6 +281,7 @@ impl Panel {
             Desk::Buy => !article.unported && self.price(offer, catalog).is_some_and(|p| p <= purse.coins),
             Desk::Craft => !article.unported && article.needs.iter().all(|(name, n)| bag.count(name) >= *n),
             Desk::Sell | Desk::Chest => true,
+            Desk::Wear => bag.worn().any(|w| w == offer.classfile),
         }
     }
 
@@ -242,10 +293,15 @@ impl Panel {
         if article.unported && self.desk != Desk::Sell {
             return Some(refused(format!("{} : effet pas encore porté", article.name)));
         }
+        if self.desk == Desk::Wear {
+            bag.wear(&offer.classfile);
+            return Some(Deal { text: article.name.clone(), done: true });
+        }
         if self.desk != Desk::Sell && !offer.recipe && !bag.has_room(&article.ware) {
             return Some(refused(format!("Max {} {}", article.ware.max.max(1), article.ware.plural)));
         }
         let text = match self.desk {
+            Desk::Wear => String::new(),
             Desk::Sell => {
                 bag.remove(&offer.classfile, 1);
                 purse.coins += price;
@@ -297,7 +353,7 @@ pub fn stock(offers: &[Offer], catalog: &Catalog, purse: &Purse) -> Vec<Offer> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inventory::Tab;
+    use crate::inventory::{Part, Tab};
 
     fn article(name: &str, tab: Tab, max: usize, price: i32, needs: &[(&str, usize)]) -> Article {
         let ware = Ware::simple(name, tab, max);
@@ -361,6 +417,27 @@ mod tests {
         // Il manque une huile : rien n'est consommé.
         assert!(!bench.choose(&catalog, &mut bag, &mut purse).unwrap().done);
         assert_eq!((bag.count("encens"), bag.count("huile")), (1, 1));
+    }
+
+    #[test]
+    fn prochaines_armures() {
+        let plate = |name: &str, part, level| {
+            let mut a = article(name, Tab::Armor, 1, 0, &[]);
+            a.ware.plate = Some(Plate { part, level, boost: 10.0 });
+            (name.to_string(), Some(a))
+        };
+        let known = [plate("t1", Part::Torso, 1), plate("t2", Part::Torso, 2), plate("t5", Part::Torso, 5), plate("h1", Part::Head, 1), plate("rare", Part::Head, 0)];
+        let (catalog, mut bag) = (Catalog { known: known.into_iter().collect() }, Inventory::default());
+        let names = |bag: &Inventory| catalog.next_armors(bag, 4).into_iter().map(|o| o.classfile).collect::<Vec<_>>();
+        assert_eq!(names(&bag), ["h1", "t1"]);
+        for name in ["t1", "rare"] {
+            bag.add(catalog.get(name).unwrap().ware.clone(), 1);
+        }
+        assert_eq!(names(&bag), ["h1", "t2"]);
+        bag.add(catalog.get("t2").unwrap().ware.clone(), 1);
+        // Le niveau 5 dépasse ce que vend ce marchand.
+        assert_eq!(names(&bag), ["h1"]);
+        assert_eq!([1, 2, 8].map(|level| plate_price(&Plate { part: Part::Torso, level, boost: 10.0 })), [10, 24, 384]);
     }
 
     #[test]
