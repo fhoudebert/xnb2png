@@ -260,6 +260,18 @@ pub struct Inventory {
     worn: [Option<String>; 4],
 }
 
+/// Un inventaire réduit aux noms de classe, pour l'enregistrer.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Pack {
+    /// Classe et solidité de chaque exemplaire, sans les poings.
+    pub stacks: Vec<(String, Vec<f32>)>,
+    /// Classes en main ; vides : les poings.
+    pub weapon: String,
+    pub shield: String,
+    pub melee: String,
+    pub worn: Vec<String>,
+}
+
 impl Default for Inventory {
     fn default() -> Self {
         let fists = |tab| Stack { ware: Ware::fists(tab), strengths: vec![0.0] };
@@ -274,6 +286,38 @@ impl Inventory {
 
     pub fn shield(&self) -> &Stack {
         &self.stacks[self.shield]
+    }
+
+    pub fn pack(&self) -> Pack {
+        Pack {
+            stacks: self.stacks.iter().filter(|s| !s.ware.hands).map(|s| (s.ware.classfile.clone(), s.strengths.clone())).collect(),
+            weapon: self.weapon().ware.classfile.clone(),
+            shield: self.shield().ware.classfile.clone(),
+            melee: self.melee.clone(),
+            worn: self.worn().map(str::to_string).collect(),
+        }
+    }
+
+    /// Refait l'inventaire ; un objet dont la fiche a disparu est laissé de côté.
+    pub fn unpack(pack: &Pack, load: impl Fn(&str) -> Option<Ware>) -> Inventory {
+        let mut bag = Inventory::default();
+        let known = pack.stacks.iter().filter(|(_, strengths)| !strengths.is_empty());
+        bag.stacks.extend(known.filter_map(|(c, strengths)| Some(Stack { ware: load(c)?, strengths: strengths.clone() })));
+        bag.sort();
+        let tab = bag.find(&pack.weapon).map_or(Tab::Weapon, |i| bag.stacks[i].ware.tab);
+        bag.melee.clone_from(&pack.melee);
+        (bag.weapon, bag.shield) = (bag.locate(&pack.weapon, tab), bag.locate(&pack.shield, Tab::Shield));
+        for classfile in &pack.worn {
+            bag.wear(classfile);
+        }
+        bag
+    }
+
+    fn sort(&mut self) {
+        self.stacks.sort_by(|a, b| {
+            let key = |s: &Stack| (s.ware.tab, !s.ware.hands, s.ware.weight);
+            key(a).cmp(&key(b)).then_with(|| a.ware.name.cmp(&b.ware.name))
+        });
     }
 
     /// Piles d'une case, et le rang de celle qui est choisie.
@@ -367,10 +411,7 @@ impl Inventory {
                 *worn = worn.max(ware.strength);
             }
         }
-        self.stacks.sort_by(|a, b| {
-            let key = |s: &Stack| (s.ware.tab, !s.ware.hands, s.ware.weight);
-            key(a).cmp(&key(b)).then_with(|| a.ware.name.cmp(&b.ware.name))
-        });
+        self.sort();
         // À mains nues, on prend aussitôt en main ce que l'on ramasse. Un meilleur bouclier aussi.
         let takes = weapon.is_empty() && ware.tab == Tab::Weapon;
         if takes {

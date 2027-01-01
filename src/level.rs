@@ -934,6 +934,7 @@ impl Level {
         memory.chests.extend(self.chests.iter().filter_map(|c| Some((c.id, c.contents.clone()?))));
         memory.sunk = self.crates.iter().filter(|c| c.sunk > 0.0).map(|c| (c.id, c.sunk)).collect();
         memory.left.clear();
+        memory.stocks.clear();
         memory
     }
 

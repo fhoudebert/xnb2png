@@ -110,6 +110,11 @@ pub struct Play<'a> {
 }
 
 impl<'a> Play<'a> {
+    /// Reprend une partie enregistrée accroupi, peut-être sous un plafond bas.
+    pub fn crouch(&mut self) {
+        (self.on_ground, self.body.crouched) = (true, true);
+    }
+
     pub fn new(hero: &'a Hero) -> Option<Self> {
         let s = &hero.spawn;
         let position = (s.position.0 / UNIT, s.position.1 / UNIT);

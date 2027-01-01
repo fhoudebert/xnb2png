@@ -253,10 +253,10 @@ impl Shots {
         self.list.remove(i).launch.ware
     }
 
-    /// Traits encore entiers, plantés ou posés dans le niveau.
+    /// Traits encore entiers ; ceux qui volent tomberont là.
     pub fn left(&self) -> impl Iterator<Item = Left> + '_ {
-        let resting = self.list.iter().filter(|s| s.until == f32::MAX && matches!(s.state, State::Resting));
-        resting.filter_map(|s| s.launch.ware.as_ref().map(|(w, strength)| Left { classfile: w.classfile.clone(), position: s.position, strength: Some(*strength), rotation: s.rotation, resting: true }))
+        let whole = self.list.iter().filter(|s| s.until == f32::MAX && s.launch.ammo.explosion.is_none() && !matches!(s.state, State::Carried(..)));
+        whole.filter_map(|s| s.launch.ware.as_ref().map(|(w, strength)| Left { classfile: w.classfile.clone(), position: s.position, strength: Some(*strength), rotation: s.rotation, resting: matches!(s.state, State::Resting) }))
     }
 
     fn reach(&self, position: Vec2, size: Vec2, accepts: impl Fn(&Ware) -> bool) -> Option<usize> {
