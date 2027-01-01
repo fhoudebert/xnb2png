@@ -2,6 +2,7 @@
 //! (OFunc.DrawGameObject) de Content/Levels/<nom>.xml.
 use crate::actors::{self, Fixed, Hero, Npc, Outline, Placed};
 use crate::loot::Spill;
+use crate::memory::Memory;
 use crate::physics::{support, Kind, Polygon, Solid, Vec2, GRAVITY};
 use crate::character::{find, player_color};
 use crate::doors::{self, Door, Leads, Portal};
@@ -11,7 +12,7 @@ use crate::scene::{Mode, Vertex};
 use crate::tdict::{self, Bounds};
 use crate::xnb::{self, Texture};
 use roxmltree::{Document, Node};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fs;
 use std::path::Path;
@@ -111,6 +112,8 @@ struct Crate {
     fixed: bool,
     /// Vitesse de chute, s'il a perdu son appui.
     fall: Option<f32>,
+    /// Descente depuis sa place d'origine, en unités.
+    sunk: f32,
 }
 
 impl Chest {
@@ -165,6 +168,10 @@ pub struct Level {
     lights: Vec<Light>,
     flashes: Vec<Flash>,
     walls: Vec<Wall>,
+    /// Ce qui a changé, visites précédentes comprises.
+    memory: Memory,
+    /// Entités à Respawn ou Reset : elles reviennent à chaque visite.
+    fleeting: HashSet<i32>,
     crates: Vec<Crate>,
     pub chests: Vec<Chest>,
     /// Ce qui s'est brisé depuis la dernière lecture.
@@ -303,6 +310,7 @@ struct Parser<'a> {
     items: Vec<Item>,
     lights: Vec<Light>,
     walls: Vec<Wall>,
+    fleeting: HashSet<i32>,
     crates: Vec<Crate>,
     chests: Vec<Chest>,
     skipped: HashMap<String, usize>,
@@ -579,7 +587,7 @@ impl Parser<'_> {
                 always: class.drops.clone(),
             };
             let toughness = class.number("BodyTotalStength").filter(|n| *n > 0.0).unwrap_or(w * h * 25.0);
-            self.crates.push(Crate { id, zone, center, half: (bounds.0 / 2.0, bounds.1 / 2.0), toughness, spill, fixed: class.flag("Static") || class.flag("Rope"), fall: None });
+            self.crates.push(Crate { id, zone, center, half: (bounds.0 / 2.0, bounds.1 / 2.0), toughness, spill, fixed: class.flag("Static") || class.flag("Rope"), fall: None, sunk: 0.0 });
         }
         if door {
             let solid = self.solids.len();
@@ -642,6 +650,7 @@ impl Level {
             items: Vec::new(),
             lights: Vec::new(),
             walls: Vec::new(),
+            fleeting: HashSet::new(),
             crates: Vec::new(),
             chests: Vec::new(),
             skipped: HashMap::new(),
@@ -671,6 +680,7 @@ impl Level {
                     facing_left: text(e, "FacingLeft") == Some("true"),
                     size: (w, h),
                     items: child(e, "StartingObjects").into_iter().flat_map(|o| o.children()).filter_map(|s| s.text()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect(),
+                    respawn: text(e, "Respawn") == Some("true"),
                     state: text(e, "State").unwrap_or("UP").to_string(),
                     skinfile: text(e, "Skinfile").filter(|t| !t.is_empty()).map(|t| t.replace('\\', "/")),
                 });
@@ -696,6 +706,9 @@ impl Level {
             if kind == "Brush" {
                 pieces.extend(parser.brush(e, layer, position));
             } else {
+                if text(e, "Respawn") == Some("true") || text(e, "Reset") == Some("true") {
+                    parser.fleeting.extend(text(e, "ID").and_then(|t| t.parse::<i32>().ok()));
+                }
                 let (object, send_to_back) = parser.object(e, layer, position);
                 if send_to_back {
                     back.push(object);
@@ -776,7 +789,7 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items, lights: parser.lights, flashes: vec![], walls: parser.walls, crates: parser.crates, chests: parser.chests, spilled: vec![] })
+        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -795,6 +808,7 @@ impl Level {
             .filter(|&i| doors::overlaps(player, body, self.items[i].position, self.items[i].size) && accept(&self.items[i]))
             .min_by(|&a, &b| distance(&self.items[a]).total_cmp(&distance(&self.items[b])))?;
         let item = self.items.remove(index);
+        self.memory.removed.insert(item.id);
         self.pieces.retain(|p| p.id != item.id);
         Some(item)
     }
@@ -849,6 +863,7 @@ impl Level {
         let (broken, kept): (Vec<Crate>, Vec<Crate>) = std::mem::take(&mut self.crates).into_iter().partition(|c| c.toughness <= 0.0);
         self.crates = kept;
         for c in broken {
+            self.memory.removed.insert(c.id);
             self.pieces.retain(|p| p.id != c.id);
             self.loosen(c.center, c.half);
             self.spilled.push(Spill { at: c.center, ..c.spill });
@@ -881,6 +896,7 @@ impl Level {
             self.loosen(center, half);
             let c = &mut self.crates[i];
             c.center.1 += down;
+            c.sunk += down;
             c.zone = c.zone.translated((0.0, down));
             // Hors du niveau, on l'oublie.
             c.fall = match floor {
@@ -911,6 +927,71 @@ impl Level {
         }
     }
 
+    /// L'état du niveau au moment de le quitter ; personnages et butin s'y ajoutent ensuite.
+    pub fn remember(&self) -> Memory {
+        let mut memory = self.memory.clone();
+        memory.opened.extend(self.doors.iter().filter(|d| d.opening).map(|d| d.id));
+        memory.chests.extend(self.chests.iter().filter_map(|c| Some((c.id, c.contents.clone()?))));
+        memory.sunk = self.crates.iter().filter(|c| c.sunk > 0.0).map(|c| (c.id, c.sunk)).collect();
+        memory.left.clear();
+        memory
+    }
+
+    /// Serrure crochetée, à retenir.
+    pub fn unlocked(&mut self, id: i32, green: [f32; 3]) {
+        self.memory.unlocked.insert(id);
+        self.repaint(id, green);
+    }
+
+    /// Remet un niveau fraîchement chargé dans l'état où on l'a laissé. `green` : couleur des serrures ouvertes.
+    pub fn recall(&mut self, memory: &Memory, green: [f32; 3]) {
+        let mut memory = memory.clone();
+        let fleeting = &self.fleeting;
+        memory.removed.retain(|id| !fleeting.contains(id));
+        memory.opened.retain(|id| !fleeting.contains(id));
+        memory.unlocked.retain(|id| !fleeting.contains(id));
+        memory.chests.retain(|id, _| !fleeting.contains(id));
+        let gone = &memory.removed;
+        let fallen: Vec<usize> = (0..self.walls.len()).filter(|&i| gone.contains(&self.walls[i].id)).collect();
+        self.items.retain(|i| !gone.contains(&i.id));
+        let crates: HashSet<i32> = self.crates.iter().map(|c| c.id).filter(|id| gone.contains(id)).collect();
+        self.crates.retain(|c| !crates.contains(&c.id));
+        self.pieces.retain(|p| p.id == 0 || !gone.contains(&p.id));
+        self.shatter(&fallen);
+        for c in &mut self.crates {
+            let Some(&down) = memory.sunk.get(&c.id) else { continue };
+            (c.center.1, c.sunk) = (c.center.1 + down, down);
+            c.zone = c.zone.translated((0.0, down));
+            // Encore en l'air quand on est parti, elle finit sa chute.
+            c.fall = Some(0.0);
+            for piece in self.pieces.iter_mut().filter(|p| p.id == c.id) {
+                piece.position.1 += down * UNIT;
+            }
+        }
+        for door in self.doors.iter_mut().filter(|d| memory.opened.contains(&d.id)) {
+            door.opening = true;
+        }
+        self.slide(f32::MAX);
+        for id in &memory.unlocked {
+            self.repaint(*id, green);
+        }
+        for portal in self.portals.iter_mut().filter(|p| memory.unlocked.contains(&p.id)) {
+            portal.locked = false;
+        }
+        for chest in &mut self.chests {
+            chest.locked &= !memory.unlocked.contains(&chest.id);
+            if let Some(contents) = memory.chests.get(&chest.id) {
+                chest.contents = Some(contents.clone());
+            }
+        }
+        let empty: Vec<i32> = self.chests.iter().filter(|c| memory.chests.get(&c.id).is_some_and(Vec::is_empty)).map(|c| c.id).collect();
+        for id in empty {
+            self.repaint(id, [0.0; 3]);
+        }
+        memory.settle(&mut self.npcs);
+        self.memory = memory;
+    }
+
     /// CauseExplosion : brise les murs dont le centre est à moins de `size`, avec une lueur.
     pub fn explode(&mut self, at: (f32, f32), size: f32) {
         self.flashes.push(Flash { position: (at.0 * UNIT, at.1 * UNIT), range: size * 2.0 * UNIT, left: FLASH_TIME });
@@ -927,6 +1008,7 @@ impl Level {
         for &i in fallen {
             let wall = &mut self.walls[i];
             wall.broken = true;
+            self.memory.removed.insert(wall.id);
             // Le solide garde son rang, connu des contacts en cours : on l'éloigne.
             let solid = &mut self.solids[wall.solid];
             solid.shape = solid.shape.translated((1e6, 0.0));
@@ -941,6 +1023,10 @@ impl Level {
             f.left > 0.0
         });
         self.settle(dt);
+        self.slide(dt);
+    }
+
+    fn slide(&mut self, dt: f32) {
         for door in &mut self.doors {
             let step = door.advance(dt);
             if step <= 0.0 {

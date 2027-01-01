@@ -15,6 +15,50 @@ pub enum Tab {
     Shield,
     /// Pièces d'armure : toutes celles possédées protègent, une par partie du corps se voit.
     Armor,
+    /// Leçons du maître d'armes.
+    Skill,
+}
+
+/// UpgradeType : famille d'armes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Skill {
+    Axe,
+    Blade,
+    Bow,
+    Club,
+    Spear,
+}
+
+impl Skill {
+    pub fn read(class: &Class) -> Option<Skill> {
+        Some(match class.text("UpgradeType")? {
+            "AXE" => Skill::Axe,
+            "BLADE" => Skill::Blade,
+            "BOW" => Skill::Bow,
+            "CLUB" => Skill::Club,
+            "SPEAR" => Skill::Spear,
+            _ => return None,
+        })
+    }
+}
+
+/// WeaponUpgrades : maîtrise d'une famille d'armes.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Lesson {
+    pub skill: Skill,
+    pub level: u32,
+    /// Part de dégâts et de vitesse de charge en plus.
+    pub damage: f32,
+    pub charge: f32,
+}
+
+impl Lesson {
+    fn read(class: &Class) -> Option<Lesson> {
+        let n = |name: &str| class.number(name).unwrap_or(0.0);
+        let level = n("UpgradeLevel") as u32;
+        let skill = Skill::read(class).filter(|_| class.kind() == "SYMBOL" && level > 0)?;
+        Some(Lesson { skill, level, damage: n("Upgrade_Damage"), charge: n("Upgrade_ChargeMultiply") })
+    }
 }
 
 /// ArmorType, dans l'ordre où l'habillage s'applique.
@@ -78,6 +122,7 @@ pub struct Ware {
     /// ArmorAmount : ce que répare une trousse.
     pub mend: f32,
     pub plate: Option<Plate>,
+    pub lesson: Option<Lesson>,
 }
 
 /// Un chemin de classe, toujours avec des « / » simples.
@@ -88,6 +133,7 @@ pub fn path(classfile: &str) -> String {
 /// Vrai pour les objets du niveau que l'on peut mettre dans l'inventaire.
 pub fn collectable(class: &Class) -> bool {
     match class.kind() {
+        "SYMBOL" => Lesson::read(class).is_some() && class.text("HudTextureName").is_some(),
         "BUNDLE" => class.text("AmmoClassfile").is_some(),
         "WEAPON" | "SHIELD" | "PICKUPITEM" | "LOCKPICK" => tab(class).is_some() && class.text("HudTextureName").is_some() && !class.flag("UseOnPickup"),
         _ => false,
@@ -104,6 +150,7 @@ fn tab(class: &Class) -> Option<Tab> {
         "BOMBS" => Some(Tab::Bombs),
         "ITEM" => Some(Tab::Item),
         "MISC" => Some(Tab::Misc),
+        "SYMBOL" => Lesson::read(class).map(|_| Tab::Skill),
         "ARMOR" => Plate::read(class).map(|_| Tab::Armor),
         _ => None,
     }
@@ -140,6 +187,7 @@ impl Ware {
             potion: potion(&class),
             mend: class.number("ArmorAmount").unwrap_or(0.0),
             plate: Plate::read(&class),
+            lesson: Lesson::read(&class),
             classfile,
         };
         Some((ware, 1))
@@ -161,6 +209,7 @@ impl Ware {
             potion: None,
             mend: 0.0,
             plate: None,
+            lesson: None,
         }
     }
 
@@ -264,6 +313,11 @@ impl Inventory {
         self.stacks.iter().filter_map(|s| s.ware.plate.as_ref()).map(|p| p.boost).fold(0.0, |a, b| a + b)
     }
 
+    /// Maîtrise de cette famille d'armes.
+    pub fn lesson(&self, skill: Skill) -> Option<&Lesson> {
+        self.stacks.iter().filter_map(|s| s.ware.lesson.as_ref()).find(|l| l.skill == skill)
+    }
+
     /// Plus haut niveau possédé pour cette partie du corps.
     pub fn armor_level(&self, part: Part) -> u32 {
         self.stacks.iter().filter_map(|s| s.ware.plate.as_ref()).filter(|p| p.part == part).map(|p| p.level).max().unwrap_or(0)
@@ -296,6 +350,10 @@ impl Inventory {
         let held = self.current();
         if let Some(plate) = &ware.plate {
             self.worn[plate.part as usize] = Some(ware.classfile.clone());
+        }
+        // Une leçon remplace la précédente.
+        if let Some(old) = ware.lesson.as_ref().and_then(|l| self.stacks.iter().position(|s| s.ware.lesson.as_ref().is_some_and(|o| o.skill == l.skill))) {
+            self.lose(old);
         }
         let i = self.find(&ware.classfile).unwrap_or_else(|| {
             self.stacks.push(Stack { ware: ware.clone(), strengths: vec![] });
@@ -456,6 +514,19 @@ mod tests {
     fn ware(name: &str, tab: Tab, max: usize, strength: f32, weight: i32) -> Ware {
         let cover = (tab == Tab::Shield).then_some(Cover::Medium);
         Ware { classfile: name.into(), name: name.into(), plural: format!("{name}s"), tab, max, strength, weight, hands: false, cover, ..Ware::fists(tab) }
+    }
+
+    #[test]
+    fn lecons() {
+        let lesson = |name: &str, skill, level| Ware { lesson: Some(Lesson { skill, level, damage: 0.1 * level as f32, charge: 0.0 }), ..ware(name, Tab::Skill, 1, 0.0, 0) };
+        let mut bag = Inventory::default();
+        bag.add(ware("epee", Tab::Weapon, 1, 2.0, 7), 1);
+        for (name, skill, level) in [("lame1", Skill::Blade, 1), ("arc1", Skill::Bow, 1), ("lame2", Skill::Blade, 2)] {
+            bag.add(lesson(name, skill, level), 1);
+        }
+        // La seconde leçon de lame remplace la première ; l'arme reste en main.
+        assert_eq!((bag.lesson(Skill::Blade).unwrap().level, bag.lesson(Skill::Bow).unwrap().level), (2, 1));
+        assert_eq!((bag.count("lame1"), bag.lesson(Skill::Axe).is_none(), bag.weapon().ware.name.as_str()), (0, true, "epee"));
     }
 
     #[test]

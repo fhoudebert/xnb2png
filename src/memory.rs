@@ -1,0 +1,60 @@
+//! Ce qu'un niveau garde d'une visite à l'autre (Engine.SaveLevel et SavedLevel), par identifiant d'entité.
+use crate::actors::Npc;
+use crate::level::UNIT;
+use crate::physics::Vec2;
+use std::collections::{HashMap, HashSet};
+
+/// Objet laissé par terre : classe, place et, pour une arme entamée, solidité.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Left {
+    pub classfile: String,
+    pub position: Vec2,
+    pub strength: Option<f32>,
+    pub rotation: f32,
+    /// Posé, ou planté dans un mur ; faux s'il tombait encore.
+    pub resting: bool,
+}
+
+/// Personnage vivant quand on est parti.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Person {
+    pub health: f32,
+    /// Centre, en unités du monde.
+    pub position: Vec2,
+    pub facing_left: bool,
+    /// Il s'est levé, ou a bougé.
+    pub up: bool,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct Memory {
+    /// RemovedEntities : murs et caisses brisés, objets ramassés, morts.
+    pub removed: HashSet<i32>,
+    /// Portes battantes ouvertes.
+    pub opened: HashSet<i32>,
+    /// Serrures crochetées.
+    pub unlocked: HashSet<i32>,
+    /// Ce qui reste dans les coffres ouverts.
+    pub chests: HashMap<i32, Vec<String>>,
+    /// De combien chaque caisse est descendue, en unités.
+    pub sunk: HashMap<i32, f32>,
+    pub people: HashMap<i32, Person>,
+    pub left: Vec<Left>,
+}
+
+impl Memory {
+    /// Retire les morts et replace les autres. Marchands (ResetOnReEnter) et personnages à
+    /// Respawn reviennent toujours comme au premier jour.
+    pub fn settle(&self, npcs: &mut Vec<Npc>) {
+        npcs.retain(|n| n.returns() || !self.removed.contains(&n.spawn.id));
+        for npc in npcs.iter_mut().filter(|n| !n.returns()) {
+            let Some(person) = self.people.get(&npc.spawn.id) else { continue };
+            npc.health = Some(person.health);
+            npc.spawn.position = (person.position.0 * UNIT, person.position.1 * UNIT);
+            npc.spawn.facing_left = person.facing_left;
+            if person.up {
+                npc.spawn.state = "UP".to_string();
+            }
+        }
+    }
+}

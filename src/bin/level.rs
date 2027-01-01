@@ -24,18 +24,19 @@ use xnb2png::actors::{self, Fixed, Hero, Npc};
 use xnb2png::crowd::Crowd;
 use xnb2png::doors::{self, Leads};
 use xnb2png::equipment::Equipment;
-use xnb2png::character::{find, player_color};
+use xnb2png::character::{find, player_color, without_comments};
 use xnb2png::font::{self, Font};
 use xnb2png::game::{Input, Play};
 use xnb2png::hud::{self, Fades, Hud, Pointer, Quad};
 use xnb2png::inventory::{Inventory, Potion, Tab, Ware};
 use xnb2png::level::{self, Camera, Level};
 use xnb2png::loot::{Gain, Loot, Spill};
+use xnb2png::memory::Memory;
 use xnb2png::physics::{Vec2, STEP};
 use xnb2png::scene::{Mode, Vertex};
 use xnb2png::shots::Shots;
 use xnb2png::skin::Skin;
-use xnb2png::trade::{self, Catalog, Desk, Offer, Panel, Purse};
+use xnb2png::trade::{self, Line, Catalog, Desk, Offer, Panel, Purse};
 use xnb2png::xnb;
 
 const CAPTURE: (u32, u32) = (1600, 900);
@@ -55,15 +56,17 @@ struct Keep {
     potions: [f32; 3],
     /// Points d'armure ; None pour une armure entière.
     armor: Option<f32>,
+    /// État des niveaux déjà visités, par nom en minuscules.
+    levels: HashMap<String, Memory>,
 }
 
 const POTIONS: [Potion; 3] = [Potion::Power, Potion::Dexterity, Potion::Ward];
 
-/// Un marchand : son nom, ses marchandises et, pour un armurier, le niveau le plus haut qu'il vend.
+/// Un marchand : son nom, ses marchandises et, s'il vend des progressions, laquelle et jusqu'à quel niveau.
 struct Shop {
     name: String,
     sells: Vec<Offer>,
-    armorer: Option<u32>,
+    teaches: Option<(Line, u32)>,
 }
 
 /// Un niveau chargé, avec son joueur à part pour pouvoir modifier les portes.
@@ -104,7 +107,7 @@ struct Scene {
 impl Scene {
     /// `from` : niveau quitté et identifiant de la porte empruntée.
     /// `bag` : l'inventaire, conservé d'un niveau à l'autre.
-    fn load(content: &Path, name: &str, from: Option<(&str, &str)>, bag: &Inventory, seed: u64) -> Result<Self, Box<dyn Error>> {
+    fn load(content: &Path, name: &str, from: Option<(&str, &str)>, keep: &Keep, seed: u64) -> Result<Self, Box<dyn Error>> {
         let mut level = Level::load(content, name)?;
         let mut hero = level.hero.take();
         if let (Some(hero), Some((last, door))) = (&mut hero, from) {
@@ -131,14 +134,31 @@ impl Scene {
                 None
             }
         });
-        let spills: Vec<Spill> = level.spills().cloned().chain(level.npcs.iter().map(Npc::spill)).collect();
+        let xml = find(content, "Settings/Singleplayer.xml").and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+        let memory = keep.levels.get(&name.to_lowercase()).filter(|_| !forgets(&xml, name));
+        if let Some(memory) = memory {
+            level.recall(memory, colors_of(&colors, "Green"));
+        }
+        let left = memory.map_or(&[][..], |m| &m.left);
+        let spills: Vec<Spill> = level.spills().cloned().chain(level.npcs.iter().map(Npc::spill)).chain([Spill { always: left.iter().map(|l| l.classfile.clone()).collect(), ..Spill::default() }]).collect();
         let color = hero.as_ref().map_or([1.0; 4], Hero::color);
-        let loot = Loot::load(content, name, &spills, color, &mut level.textures, seed);
-        let shops = level.npcs.iter().map(|n| Shop { name: n.look.name.clone(), sells: n.look.sells.clone(), armorer: n.look.armorer }).collect();
+        let mut loot = Loot::load(content, name, &spills, color, &mut level.textures, seed);
+        loot.restore(left);
+        let shops = level.npcs.iter().map(|n| Shop { name: n.look.name.clone(), sells: n.look.sells.clone(), teaches: n.look.teaches }).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
         let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks: HashMap::new(), panel: None, note: (String::new(), 0.0), shield_key: "Q".to_string() };
-        scene.equip(content, bag);
+        scene.equip(content, &keep.bag);
         Ok(scene)
+    }
+
+    /// Engine.SaveLevel : l'état du niveau, au moment d'en sortir.
+    fn remember(&self, crowd: Option<&Crowd>) -> (String, Memory) {
+        let mut memory = self.level.remember();
+        memory.left.extend(self.loot.left().chain(self.shots.left()));
+        if let Some(crowd) = crowd {
+            crowd.remember(&mut memory);
+        }
+        (self.name.to_lowercase(), memory)
     }
 
     /// Montre un message au-dessus de la barre de vie.
@@ -173,6 +193,12 @@ impl Scene {
         };
         let shield = wear(&bag.shield().ware.classfile);
         self.gear = wear(&bag.weapon().ware.classfile);
+        if let Some(lesson) = self.gear.arms.skill.and_then(|s| bag.lesson(s)) {
+            self.gear.arms.train(lesson);
+            if let Some((ammo, _)) = &mut self.gear.missile {
+                ammo.train(lesson);
+            }
+        }
         // Un arc occupe les deux mains.
         if self.gear.shield.is_none() {
             (self.gear.shield, self.gear.shield_side, self.gear.guard) = (shield.shield, shield.shield_side, shield.guard);
@@ -235,6 +261,20 @@ enum Action {
     Taken(String, Tab),
     /// Pièces ou nourriture.
     Gained(Gain),
+}
+
+/// ResetLevelOnReenterUnlessTriggered : le niveau repart de zéro tant qu'un événement n'a pas eu
+/// lieu. Les déclencheurs ne sont pas portés : il n'a jamais lieu.
+fn forgets(xml: &str, name: &str) -> bool {
+    let xml = without_comments(xml);
+    let found = xml.split("<Map>").skip(1).filter_map(|b| b.split_once("</Map>")).any(|(b, _)| {
+        b.contains("<ResetLevelOnReenterUnlessTriggered>") && b.split_once("<FileName>").and_then(|(_, r)| r.split_once('<')).is_some_and(|(f, _)| f.trim().eq_ignore_ascii_case(name))
+    });
+    found
+}
+
+fn colors_of(colors: &HashMap<&'static str, [f32; 3]>, name: &str) -> [f32; 3] {
+    colors.get(name).copied().unwrap_or([1.0; 3])
 }
 
 /// Couples (fichier, nom affiché) des <Map> de Singleplayer.xml.
@@ -329,7 +369,12 @@ fn pick_up(scene: &mut Scene, position: (f32, f32), size: (f32, f32), bag: &mut 
     let item = scene.level.take_item(position, size, |i| wares.get(&i.classfile).is_some_and(|gain| gain.accepted(bag)));
     let Some(item) = item else {
         let Some((ware, strength)) = scene.shots.take(units(position), size, |w| bag.accepts(w)) else {
-            let (name, gain) = scene.loot.take(units(position), size, bag)?;
+            let (name, gain, strength) = scene.loot.take(units(position), size, bag)?;
+            // Une arme laissée là garde son usure.
+            if let (Gain::Ware(ware, 1), Some(strength)) = (&gain, strength) {
+                bag.take_back(ware.clone(), strength);
+                return Some(Action::Taken(name, ware.tab));
+            }
             return Some(taken(name, gain, bag));
         };
         let (name, tab) = (ware.name.clone(), ware.tab);
@@ -409,9 +454,9 @@ enum Press {
 
 /// Ouvre la boutique du marchand de rang `who`, pour acheter ou pour vendre.
 fn open_shop(content: &Path, scene: &mut Scene, keep: &Keep, who: usize, desk: Desk) {
-    let Some(Shop { sells, armorer, .. }) = scene.shops.get(who) else { return };
-    if armorer.is_some() {
-        scene.catalog.learn_armors(content);
+    let Some(Shop { sells, teaches, .. }) = scene.shops.get(who) else { return };
+    if let Some((line, _)) = teaches {
+        scene.catalog.learn_line(content, *line);
     }
     for offer in sells {
         scene.catalog.learn(content, &offer.classfile);
@@ -420,8 +465,8 @@ fn open_shop(content: &Path, scene: &mut Scene, keep: &Keep, who: usize, desk: D
         scene.catalog.learn(content, &stack.ware.classfile);
     }
     let mut offers = scene.stocks.get(&who).unwrap_or(sells).clone();
-    if let Some(most) = armorer {
-        offers = scene.catalog.next_armors(&keep.bag, *most);
+    if let Some((line, most)) = teaches {
+        offers = scene.catalog.next(*line, &keep.bag, *most);
     }
     let panel = match desk {
         Desk::Sell => Panel::sell(&keep.bag, &scene.catalog, who),
@@ -465,8 +510,8 @@ fn open_chest(content: &Path, scene: &mut Scene, keep: &mut Keep, i: usize) {
         scene.level.chests[i].locked = false;
     }
     let names = scene.level.chests[i].contents.clone().unwrap_or_else(|| {
-        scene.catalog.learn_armors(content);
-        scene.loot.lockbox(&scene.catalog.next_armors(&keep.bag, u32::MAX))
+        scene.catalog.learn_line(content, Line::Armor);
+        scene.loot.lockbox(&scene.catalog.next(Line::Armor, &keep.bag, u32::MAX))
     });
     let mut offers: Vec<Offer> = Vec::new();
     for name in names {
@@ -506,9 +551,8 @@ fn pick_lock(scene: &mut Scene, keep: &mut Keep, id: i32) -> bool {
     }
     keep.bag.remove(LOCKPICK, 1);
     scene.say("Lockpick -1");
-    if let Some(&green) = scene.colors.get("Green") {
-        scene.level.repaint(id, green);
-    }
+    let green = colors_of(&scene.colors, "Green");
+    scene.level.unlocked(id, green);
     true
 }
 
@@ -537,11 +581,11 @@ fn press(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fa
             if let Some(deal) = panel.choose(&scene.catalog, &mut keep.bag, &mut keep.purse) {
                 scene.say(&deal.text);
                 if deal.done {
-                    let armorer = scene.shops.get(panel.owner).and_then(|s| s.armorer);
-                    match (panel.desk, armorer) {
-                        // La pièce suivante remplace celle que l'on vient d'acheter.
-                        (Desk::Buy, Some(most)) => {
-                            panel.offers = scene.catalog.next_armors(&keep.bag, most);
+                    let teaches = scene.shops.get(panel.owner).and_then(|s| s.teaches);
+                    match (panel.desk, teaches) {
+                        // L'étape suivante remplace celle que l'on vient d'acheter.
+                        (Desk::Buy, Some((line, most))) => {
+                            panel.offers = scene.catalog.next(line, &keep.bag, most);
                             panel.select(panel.at);
                         }
                         (Desk::Buy, None) => _ = scene.stocks.insert(panel.owner, panel.offers.clone()),
@@ -803,7 +847,7 @@ struct Shot {
 /// Rejoue « action:durée,... » (left, right, up, down, walk, jump, use, shield, attack, throw, hold,
 /// weapon, arrows, bombs, guard, drink, wait). « throw » tient la touche de lancer, « attack+hold »
 /// celle d'attaque. « @dx;dy » vise à la souris, en unités depuis le joueur. Listes : craft, wear, next,
-/// prev, ok, tab, close.
+/// prev, ok, tab, close. « revisit » sort du niveau et y revient.
 fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error>> {
     let script = options.script.as_deref().unwrap_or("wait:1");
     let mut parts = script.split(',').peekable();
@@ -847,6 +891,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                         "bombs" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Bombs),
                         "item" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Item),
                         "craft" => open_craft(content, &mut scene, &keep),
+                        "revisit" => travel = Some((scene.name.clone(), String::new())),
                         "wear" => open_wardrobe(content, &mut scene, &keep),
                         "next" | "prev" | "ok" | "tab" | "close" => {
                             let geste = match action {
@@ -889,7 +934,8 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
             }
         }
         if let Some((to, door)) = travel {
-            scene = Scene::load(content, &to, Some((&scene.name, &door)), &keep.bag, SCRIPT_SEED)?;
+            keep.levels.extend([scene.remember(crowd.as_ref())]);
+            scene = Scene::load(content, &to, Some((&scene.name, &door)), &keep, SCRIPT_SEED)?;
             continue;
         }
         let mut drawn = Vec::new();
@@ -918,7 +964,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
 }
 
 fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
-    let mut scene = Scene::load(&options.content, &options.name, None, &options.keep.bag, SCRIPT_SEED)?;
+    let mut scene = Scene::load(&options.content, &options.name, None, &options.keep, SCRIPT_SEED)?;
     scene.put_player(options.at);
     let Shot { scene, drawn, center, interface, hint } = if options.playing {
         run_script(options, scene)?
@@ -962,7 +1008,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         return capture(&options, path);
     }
     let content = &options.content;
-    let mut scene = Scene::load(content, &options.name, None, &options.keep.bag, seed())?;
+    let mut scene = Scene::load(content, &options.name, None, &options.keep, seed())?;
     scene.put_player(options.at);
     let mut keep = options.keep.clone();
     // De quoi reprendre le niveau après une mort : d'où l'on venait, et avec quoi.
@@ -1216,12 +1262,15 @@ fn run() -> Result<(), Box<dyn Error>> {
             gpu.draw_lit(&frame.texture.create_view(&Default::default()), (width, height), &quads, light.as_ref(), &top);
             gpu.queue.present(frame);
         };
+        if next.is_some() {
+            keep.levels.extend([scene.remember(crowd.as_ref())]);
+        }
         let loaded = match &next {
-            Some((to, door)) => Scene::load(content, to, Some((&scene.name, door)), &keep.bag, seed()).map(|s| (s, Some((scene.name.clone(), door.clone())))),
+            Some((to, door)) => Scene::load(content, to, Some((&scene.name, door)), &keep, seed()).map(|s| (s, Some((scene.name.clone(), door.clone())))),
             None => {
                 keep = Keep { health: None, armor: None, ..entry.1.clone() };
                 let from = entry.0.as_ref().map(|(level, door)| (level.as_str(), door.as_str()));
-                Scene::load(content, &scene.name, from, &keep.bag, seed()).map(|s| (s, entry.0.clone()))
+                Scene::load(content, &scene.name, from, &keep, seed()).map(|s| (s, entry.0.clone()))
             }
         };
         match loaded {
