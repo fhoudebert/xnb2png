@@ -22,6 +22,9 @@ pub struct Traits {
     /// AI_NoFireBurn : il ne prend pas feu ; AI_NoFireScare : il ne s'affole pas.
     pub fireproof: bool,
     pub fearless: bool,
+    /// AIDelayFireProb, et première FocusDistance de la fiche : pour les sentinelles.
+    pub nerve: f32,
+    pub sight: f32,
     pub show_health: bool,
     pub hide_health: bool,
     /// Distance à laquelle il attaque le joueur à vue ; None s'il faut le provoquer.
@@ -46,6 +49,8 @@ impl Default for Traits {
             no_block_stun: false,
             fireproof: false,
             fearless: false,
+            nerve: 0.5,
+            sight: 70.0,
             show_health: false,
             hide_health: false,
             attacks_within: None,
@@ -69,6 +74,8 @@ pub struct Character {
     pub scale: f32,
     /// DefaultItems : classes d'objets portés.
     pub items: Vec<String>,
+    /// BaseHands : l'arme qui fait partie du corps.
+    pub hands: Option<String>,
     /// RandomItems à RandomItems4 : le jeu tire un objet dans chaque liste. Un nom vide : rien.
     pub choices: Vec<Vec<String>>,
     /// ItemBuys d'un marchand ; vide si ce n'en est pas un, ou s'il offre (FreeItemBuy : cadeaux de l'histoire).
@@ -88,7 +95,8 @@ fn invalid(message: String) -> io::Error {
 }
 
 /// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
-const TRAITS: [&str; 16] = [
+const TRAITS: [&str; 21] = [
+    "AI_NoFireBurn", "AI_NoFireScare", "AIDelayFireProb", "FocusDistance", "BaseHands",
     "ItemSpawnType", "ItemSpawnTypeDropRate", "NoWeaponDrop",
     "Health", "HealthRecharge", "Team", "IgnoreHits", "IngoreHitsUnlessTriggered", "NoDamage", "NoDeath", "NoDeathUnlessTriggered",
     "NoExtraHeadDamage", "NoBlockStun", "DisplayHealth", "NeverDisplayHealth", "TopHealthBar",
@@ -232,6 +240,8 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         no_block_stun: flag("NoBlockStun"),
         fireproof: flag("AI_NoFireBurn"),
         fearless: flag("AI_NoFireScare"),
+        nerve: number("AIDelayFireProb").unwrap_or(0.5),
+        sight: number("FocusDistance").unwrap_or(70.0),
         show_health: flag("DisplayHealth"),
         hide_health: flag("NeverDisplayHealth") || flag("TopHealthBar"),
         attacks_within: attacks,
@@ -246,6 +256,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         color: color.unwrap_or_else(|| "Green".to_string()),
         scale: scale.unwrap_or(1.0),
         items: items.unwrap_or_default().into_iter().filter(|n| !n.is_empty()).collect(),
+        hands: field("BaseHands").map(str::to_string),
         sells: sells.filter(|_| free != Some(true)).unwrap_or_default(),
         teaches,
         resets: resets == Some(true),
@@ -282,7 +293,7 @@ mod tests {
         fs::write(dir.join("fils.xml"), "<C><!-- <Skinfile>non</Skinfile> --><BaseFile>zone\\Base</BaseFile><CharacterColor>Blue</CharacterColor></C>").unwrap();
         let c = load(&dir, "fils").unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(c, Character { traits: Traits::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, items: vec![], choices: vec![], sells: vec![], teaches: None, resets: false, name: "fils".into(), habit: None });
+        assert_eq!(c, Character { traits: Traits::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, items: vec![], hands: None, choices: vec![], sells: vec![], teaches: None, resets: false, name: "fils".into(), habit: None });
     }
 
     #[test]

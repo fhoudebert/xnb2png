@@ -70,6 +70,11 @@ pub struct Weapon {
 }
 
 impl Weapon {
+    /// Vitesse de charge d'un tir.
+    pub fn throw_pace(&self) -> f32 {
+        self.throw_charge
+    }
+
     /// Stat_Damage et Stat_ChargeMultiply : la leçon ne change ni la poussée ni la force contre les murs.
     pub fn train(&mut self, lesson: &Lesson) {
         self.damage *= 1.0 + lesson.damage;
@@ -464,6 +469,11 @@ impl<'a> Fighter<'a> {
     pub fn outfit(&mut self, max: f32) {
         self.armor += (max - self.max_armor).max(0.0);
         self.max_armor = max;
+    }
+
+    /// Retiré du jeu, sans mourir : ni vivant, ni visible.
+    pub fn retire(&mut self) {
+        self.death = Some(Death { at: f32::MIN, fall: "death-quick01", settled: true });
     }
 
     /// Secondes de flammes qui restent ; None s'il ne brûle pas.

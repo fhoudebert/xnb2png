@@ -700,6 +700,7 @@ impl Level {
                     position,
                     facing_left: text(e, "FacingLeft") == Some("true"),
                     size: (w, h),
+                    rotation: number(e, "Rotation"),
                     items: child(e, "StartingObjects").into_iter().flat_map(|o| o.children()).filter_map(|s| s.text()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect(),
                     respawn: text(e, "Respawn") == Some("true"),
                     state: text(e, "State").unwrap_or("UP").to_string(),
@@ -1133,10 +1134,8 @@ impl Level {
     /// Triangles visibles à l'écran, avec l'indice de leur texture.
     /// `dynamic` : ce qui bouge (le joueur), dessiné en dernier.
     pub fn build(&self, camera: &Camera, screen: (f32, f32), collisions: bool, dynamic: &[Fixed]) -> Vec<(usize, [Vertex; 6])> {
-        let mut quads = self.layers(camera, screen, 0..=GAME);
         let overlay = if collisions { &self.collisions[..] } else { &[] };
-        // Les collisions passent sous ce qui bouge.
-        for f in overlay.iter().chain(dynamic) {
+        let place = |f: &Fixed| {
             let q = f.corners.map(|((x, y), (u, v))| Vertex {
                 position: [
                     (x - camera.center.0) * camera.zoom * 2.0 / screen.0,
@@ -1146,8 +1145,13 @@ impl Level {
                 color: f.color,
                 mode: f.mode as u32,
             });
-            quads.push((f.image, [q[0], q[1], q[2], q[2], q[1], q[3]]));
-        }
+            (f.image, [q[0], q[1], q[2], q[2], q[1], q[3]])
+        };
+        let mut quads = self.layers(camera, screen, 0..=GAME - 1);
+        quads.extend(dynamic.iter().filter(|f| f.under).map(place));
+        quads.extend(self.layers(camera, screen, GAME..=GAME));
+        // Les collisions passent sous ce qui bouge.
+        quads.extend(overlay.iter().chain(dynamic.iter().filter(|f| !f.under)).map(place));
         quads
     }
 

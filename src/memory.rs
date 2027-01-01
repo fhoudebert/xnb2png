@@ -57,6 +57,7 @@ impl Memory {
         for npc in npcs.iter_mut().filter(|n| !n.returns(self.staying)) {
             let Some(person) = self.people.get(&npc.spawn.id) else { continue };
             npc.health = Some(person.health);
+            npc.dormant = false;
             npc.spawn.position = (person.position.0 * UNIT, person.position.1 * UNIT);
             npc.spawn.facing_left = person.facing_left;
             if person.up {

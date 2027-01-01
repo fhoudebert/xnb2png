@@ -42,6 +42,8 @@ pub struct Ammo {
     pub number: usize,
     explosion: Option<Explosion>,
     on_impact: bool,
+    /// RemoveAfterHitTime d'un trait explosif : il saute ce temps après s'être planté.
+    after_hit: Option<f32>,
     pub trap: Option<Trap>,
     /// Image repliée : en main, refermé sur une jambe ou désamorcé.
     pub closed: Option<Gear>,
@@ -62,12 +64,17 @@ pub enum Trap {
     Jaws,
     /// RemoveOnCharacterHitDistance : saute `delay` secondes après qu'on s'est approché à `near`.
     Mine { near: f32, delay: f32 },
+    /// CharactersSpawnOnRemove : une fois au sol, une sentinelle prend sa place.
+    Kit,
 }
 
 impl Trap {
     pub fn read(class: &Class) -> Option<Trap> {
         if class.flag("CharacterStickOnTouch") {
             return Some(Trap::Jaws);
+        }
+        if class.text("CharactersSpawnOnRemove.string").is_some_and(|c| c.contains("sentry")) {
+            return Some(Trap::Kit);
         }
         let near = class.number("RemoveOnCharacterHitDistance").filter(|d| *d > 0.0)?;
         Some(Trap::Mine { near, delay: class.number("RemoveOnCharacterHit").unwrap_or(0.0) })
@@ -100,7 +107,8 @@ impl Ammo {
         let brittle = class.flag("ExplodeOnRemove") && class.number("RemoveInHand").is_none() && class.number("RemoveAfterHitTime").is_some_and(|t| t > 0.0 && t < 0.1);
         let on_impact = class.flag("ExplodeOnCollision") || brittle;
         let explodes = size > 0.0 && (on_impact || class.flag("ExplodeOnRemove"));
-        let fuse = if trap.is_some() { f32::MAX } else { n("RemoveInHand", FUSE) };
+        let after_hit = class.number("RemoveAfterHitTime").filter(|t| *t >= 0.1 && explodes && !on_impact && trap.is_none() && class.number("RemoveInHand").is_none());
+        let fuse = if trap.is_some() || after_hit.is_some() { f32::MAX } else { n("RemoveInHand", FUSE) };
         let effect = |name: &str| class.text(name).map(str::to_string);
         Ammo {
             classfile: classfile.to_string(),
@@ -120,6 +128,7 @@ impl Ammo {
             number: n("ProjectileNumber", 1.0) as usize,
             explosion: explodes.then(|| Explosion { size, damage: n("ExplodeDamage", 0.0), force: n("ExplodeForce", 15.0), fire: class.flag("FireHit"), spares: class.flag("ExplosionIgnoreTeam"), fuse }),
             on_impact,
+            after_hit,
             trap,
             closed: None,
             height: h,
@@ -132,6 +141,11 @@ impl Ammo {
 
     pub fn train(&mut self, lesson: &Lesson) {
         self.damage *= 1.0 + lesson.damage;
+    }
+
+    /// Il roule et rebondit comme une bombe.
+    fn rolls(&self) -> bool {
+        self.explosion.is_some() && self.after_hit.is_none()
     }
 
     /// CharacterObjectDamage : rien sous la vitesse minimale, le double à pleine vitesse.
@@ -240,6 +254,8 @@ pub struct Shots {
     list: Vec<Shot>,
     /// Effets demandés pendant le dernier pas.
     pub cues: Vec<Cue>,
+    /// Où poser une sentinelle du joueur.
+    pub kits: Vec<Vec2>,
 }
 
 /// Premier solide rencontré de `a` à `b` : point (0 à 1) et normale.
@@ -306,7 +322,10 @@ impl Shots {
                 },
                 State::Resting => {}
             }
-            if shot.armed && shot.until == f32::MAX {
+            if shot.launch.ammo.trap == Some(Trap::Kit) && matches!(shot.state, State::Resting) {
+                self.kits.push(shot.position);
+                shot.until = 0.0;
+            } else if shot.armed && shot.until == f32::MAX {
                 let cue = shot.spring(level, play.as_deref_mut(), crowd.as_deref_mut());
                 self.cues.extend(cue);
             }
@@ -371,7 +390,7 @@ impl Shots {
         self.list.iter().position(|s| {
             let near = (s.position.0 - position.0).abs() < size.0 / 2.0 + 1.5 && (s.position.1 - position.1).abs() < size.1 / 2.0 + 1.5;
             // Des mâchoires tendues ne se reprennent pas ; une mine, trois secondes après la pose.
-            let safe = !s.armed || (s.launch.owner == Owner::Player && s.age > 3.0 && s.launch.ammo.trap != Some(Trap::Jaws));
+            let safe = !s.armed || (s.launch.owner == Owner::Player && s.age > 3.0 && matches!(s.launch.ammo.trap, Some(Trap::Mine { .. })));
             near && safe && s.until == f32::MAX && matches!(s.state, State::Resting) && s.launch.ware.as_ref().is_some_and(|(w, _)| accepts(w))
         })
     }
@@ -398,6 +417,7 @@ impl Shot {
         // Le joueur ne se prend pas à ses propres pièges.
         let play = play.filter(|_| owner != Owner::Player);
         match ammo.trap? {
+            Trap::Kit => None,
             Trap::Mine { near, delay } => {
                 if crowd.is_some_and(|c| c.near(at, near, owner)) || play.is_some_and(|p| p.near(at, near)) {
                     self.until = self.age + delay;
@@ -432,7 +452,7 @@ impl Shot {
         // La pointe mène ; ce qui tourne est traité par son centre.
         let lead = if ammo.trap.is_some() {
             ammo.height / 2.0
-        } else if ammo.spins || ammo.explosion.is_some() { 0.3 } else { ammo.length / 2.0 };
+        } else if ammo.spins || ammo.rolls() { 0.3 } else { ammo.length / 2.0 };
         let (from, move_by) = (self.position, (self.velocity.0 * STEP, self.velocity.1 * STEP));
         let to = (from.0 + move_by.0 + way.0 * lead, from.1 + move_by.1 + way.1 * lead);
         let mut wall = obstacle(&level.solids, from, to);
@@ -444,12 +464,16 @@ impl Shot {
         }
         let limit = wall.map_or(1.0, |w| w.1);
         // Un personnage avant le mur ?
-        if ammo.trap.is_none() && (ammo.explosion.is_none() || ammo.on_impact) {
+        if ammo.trap.is_none() && (!ammo.rolls() || ammo.on_impact) {
             let harm = ammo.harm(speed);
             let struck = match self.launch.owner {
-                Owner::Player => crowd.and_then(|c| c.shot(from, to, limit, harm, &ammo)),
                 Owner::Level => None,
-                Owner::Foe(_) => play.and_then(|p| p.shot(from, to, limit, harm, &ammo)).map(|(t, o)| (usize::MAX, t, o, (0.0, 0.0))),
+                owner => {
+                    // Le camp adverse vise le joueur, puis ses sentinelles.
+                    let friend = crowd.as_ref().is_some_and(|c| c.friendly(owner));
+                    let hit = play.filter(|_| !friend).and_then(|p| p.shot(from, to, limit, harm, &ammo)).map(|(t, o)| (usize::MAX, t, o, (0.0, 0.0)));
+                    hit.or_else(|| crowd?.shot(from, to, limit, harm, &ammo, friend))
+                }
             };
             if let Some((who, t, outcome, center)) = struck {
                 self.position = (from.0 + (to.0 - from.0) * t - way.0 * lead * 0.6, from.1 + (to.1 - from.1) * t - way.1 * lead * 0.6);
@@ -458,6 +482,7 @@ impl Shot {
                     return None;
                 }
                 self.wear();
+                self.light();
                 if stays(who, outcome, speed > ammo.stick && ammo.stick > 0.0) {
                     // Planté : il suit le corps et disparaît avec lui.
                     self.state = State::Carried(who, (self.position.0 - center.0, self.position.1 - center.1));
@@ -483,7 +508,7 @@ impl Shot {
                     // Il tombe à plat.
                 } else if ammo.spins {
                     self.rotation += 12.0 * STEP * self.velocity.0.signum();
-                } else if ammo.explosion.is_none() {
+                } else if !ammo.rolls() {
                     self.rotation = way.1.atan2(way.0) + std::f32::consts::FRAC_PI_2;
                 }
             }
@@ -496,6 +521,7 @@ impl Shot {
                 if let Some(zone) = Polygon::rectangle(point, (0.6, 0.6), 0.0) {
                     level.batter(&[zone], speed * ammo.punch);
                 }
+                self.light();
                 self.position = (point.0 - way.0 * lead * 0.7, point.1 - way.1 * lead * 0.7);
                 if ammo.trap.is_some() {
                     if normal.1 < -0.5 && (speed < 25.0 || (ammo.stick > 0.0 && speed > ammo.stick)) {
@@ -507,7 +533,7 @@ impl Shot {
                     } else {
                         self.rebound(normal, ammo.bounce);
                     }
-                } else if ammo.explosion.is_some() {
+                } else if ammo.rolls() {
                     self.rebound(normal, ammo.bounce);
                 } else if ammo.stick > 0.0 && speed > ammo.stick {
                     self.wear();
@@ -531,6 +557,13 @@ impl Shot {
             self.until = self.age;
         }
         None
+    }
+
+    /// Le premier choc allume la mèche d'un trait explosif.
+    fn light(&mut self) {
+        if let Some(time) = self.launch.ammo.after_hit {
+            self.until = self.until.min(self.age + time);
+        }
     }
 
     fn rebound(&mut self, normal: Vec2, bounce: f32) {
@@ -566,7 +599,7 @@ mod tests {
     fn arrow() -> Ammo {
         Ammo {
             classfile: String::new(), speed: 200.0, damage: 12.0, slow: 50.0, fast: 200.0, stick: 30.0, bounce: 0.3, spins: false, damping: 1.0,
-            length: 2.5, punch: 1.0, shield_damage: 1.0, fire: false, vanishes: false, number: 1, explosion: None, on_impact: false, trap: None,
+            length: 2.5, punch: 1.0, shield_damage: 1.0, fire: false, vanishes: false, number: 1, explosion: None, on_impact: false, after_hit: None, trap: None,
             closed: None, height: 1.0, burst: String::new(), bite: None, flame: None, lit_in_hand: false,
         }
     }

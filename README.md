@@ -76,7 +76,7 @@ haut et bas ou la souris pour choisir, Entrée, E ou clic pour valider, Tab pour
 fermer. On sait faire le nectar dès le départ. src/loot.rs reprend Settings/ItemDrops.xml : caisses, vases, coffres et
 adversaires tués donnent pièces, armes et ingrédients. Une caisse brisée fait tomber celles qu’elle portait.
 Fioles : vigueur (dégâts doublés), alacrité (gestes plus rapides) et égide (invulnérable).
-Grisés, car leur effet n’est pas porté : sentinelles, invocations, fioles de lumière et d’ombre.
+Grisés, car leur effet n’est pas porté : invocations, fioles de lumière et d’ombre.
 Absents : marché noir, cadeaux des dieux, dialogues des marchands.
 Le crochetage est immédiat.
 
@@ -105,6 +105,16 @@ src/particles.rs joue les effets de Content/Particles (les .xml, et leurs textur
 explosions et morsures. Sang, poussière et effets du décor (ParticleEnt) ne le sont pas encore.
 Absents : chute de celui que les mâchoires prennent, flèche qui les referme, adversaires qui posent des pièges, piques et
 lames des niveaux, portes verrouillées qu’une explosion ouvre.
+
+## Sentinelles
+src/sentry.rs reprend Sentry.cs : au sol, aux murs ou au plafond, elles s’ouvrent quand le joueur est en vue, visent, chargent
+et tirent, puis se referment deux secondes et demie après l’avoir perdu. Quatre modèles : arc, répétition, trois flèches,
+flèches explosives (qui sautent une demi-seconde après s’être plantées). Détruites, elles tombent en morceaux.
+Le piège « Sentry » se pose comme une mine (touche 3, puis J) et devient une sentinelle alliée, quatre au plus. Elle tire sur
+ce qui menace le joueur à moins de 35 unités de lui, et reste dans le niveau et dans les parties enregistrées.
+`--item Weapons/sentry-trap:4` en donne au départ.
+Comme dans le jeu, on peut commercer sous leur feu. Écarts : pas d’enregistrement quand l’une d’elles vise le joueur ; une alliée épargne les civils ; les adversaires au
+corps à corps ne s’en prennent pas à elle ; elle ne glisse ni ne tombe quand le sol cède.
 
 ## Mémoire des niveaux
 src/memory.rs reprend Engine.SaveLevel : portes ouvertes, serrures crochetées, coffres, murs et caisses brisés, objets
