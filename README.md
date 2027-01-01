@@ -95,12 +95,21 @@ massues, lances), de 10 % au niveau 1 à 25 % au niveau 4. `--item WeaponUpgrade
 src/memory.rs reprend Engine.SaveLevel : portes ouvertes, serrures crochetées, coffres, murs et caisses brisés, objets
 ramassés ou laissés par terre, morts et blessés se retrouvent en revenant. Comme dans le jeu, reviennent à leur état
 d’origine les marchands et leur stock, les gardes et objets marqués Respawn, et les salles d’Aphrodite et de Dionysos.
-À la mort du joueur, tous les niveaux reprennent l’état qu’ils avaient à l’entrée du niveau en cours.
-Cette mémoire dure le temps de la partie : rien n’est encore écrit sur le disque. Dans le jeu, les gardes reviennent
-aussi sans changer de niveau, une fois loin de la caméra ; pas ici.
+Dans le jeu, les gardes reviennent aussi sans changer de niveau, une fois loin de la caméra ; pas ici.
+
+## Parties enregistrées
+F5 enregistre, F9 reprend la partie la plus récente, `level <Content> --continue` aussi dès le lancement.
+Chaque changement de niveau enregistre de lui-même. Comme dans le jeu, trois parties de chaque sorte tournent
+(rapide1 à 3, auto1 à 3), et on n’enregistre ni en combat ni dans les niveaux marqués NoSaving.
+À la mort du joueur, on reprend la dernière partie enregistrée, ou l’entrée du niveau si elle est plus récente ;
+dans ce second cas, avec toute sa santé.
+Ce sont des fichiers texte (src/save.rs), dans `$XDG_DATA_HOME/apotheon-rust` (d’habitude ~/.local/share/apotheon-rust)
+ou dans le dossier donné par `--saves` ; les parties du jeu d’origine ne sont ni lues ni touchées. Un fichier abîmé est
+signalé et on essaie le précédent. Comme dans le jeu, les gardes reviennent quand on reprend une partie.
+Absents : menu des parties, vignettes, points de sauvegarde déclenchés par l’histoire.
 
 ## Reste à faire
-Sauvegarde sur disque, animaux, reste de l’IA, éclats des objets cassés, cordes, portes battantes verrouillées et portes scellées, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Animaux, reste de l’IA, éclats des objets cassés, cordes, portes battantes verrouillées et portes scellées, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,

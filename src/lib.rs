@@ -14,6 +14,7 @@ pub mod objects;
 pub mod physics;
 pub mod player;
 pub mod render;
+pub mod save;
 pub mod scene;
 pub mod loot;
 pub mod memory;

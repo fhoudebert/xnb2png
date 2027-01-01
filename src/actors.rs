@@ -253,9 +253,9 @@ pub struct Npc {
 }
 
 impl Npc {
-    /// Le niveau ne retient rien de lui.
-    pub fn returns(&self) -> bool {
-        self.spawn.respawn || self.look.resets
+    /// Le niveau ne retient rien de lui. `staying` : on ne l'a pas quitté.
+    pub fn returns(&self, staying: bool) -> bool {
+        self.spawn.respawn || (self.look.resets && !staying)
     }
 
     /// Ce qu'il peut lâcher en mourant, arme en main comprise.

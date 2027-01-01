@@ -143,7 +143,7 @@ impl<'a> Crowd<'a> {
 
     /// Note dans `memory` qui est mort, et l'état des autres.
     pub fn remember(&self, memory: &mut Memory) {
-        for (foe, npc) in self.foes.iter().zip(self.npcs).filter(|(_, n)| !n.returns()) {
+        for (foe, npc) in self.foes.iter().zip(self.npcs).filter(|(_, n)| !n.returns(memory.staying)) {
             if !foe.fighter.alive() {
                 memory.removed.insert(npc.spawn.id);
                 memory.people.remove(&npc.spawn.id);

@@ -2,6 +2,7 @@
 use crate::actors::Npc;
 use crate::level::UNIT;
 use crate::physics::Vec2;
+use crate::trade::Offer;
 use std::collections::{HashMap, HashSet};
 
 /// Objet laissé par terre : classe, place et, pour une arme entamée, solidité.
@@ -26,8 +27,10 @@ pub struct Person {
     pub up: bool,
 }
 
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, PartialEq, Debug)]
 pub struct Memory {
+    /// Pris sans quitter le niveau, par une sauvegarde : les marchands gardent alors leur état.
+    pub staying: bool,
     /// RemovedEntities : murs et caisses brisés, objets ramassés, morts.
     pub removed: HashSet<i32>,
     /// Portes battantes ouvertes.
@@ -40,14 +43,16 @@ pub struct Memory {
     pub sunk: HashMap<i32, f32>,
     pub people: HashMap<i32, Person>,
     pub left: Vec<Left>,
+    /// Étals entamés, par marchand.
+    pub stocks: HashMap<i32, Vec<Offer>>,
 }
 
 impl Memory {
-    /// Retire les morts et replace les autres. Marchands (ResetOnReEnter) et personnages à
-    /// Respawn reviennent toujours comme au premier jour.
+    /// Retire les morts et replace les autres. Les personnages à Respawn reviennent toujours comme
+    /// au premier jour ; les marchands (ResetOnReEnter), dès que l'on a quitté le niveau.
     pub fn settle(&self, npcs: &mut Vec<Npc>) {
-        npcs.retain(|n| n.returns() || !self.removed.contains(&n.spawn.id));
-        for npc in npcs.iter_mut().filter(|n| !n.returns()) {
+        npcs.retain(|n| n.returns(self.staying) || !self.removed.contains(&n.spawn.id));
+        for npc in npcs.iter_mut().filter(|n| !n.returns(self.staying)) {
             let Some(person) = self.people.get(&npc.spawn.id) else { continue };
             npc.health = Some(person.health);
             npc.spawn.position = (person.position.0 * UNIT, person.position.1 * UNIT);
