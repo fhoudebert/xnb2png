@@ -7,6 +7,7 @@ use crate::level::UNIT;
 use crate::objects::Class;
 use crate::physics::{Kind, Polygon, Solid, Vec2, STEP};
 use crate::player::{Overlay, Player};
+use crate::inventory::Potion;
 use crate::scene::Frame;
 use crate::shots::Explosion;
 
@@ -203,6 +204,8 @@ pub struct Wants {
     pub throw: bool,
     /// La touche est tenue : le trait part au relâchement.
     pub hold: bool,
+    /// Regard (souris), même angle : il oriente la tête et le torse, coups compris.
+    pub look: Option<f32>,
     /// Visée imposée, en radians au-dessus de l'horizontale ; sinon Haut et Bas l'ajustent.
     pub aim: Option<f32>,
     /// Sur un mur, les mains sont prises.
@@ -286,6 +289,10 @@ pub struct Fighter<'a> {
     aim: f32,
     /// Inclinaison du torse, qui suit la visée.
     tilt: f32,
+    /// Inclinaison propre à la tête.
+    nod: f32,
+    /// Fin d'effet de chaque fiole : vigueur, alacrité, égide (ordre de Potion).
+    potions: [f32; 3],
     /// Charge du trait qui vient de partir.
     pub loosed: Option<f32>,
     strike_until: f32,
@@ -333,6 +340,8 @@ impl<'a> Fighter<'a> {
             throwing: false,
             aim: 0.0,
             tilt: 0.0,
+            nod: 0.0,
+            potions: [0.0; 3],
             loosed: None,
             strike_until: 0.0,
             release_until: 0.0,
@@ -383,7 +392,35 @@ impl<'a> Fighter<'a> {
     }
 
     fn charge_multiply(&self, arms: &Weapon) -> f32 {
-        (if self.throwing { arms.throw_charge } else { arms.charge }) * self.charge_speed * (self.stamina * 2.0).clamp(0.0, 1.0)
+        (if self.throwing { arms.throw_charge } else { arms.charge }) * self.charge_speed * (self.stamina * 2.0).clamp(0.0, 1.0) * if self.under(Potion::Dexterity) { 1.25 } else { 1.0 }
+    }
+
+    /// Secondes d'effet qui restent à une fiole.
+    pub fn left(&self, potion: Potion) -> f32 {
+        (self.potions[potion as usize] - self.time).max(0.0)
+    }
+
+    pub fn under(&self, potion: Potion) -> bool {
+        self.left(potion) > 0.0
+    }
+
+    /// PotionsInUse : deux fioles pareilles ajoutent leurs durées.
+    pub fn enchant(&mut self, potion: Potion, seconds: f32) {
+        self.potions[potion as usize] = self.time + self.left(potion) + seconds;
+    }
+
+    /// Force des coups : la vigueur double les dégâts et triple la poussée.
+    fn might(&self) -> (f32, f32) {
+        if self.under(Potion::Power) { (2.0, 3.0) } else { (1.0, 1.0) }
+    }
+
+    /// Porte une fiole à la bouche ; false si les mains sont prises.
+    pub fn sip(&mut self) -> bool {
+        let free = self.alive() && !self.busy() && self.drink_until <= self.time;
+        if free {
+            self.drink_until = self.time + self.moves.duration("torso-item-drink");
+        }
+        free
     }
 
     /// CFunc.ResetFiring.
@@ -453,9 +490,11 @@ impl<'a> Fighter<'a> {
         let active = self.charge > 0.0 || releasing;
         if self.throwing && active {
             let turn = f32::from(i8::from(wants.up) - i8::from(wants.down));
-            self.aim = wants.aim.unwrap_or(self.aim + turn * 1.6 * STEP).clamp(-1.3, 1.45);
+            self.aim = wants.aim.map_or_else(|| (self.aim + turn * 1.6 * STEP).clamp(-1.3, 1.45), |a| a.clamp(-1.55, 1.55));
         }
-        let lean = if self.throwing && active { self.aim * if arms.full_torso { 1.0 } else { 0.55 } } else { 0.0 };
+        let lean = if self.throwing && active { self.aim * if arms.full_torso { 1.0 } else { 0.55 } } else { wants.look.unwrap_or(0.0) * 0.55 };
+        // Human.cs : la tête suit le regard plus que le torse.
+        self.nod += (wants.look.unwrap_or(0.0) * 0.45 - self.nod) * 0.25;
         self.tilt += (lean - self.tilt) * 0.25;
         let charge_anim = self.moves.styled(&charge_name, style);
         if begins || (free && self.charge > 0.0) {
@@ -539,9 +578,13 @@ impl<'a> Fighter<'a> {
             self.overlay = None;
         }
         let recoil = self.recoil + self.tilt;
+        let nod = self.nod;
         let lean = |anim: &Animation, k: usize, local: &mut [Pose]| {
             if let Some(i) = anim.keyframes[k].bones.iter().position(|b| b.name == "torso") {
                 local[i].rotation -= recoil;
+            }
+            if let Some(i) = anim.keyframes[k].bones.iter().position(|b| b.name == "head") {
+                local[i].rotation -= nod;
             }
         };
         lean(animation, k, &mut local);
@@ -681,7 +724,7 @@ pub fn strike(attacker: &mut Fighter, arms: &Weapon, center: Vec2, facing_left: 
         touched.min_by(|a, b| distance(a).total_cmp(&distance(b))).map(|l| (*at, l))
     })?;
     let rush = speed.min(100.0) / 100.0;
-    let push = arms.damage * arms.push * 300.0 * (1.0 + rush * 4.0);
+    let push = arms.damage * arms.push * 300.0 * (1.0 + rush * 4.0) * attacker.might().1;
     let along = |f: f32| (way.0 * f, way.1 * f);
     if let Some(known) = attacker.struck.iter_mut().find(|s| s.target == target.id) {
         let force = push / 2.5;
@@ -696,7 +739,8 @@ pub fn strike(attacker: &mut Fighter, arms: &Weapon, center: Vec2, facing_left: 
     }
     attacker.struck.push(Struck { target: target.id, pushed: push });
     let traits = target.traits;
-    let clamp = |f: Vec2| (f.0.clamp(-MAX_PUSH, MAX_PUSH), f.1.clamp(-MAX_PUSH, MAX_PUSH));
+    let most = MAX_PUSH * attacker.might().1;
+    let clamp = |f: Vec2| (f.0.clamp(-most, most), f.1.clamp(-most, most));
     let force = clamp(along(push * 3.5));
     let victim = target.fighter;
     if !victim.alive() {
@@ -705,7 +749,7 @@ pub fn strike(attacker: &mut Fighter, arms: &Weapon, center: Vec2, facing_left: 
     attacker.struck_alive += 1;
     let from_behind = facing_left == target.facing_left && (center.0 > target.center.0) == facing_left;
     let blow = Blow {
-        damage: arms.damage * (1.0 + rush * 2.0),
+        damage: arms.damage * (1.0 + rush * 2.0) * attacker.might().0,
         point,
         head: limb.name == "head",
         way,
@@ -747,6 +791,9 @@ pub fn land(target: Target, blow: &Blow) -> Outcome {
     let mut damage = blow.damage * if target.player { TAKEN } else { DEALT };
     if !target.player {
         victim.shown = 2.0;
+    }
+    if victim.under(Potion::Ward) {
+        return Outcome::Blocked;
     }
     if let Some(guard) = target.guard.filter(|g| victim.shield_up && covered(g.cover, target.center, target.facing_left, blow.point)) {
         guard.strength = (guard.strength - damage * blow.shield_damage / 2.0).max(0.0);

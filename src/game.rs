@@ -5,7 +5,7 @@ use crate::combat::{self, Fighter, Guard, Outcome, Stance, Target, Wants};
 use crate::equipment::Equipment;
 use crate::scene::Frame;
 use crate::level::UNIT;
-use crate::inventory::Ware;
+use crate::inventory::{Potion, Ware};
 use crate::physics::{Body, Intent, Kind, Solid, Touch, Vec2, STEP};
 use crate::shots::{Ammo, Explosion, Launch, Owner};
 use crate::player::Player;
@@ -55,6 +55,10 @@ pub struct Input {
     pub attack: bool,
     /// Lancer l'arme en main (ou tirer) : vrai au pas de l'appui.
     pub throw: bool,
+    /// Point visé à la souris, en unités du monde ; None au clavier.
+    pub target: Option<Vec2>,
+    /// Mouvement du viseur : au-delà de 1, le coup monte (négatif) ou descend.
+    pub swipe: f32,
     /// La touche d'attaque ou de lancer est tenue.
     pub hold: bool,
 }
@@ -94,6 +98,9 @@ pub struct Play<'a> {
     /// L'objet en main vient d'être lancé.
     pub spent: bool,
     outbox: Vec<Launch>,
+    /// Il vient de se servir de la fiole ou de la trousse qu'il tient.
+    pub using: bool,
+    target: Option<Vec2>,
     /// Ce que le joueur porte.
     pub gear: Equipment,
     /// Usure de l'arme depuis la dernière lecture.
@@ -138,6 +145,8 @@ impl<'a> Play<'a> {
             held: None,
             spent: false,
             outbox: vec![],
+            using: false,
+            target: None,
             gear: Equipment::default(),
             wear: 0.0,
             push: (0.0, 0.0),
@@ -147,6 +156,11 @@ impl<'a> Play<'a> {
     /// Position en pixels.
     pub fn position(&self) -> (f32, f32) {
         (self.body.position.0 * UNIT, self.body.position.1 * UNIT)
+    }
+
+    /// Taille du corps, en unités.
+    pub fn size(&self) -> Vec2 {
+        self.size
     }
 
     pub fn on_ground(&self) -> bool {
@@ -201,7 +215,10 @@ impl<'a> Play<'a> {
             if !held {
                 continue;
             }
-            self.facing_left = dir < 0.0;
+            // À la souris, il regarde le viseur et peut reculer.
+            if input.target.is_none() || self.wall != 0.0 {
+                self.facing_left = dir < 0.0;
+            }
             // AgainstLeftWall, AgainstRightWall : pousser le tiendrait suspendu par frottement.
             if self.against[usize::from(dir > 0.0)] {
                 continue;
@@ -291,10 +308,15 @@ impl<'a> Play<'a> {
         self.time += STEP;
         // Mort, il ne répond plus ; en garde ou en frappant, il marche.
         let mut input = if self.fighter.alive() { input } else { Input::default() };
-        input.walk |= self.fighter.busy();
+        // L'alacrité laisse courir en frappant.
+        input.walk |= self.fighter.busy() && !self.fighter.under(Potion::Dexterity);
         // Pendant un lancer, Haut et Bas visent.
         let tilt = (input.up, input.down);
-        if self.fighter.aiming().is_some() {
+        self.target = input.target.filter(|t| (t.0 - self.body.position.0).abs() > 0.3);
+        if let Some(target) = self.target.filter(|_| self.wall == 0.0) {
+            self.facing_left = target.0 < self.body.position.0;
+        }
+        if self.fighter.aiming().is_some() && input.target.is_none() {
             (input.up, input.down) = (false, false);
         }
         self.movement(solids, input);
@@ -362,8 +384,15 @@ impl<'a> Play<'a> {
         } else {
             STAND
         };
+        let back = self.target.is_some() && speed > 0.5 && (self.body.velocity.0 < 0.0) != self.facing_left;
         // Avec une arme : « idle », « walk-spear »... quand ces animations existent.
+        let moves = self.hero.moves();
+        let style = self.gear.style.as_str();
         let named = match wanted {
+            WALK if back => self.hero.animation("walkback"),
+            RUN if back => moves.styled("runback", if self.gear.arms.hands { "hands" } else { style }),
+            RISE if back => self.hero.animation("jumpback-up"),
+            FALL if back => self.hero.animation("jumpback-down"),
             STAND if !self.gear.arms.hands => self.gear.idle(self.hero.moves()),
             WALK if !self.gear.arms.hands => self.hero.moves().styled("walk", &self.gear.style),
             RUN if !self.gear.arms.hands => self.hero.moves().styled("run", &self.gear.style),
@@ -380,7 +409,7 @@ impl<'a> Play<'a> {
             self.pace = speed / MAX_CROUCH;
         } else if wanted == RUN {
             self.pace = speed / MAX_RUN;
-            if let Some(sprint) = self.hero.animation("sprint") {
+            if let Some(sprint) = self.hero.animation("sprint").filter(|_| !back) {
                 let threshold = if self.animation.target() == sprint { 1.25 } else { 2.0 };
                 if self.pace > threshold {
                     self.pace -= 1.0;
@@ -398,16 +427,20 @@ impl<'a> Play<'a> {
 
     fn upper_body(&mut self, solids: &[Solid], input: Input) {
         let pressed = input.attack && !self.attack_held;
+        self.using = pressed && self.gear.tool;
+        // Angle du regard, depuis les épaules.
+        let look = self.target.map(|(x, y)| (self.body.position.1 - self.size.1 * 0.2 - y).atan2((x - self.body.position.0).abs()));
         let ranged = self.gear.arms.ranged;
         let wants = Wants {
             // Un arc ou une bombe ne frappent pas : attaquer, c'est tirer.
-            attack: pressed && !ranged,
+            attack: pressed && !ranged && !self.gear.tool,
             throw: (input.throw || (pressed && ranged)) && self.held.is_some(),
             hold: input.hold,
-            aim: None,
+            aim: look,
+            look: look.filter(|_| self.wall == 0.0),
             shield: input.shield,
-            up: input.up,
-            down: input.down,
+            up: if look.is_some() { input.swipe < -1.0 } else { input.up },
+            down: if look.is_some() { input.swipe > 1.0 } else { input.down },
             climbing: self.wall != 0.0,
         };
         self.attack_held = input.attack;
@@ -428,7 +461,10 @@ impl<'a> Play<'a> {
     fn throw_from(&self, limbs: &[Limb], charge: f32, spread: f32) -> Option<(Vec2, Vec2)> {
         let (ammo, _) = self.gear.missile.as_ref()?;
         let from = limbs.iter().find(|l| l.name == "weapon").map_or(self.body.position, |l| l.center);
-        let (s, c) = (self.fighter.angle() + spread).sin_cos();
+        // À la souris, le trait part droit sur le viseur ; trop près, l'angle du bras suffit.
+        let straight = self.target.filter(|t| (t.0 - from.0).hypot(t.1 - from.1) > 4.0 && (t.0 < from.0) == self.facing_left);
+        let angle = straight.map_or(self.fighter.angle(), |t| (from.1 - t.1).atan2((t.0 - from.0).abs()));
+        let (s, c) = (angle + spread).sin_cos();
         let way = if self.facing_left { -1.0 } else { 1.0 };
         let v = self.body.velocity;
         Some((from, (v.0 + way * c * ammo.speed * charge, v.1 - s * ammo.speed * charge)))
@@ -461,7 +497,7 @@ impl<'a> Play<'a> {
 
     /// Trajet prévu, tant que le lancer se prépare (pixels).
     pub fn trajectory(&self, solids: &[Solid]) -> Vec<(f32, f32)> {
-        let Some((ammo, _)) = self.gear.missile.as_ref().filter(|_| self.fighter.aiming().is_some()) else { return vec![] };
+        let Some((ammo, _)) = self.gear.missile.as_ref().filter(|_| self.fighter.aiming().is_some() && self.target.is_none()) else { return vec![] };
         let Some((from, velocity)) = self.throw_from(&self.limbs(), self.fighter.charge.max(0.75), 0.0) else { return vec![] };
         ammo.path(from, velocity, solids).into_iter().map(|(x, y)| (x * UNIT, y * UNIT)).collect()
     }

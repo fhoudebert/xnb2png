@@ -27,6 +27,10 @@ pub struct Equipment {
     pub guard: Option<Guard>,
     /// Ce que l'arme devient une fois lancée, et son image.
     pub missile: Option<(Ammo, Gear)>,
+    /// Fiole ou outil tenu en main : attaquer s'en sert.
+    pub tool: bool,
+    /// Classe de l'arme, que lâche un adversaire tué.
+    pub classfile: String,
 }
 
 /// Ce qu'est un objet ramassable.
@@ -36,6 +40,8 @@ pub enum Slot {
     Shield,
     /// Arcs, javelots, frondes, bombes.
     Ranged,
+    /// Fioles et trousses.
+    Tool,
 }
 
 pub fn slot(kind: &str, ai: &str, style: &str) -> Option<Slot> {
@@ -43,11 +49,12 @@ pub fn slot(kind: &str, ai: &str, style: &str) -> Option<Slot> {
         "SHIELD" => Some(Slot::Shield),
         "WEAPON" if ai == "THROW" || matches!(style, "bow" | "javelin" | "sling") => Some(Slot::Ranged),
         "WEAPON" => Some(Slot::Weapon),
+        "PICKUPITEM" => Some(Slot::Tool),
         _ => None,
     }
 }
 
-fn gear(content: &Path, texture: &str, textures: &mut Vec<Texture>) -> Option<Gear> {
+pub fn gear(content: &Path, texture: &str, textures: &mut Vec<Texture>) -> Option<Gear> {
     let relative = format!("GameObjects/{}.xnb", texture.replace('\\', "/").replace("//", "/"));
     let t = xnb::read_texture(&fs::read(find(content, &relative)?).ok()?).ok()?;
     let size = (t.width as f32, t.height as f32);
@@ -89,6 +96,7 @@ impl Equipment {
                 let full = class.number("Strength").unwrap_or(0.0);
                 self.guard = Cover::read(&class).map(|cover| Guard { cover, strength: full, full });
             }
+            Slot::Tool => (self.weapon, self.tool) = (load(texture), true),
             // Arme à distance : la munition dans une main, ShieldTexture (l'arc) dans l'autre.
             Slot::Ranged => {
                 self.weapon = load(texture);
@@ -99,6 +107,9 @@ impl Equipment {
                     (self.shield_side, self.guard) = (None, None);
                 }
             }
+        }
+        if matches!(slot, Slot::Weapon | Slot::Ranged) {
+            self.classfile = class.text("DropItemClass").unwrap_or(classfile).to_string();
         }
         if slot != Slot::Shield && self.arms.throwable {
             let out = class.text("OutOfHandTexture").and_then(load).or(self.weapon);

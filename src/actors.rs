@@ -5,6 +5,8 @@ use crate::equipment::{Equipment, Gear, Slot};
 use crate::scene::{self, Frame};
 use crate::character::{self, find, player_color, Traits};
 use crate::level::UNIT;
+use crate::loot::Spill;
+use crate::trade::Offer;
 use crate::objects::dotnet_random;
 use crate::scene::Mode;
 use crate::xnb::{self, Texture};
@@ -74,6 +76,10 @@ pub struct Look {
     replacements: skin::Skin,
     color: [f32; 4],
     scale: f32,
+    /// Boutique : nom et marchandises ; vide pour les autres.
+    pub name: String,
+    pub sells: Vec<Offer>,
+    habit: Option<String>,
     items: Vec<String>,
     traits: Traits,
 }
@@ -98,7 +104,7 @@ fn look(content: &Path, assets: &Human, actor: &Placed, colors_xml: &str) -> Res
     // Ce que donne le niveau passe d'abord ; les tirages aussi dépendent de l'identifiant.
     let drawn = sheet.choices.iter().enumerate().map(|(i, list)| list[dotnet_random(actor.id.wrapping_add(i as i32 + 1), list.len())].clone());
     let items = actor.items.iter().cloned().chain(sheet.items).chain(drawn).filter(|n| !n.is_empty()).collect();
-    Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale, items, traits: sheet.traits })
+    Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale, name: sheet.name, sells: sheet.sells, habit: sheet.habit, items, traits: sheet.traits })
 }
 
 /// Dessine une pose (et le haut du corps superposé) avec l'équipement, comme DrawBone.
@@ -200,7 +206,7 @@ pub fn limbs<'a>(assets: &Human, look: &Look, stance: &Stance<'a>, position: (f3
 }
 
 /// Animations du joueur et des personnages ; celles qui manquent sont ignorées.
-const ANIMATIONS: [&str; 56] = [
+const ANIMATIONS: [&str; 67] = [
     "base-stand", "walk", "run", "jump-up", "jump-down", "climb", "climb-idle", "crouch-idle", "crouch-walk",
     "idle", "idle-spear", "walk-spear", "torso-shield-block", "torso-shield-bash", "torso-meleethrust-charge",
     "torso-meleethrust-release", "torso-meleethrust-release-spear", "torso-meleethrust-charge-spear", "sprint",
@@ -210,6 +216,8 @@ const ANIMATIONS: [&str; 56] = [
     "torso-throw-charge-knife", "torso-throw-release-knife", "torso-throw-charge-sling", "torso-throw-release-sling",
     "idle-bow", "walk-bow", "run-bow", "sprint-bow", "crouch-idle-bow", "crouch-walk-bow", "jump-up-bow", "jump-down-bow",
     "idle-sling", "walk-sling",
+    "walkback", "runback", "runback-bow", "runback-hands", "jumpback-up", "jumpback-down", "walkback-combat",
+    "merchant-idle-apothecary", "merchant-idle-hammer", "merchant-idle-weaponpose", "merchant-idle-weaponsharpen",
     "torso-blockstun", "torso-item-drink", "death-quick01", "death-quick02",
     "torso-meleeup-charge", "torso-meleeup-release", "torso-meleeup-charge-hands", "torso-meleeup-release-hands",
     "torso-meleedown-charge", "torso-meleedown-release", "torso-meleedown-charge-hands", "torso-meleedown-release-hands",
@@ -226,12 +234,18 @@ pub struct Npc {
 }
 
 impl Npc {
+    /// Ce qu'il peut lâcher en mourant, arme en main comprise.
+    pub fn spill(&self) -> Spill {
+        let arms = [Some(&self.gear), self.far.as_ref()].into_iter().flatten().map(|g| g.classfile.clone()).filter(|c| !c.is_empty());
+        Spill { at: (0.0, 0.0), table: self.traits.loot.clone(), rate: self.traits.loot_rate, contents: vec![], always: arms.collect() }
+    }
+
     pub fn color(&self) -> [f32; 4] {
         self.look.color
     }
 
     /// Animation de repos selon la posture, dans l'ordre de préférence.
-    pub fn rest(&self) -> [String; 3] {
+    pub fn rest(&self) -> [String; 4] {
         let pose = match self.spawn.state.as_str() {
             "ONCHAIR" => "onchair_idle".to_string(),
             "SITTING" => "sitting_idle".to_string(),
@@ -239,7 +253,7 @@ impl Npc {
             _ if !self.gear.style.is_empty() => format!("idle-{}", self.gear.style),
             _ => "idle".to_string(),
         };
-        [pose, "idle".to_string(), "base-stand".to_string()]
+        [self.look.habit.clone().unwrap_or_default(), pose, "idle".to_string(), "base-stand".to_string()]
     }
 }
 

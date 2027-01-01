@@ -246,6 +246,12 @@ pub struct Solid {
     pub climbable: bool,
 }
 
+/// Hauteur du premier sol rencontré en descendant de (x, from) à (x, to), plateformes comprises.
+pub fn support(solids: &[Solid], x: f32, from: f32, to: f32) -> Option<f32> {
+    let floors = solids.iter().filter(|s| !matches!(s.kind, Kind::VLadder { .. })).filter_map(|s| s.shape.entry((x, from), (x, to)));
+    floors.filter(|(_, n)| n.1 < -0.3).map(|(t, _)| from + (to - from) * t).min_by(f32::total_cmp)
+}
+
 impl Solid {
     /// Vrai pour ce qui arrête une arme ou un regard : ni plateforme, ni échelle traversable.
     pub fn opaque(&self) -> bool {

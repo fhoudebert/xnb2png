@@ -4,9 +4,10 @@ use crate::character::find;
 use crate::combat::{Cover, Fighter, Guard, RECHARGE_MAX};
 use crate::crowd::Bar;
 use crate::font::{self, Font};
-use crate::inventory::{Inventory, Stack, Tab};
+use crate::inventory::{Inventory, Potion, Stack, Tab};
 use crate::level::Camera;
 use crate::scene::{Mode, Vertex};
+use crate::trade::{Article, Catalog, Desk, Offer, Panel, Purse};
 use crate::tdict::{self, TextureDictionary};
 use crate::xnb::{self, Texture};
 use std::collections::HashMap;
@@ -26,6 +27,32 @@ fn alpha(a: f32) -> [f32; 4] {
     [a; 4]
 }
 
+/// Coupe un texte aux mots. Ses retours à la ligne, faits pour une autre largeur, ne comptent que
+/// devant une ligne de liste (« -Grants... »).
+fn wrap(text: &str, width: f32, font: &Font) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut paragraphs: Vec<String> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        match paragraphs.last_mut().filter(|_| !line.starts_with('-')) {
+            Some(last) => *last += &format!(" {line}"),
+            None => paragraphs.push(line.to_string()),
+        }
+    }
+    for paragraph in &paragraphs {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            let longer = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if font.width(&longer) > width && !line.is_empty() {
+                out.push(std::mem::replace(&mut line, word.to_string()));
+            } else {
+                line = longer;
+            }
+        }
+        out.push(line);
+    }
+    out
+}
+
 struct Sheet {
     dict: TextureDictionary,
     image: usize,
@@ -43,11 +70,21 @@ pub struct Hud {
     medium: Option<(Font, usize)>,
 }
 
+/// Viseur de la souris.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pointer {
+    Melee,
+    Ranged,
+    Menu,
+}
+
 /// Les listes restent affichées un moment après un changement, puis s'effacent.
 #[derive(Clone, Copy, Default)]
 pub struct Fades {
     pub weapons: f32,
     pub shields: f32,
+    /// Bourse.
+    pub coins: f32,
 }
 
 impl Fades {
@@ -55,6 +92,7 @@ impl Fades {
     pub fn update(&mut self) {
         self.weapons = (self.weapons - 0.02).max(0.0);
         self.shields = (self.shields - 0.02).max(0.0);
+        self.coins = (self.coins - 0.02).max(0.0);
     }
 }
 
@@ -154,20 +192,24 @@ impl Painter<'_> {
     }
 
     fn icon(&mut self, x: f32, y: f32, stack: &Stack, color: [f32; 4], count_alpha: f32) {
-        let hud = self.hud;
         self.sprite(&stack.ware.icon, x, y, color);
         let worn = 0.75 - stack.wholeness();
         if worn > 0.0 {
             self.sprite("inv-cracking", x, y, color.map(|c| c * worn * 1.2));
         }
         if stack.count() > 1 {
-            let (w, h) = self.size("ui-ammocount");
-            self.sprite("ui-ammocount", x + 50.0 - w, y + 50.0 - h, alpha(count_alpha));
-            let text = stack.count().to_string();
-            let width = hud.small.as_ref().map_or(0.0, |(f, _)| f.width(&text));
-            let line = hud.small.as_ref().map_or(0.0, |(f, _)| f.line);
-            self.text(&hud.small, &text, x + 45.0 - width, y + 52.0 - line, alpha(count_alpha));
+            self.count(x, y, stack.count(), count_alpha);
         }
+    }
+
+    fn count(&mut self, x: f32, y: f32, n: usize, count_alpha: f32) {
+        let hud = self.hud;
+        let (w, h) = self.size("ui-ammocount");
+        self.sprite("ui-ammocount", x + 50.0 - w, y + 50.0 - h, alpha(count_alpha));
+        let text = n.to_string();
+        let width = hud.small.as_ref().map_or(0.0, |(f, _)| f.width(&text));
+        let line = hud.small.as_ref().map_or(0.0, |(f, _)| f.line);
+        self.text(&hud.small, &text, x + 45.0 - width, y + 52.0 - line, alpha(count_alpha));
     }
 
     /// Case avec son onglet et la touche qui la sert.
@@ -210,6 +252,22 @@ impl Painter<'_> {
         }
     }
 
+    /// ScreenManager.DrawBorder.
+    fn frame(&mut self, [x, y, w, h]: [f32; 4]) {
+        self.stretched("ui-strengthbar", [x - 5.0, y - 5.0, w + 10.0, h + 10.0], WHITE);
+        let (_, edge) = self.size("ui-border-fill");
+        self.stretched("ui-border-fill", [x - 5.0, y + h, w + 10.0, edge], WHITE);
+        self.part("ui-border-fill", [x - 5.0, y - edge, w + 10.0, edge], [0.0, 1.0, 1.0, -1.0], WHITE);
+        let (side, _) = self.size("ui-border-fill-side");
+        self.stretched("ui-border-fill-side", [x - side, y - 5.0, side, h + 10.0], WHITE);
+        self.part("ui-border-fill-side", [x + w, y - 5.0, side, h + 10.0], [1.0, 0.0, -1.0, 1.0], WHITE);
+        let (cw, ch) = self.size("ui-border-cap");
+        self.part("ui-border-cap", [x - cw, y - ch, cw, ch], [0.0, 0.0, 1.0, 1.0], WHITE);
+        self.part("ui-border-cap", [x + w, y - ch, cw, ch], [1.0, 0.0, -1.0, 1.0], WHITE);
+        self.part("ui-border-cap", [x - cw, y + h, cw, ch], [0.0, 1.0, 1.0, -1.0], WHITE);
+        self.sprite("ui-border-cap-bottom", x + w, y + h, WHITE);
+    }
+
     /// DrawGameText : texte sur un bandeau sombre.
     fn label(&mut self, text: &str, x: f32, y: f32, width: f32, opacity: f32) {
         let hud = self.hud;
@@ -238,7 +296,7 @@ impl Hud {
     }
 
     /// Interface fixe du joueur.
-    pub fn draw(&self, fighter: &Fighter, bag: &Inventory, fades: Fades, screen: (f32, f32)) -> Vec<Quad> {
+    pub fn draw(&self, fighter: &Fighter, bag: &Inventory, purse: &Purse, shield_key: &str, fades: Fades, screen: (f32, f32)) -> Vec<Quad> {
         let mut p = Painter { hud: self, screen, quads: vec![] };
         if let (Some(image), true) = (self.near_death, fighter.health < RECHARGE_MAX) {
             // L'effet s'estompe en 4 s, sauf à l'article de la mort.
@@ -257,6 +315,10 @@ impl Hud {
         p.bar("life-bar", (x, y), max, fighter.health, RECHARGE_MAX.min(max), true);
         p.bar("stamina-bar", ((150.0 + 150.0 * scale + MARGIN).floor(), y), 100.0, fighter.stamina * 100.0, 0.0, false);
         self.nectars(&mut p, bag, x, y);
+        self.potions(&mut p, fighter, screen);
+        if fades.coins > 0.0 {
+            self.coins(&mut p, purse, fades.coins.min(1.0), screen);
+        }
 
         let row = (screen.1 - 70.0 - MARGIN).floor();
         let shield_x = (MARGIN + 120.0 * scale).floor();
@@ -272,15 +334,182 @@ impl Hud {
             let (head, column) = match bag.current() {
                 Tab::Arrows => ("ui-bowbox", 1.0),
                 Tab::Bombs => ("ui-trapbox", 2.0),
+                Tab::Item => ("ui-potionbox", 3.0),
                 _ => ("ui-swordbox", 0.0),
             };
             p.list(head, weapon_x - 10.0 + 80.0 * column, row - 400.0, bag.tab(bag.current()), fades.weapons.min(1.0));
         }
-        p.slot("ui-shieldblock", "Q", shield_x, row, 37.0, bag.shield(), WHITE);
+        p.slot("ui-shieldblock", shield_key, shield_x, row, 37.0, bag.shield(), WHITE);
         if fades.shields > 0.0 {
             p.list("ui-shieldbox", shield_x - 10.0, row - 400.0, bag.tab(Tab::Shield), fades.shields.min(1.0));
         }
         p.quads
+    }
+
+    /// DrawCoinBox.
+    fn coins(&self, p: &mut Painter, purse: &Purse, opacity: f32, screen: (f32, f32)) {
+        let (x, y) = ((screen.0 * 0.72).floor(), MARGIN * 2.0);
+        let text = purse.coins.to_string();
+        let width = self.medium.as_ref().map_or(0.0, |(f, _)| f.width(&text)).ceil();
+        let (w, h) = p.size("ui-coinbox");
+        p.sprite("ui-coinbox", x, y, alpha(opacity));
+        p.stretched("ui-coinbox-fill", [x + w, y, width + 3.0, h], alpha(opacity));
+        p.text(&self.medium, &text, x + w, y + 9.0, alpha(opacity));
+        p.sprite("ui-coinbox-cap", x + w + width, y, alpha(opacity));
+    }
+
+    /// Fioles en cours, avec une barre qui se vide (trente secondes pour une pleine).
+    fn potions(&self, p: &mut Painter, fighter: &Fighter, screen: (f32, f32)) {
+        let icons = [(Potion::Power, "inv-potion-power"), (Potion::Dexterity, "inv-potion-dexterity"), (Potion::Ward, "inv-potion-shield")];
+        for (i, (left, icon)) in icons.iter().map(|(k, icon)| (fighter.left(*k), icon)).filter(|(left, _)| *left > 0.0).enumerate() {
+            let (x, y) = (MARGIN * 2.0 + 70.0 * i as f32, screen.1 - 260.0);
+            p.sprite(icon, x, y, alpha(if left < 4.0 && left % 0.5 < 0.25 { 0.4 } else { 1.0 }));
+            p.stretched("ui-strengthbar", [x, y + 54.0, (50.0 * (left / 30.0).min(1.0)).floor(), 4.0], alpha(0.7));
+        }
+    }
+
+    /// AddConsoleText : une ligne au-dessus de la barre de vie.
+    pub fn note(&self, text: &str, opacity: f32, screen: (f32, f32)) -> Vec<Quad> {
+        let mut p = Painter { hud: self, screen, quads: vec![] };
+        let width = self.medium.as_ref().map_or(0.0, |(f, _)| f.width(text));
+        p.label(text, ((screen.0 - width) / 2.0).round(), screen.1 - 150.0, width, opacity);
+        p.quads
+    }
+
+    /// Curseur centré sur `at` (pixels d'écran).
+    pub fn pointer(&self, kind: Pointer, at: (f32, f32), screen: (f32, f32)) -> Vec<Quad> {
+        let mut p = Painter { hud: self, screen, quads: vec![] };
+        let name = match kind {
+            Pointer::Melee => "crosshair-melee",
+            Pointer::Ranged => "crosshair-ranged",
+            Pointer::Menu => "menu",
+        };
+        let (w, h) = p.size(name);
+        p.sprite(name, (at.0 - w / 2.0).round(), (at.1 - h / 2.0).round(), WHITE);
+        p.quads
+    }
+
+    /// Coin haut-gauche des icônes d'une liste ouverte.
+    fn panel_origin(panel: &Panel, screen: (f32, f32)) -> (f32, f32) {
+        ((screen.0 / 2.0 - 25.0).floor(), (screen.1 / 2.0 - 25.0 * panel.rows().len() as f32).floor())
+    }
+
+    /// Ligne de la liste que désigne la souris.
+    pub fn row_at(panel: &Panel, at: (f32, f32), screen: (f32, f32)) -> Option<usize> {
+        let (x, y) = Self::panel_origin(panel, screen);
+        let row = ((at.1 - y) / 50.0).floor();
+        ((x..x + 50.0).contains(&at.0) && row >= 0.0 && (row as usize) < panel.rows().len()).then(|| panel.top + row as usize)
+    }
+
+    /// DrawItemSelect et CraftScreen.Draw : la liste au centre, la fiche de l'objet choisi à droite.
+    pub fn panel(&self, panel: &Panel, title: &str, help: &str, catalog: &Catalog, bag: &Inventory, purse: &Purse, screen: (f32, f32)) -> Vec<Quad> {
+        let mut p = Painter { hud: self, screen, quads: vec![] };
+        // Un quart de gris transparent : « menu-fill » n'a pas de centre, comme pour les bandeaux.
+        p.part("ui-itembox-cap", [0.0, 0.0, screen.0, screen.1], [0.3, 0.1, 0.3, 0.3], [0.0, 0.0, 0.0, 0.5]);
+        let (x, y) = Self::panel_origin(panel, screen);
+        let rows = panel.rows();
+        let tall = 50.0 * rows.len().max(1) as f32;
+        let (w, h) = p.size("ui-miscbox");
+        p.stretched("ui-miscbox", [x - 10.0, y - h, w, h], WHITE);
+        if let Some(fill) = self.fill {
+            p.quad(fill, [x - 10.0, y, 70.0, tall], [0.0, 0.0, 1.0, tall / 50.0], 0.0, WHITE);
+        }
+        let (_, cap) = p.size("ui-itembox-cap");
+        p.sprite("ui-itembox-cap", x - 10.0, y + tall - cap + 10.0, WHITE);
+        let (_, arrow) = p.size("ui-arrow");
+        if rows.start > 0 {
+            p.part("ui-arrow", [x - 10.0, y - h - arrow, 50.0, arrow], [0.0, 1.0, 1.0, -1.0], WHITE);
+        }
+        if rows.end < panel.offers.len() {
+            p.sprite("ui-arrow", x - 10.0, y + tall + 12.0, WHITE);
+        }
+        let center = |p: &mut Painter, text: &str, y: f32| {
+            let width = self.medium.as_ref().map_or(0.0, |(f, _)| f.width(text));
+            p.label(text, ((screen.0 - width) / 2.0).round(), y, width, 1.0);
+        };
+        center(&mut p, title, (y - h - 70.0).max(60.0));
+        center(&mut p, help, screen.1 - 115.0);
+        for (row, i) in rows.enumerate() {
+            let offer = &panel.offers[i];
+            let Some(article) = catalog.get(&offer.classfile) else { continue };
+            let (iy, chosen) = (y + 50.0 * row as f32, i == panel.at);
+            let shade = match (panel.open(offer, catalog, bag, purse), chosen) {
+                (false, _) => 0.2,
+                (true, true) => 1.0,
+                (true, false) => 0.6,
+            };
+            p.sprite(if offer.recipe { &article.recipe_icon } else { &article.icon }, x, iy, alpha(shade));
+            if let Some(n) = offer.amount.filter(|n| *n > 1) {
+                p.count(x, iy, n, 1.0);
+            }
+            if chosen && panel.flash > 0.0 {
+                p.stretched("ui-strengthbar", [x, iy, 50.0, 50.0], alpha(panel.flash));
+            }
+            if chosen {
+                self.sheet(&mut p, panel, offer, article, catalog, bag, (x + 80.0, iy + 15.0));
+            }
+        }
+        if panel.desk == Desk::Craft {
+            self.ingredients(&mut p, bag, screen);
+        }
+        p.quads
+    }
+
+    /// DrawItemInfo : cadre clair, texte noir, prix en haut à droite.
+    fn sheet(&self, p: &mut Painter, panel: &Panel, offer: &Offer, article: &Article, catalog: &Catalog, bag: &Inventory, (x, y): (f32, f32)) {
+        let Some((font, _)) = &self.medium else { return };
+        let mut title = article.name.clone();
+        if offer.recipe {
+            title += " Recipe";
+        } else if let Some(n) = offer.amount.filter(|n| *n > 1 && panel.desk == Desk::Sell) {
+            title = format!("{n} {}", article.plural);
+        }
+        let width = 440.0_f32.min(p.screen.0 - x - 25.0);
+        let mut lines = vec![title, String::new()];
+        lines.extend(wrap(&article.info, width, font));
+        lines.extend(article.facts.iter().cloned());
+        if article.unported {
+            lines.push("(effet pas encore porté)".to_string());
+        }
+        let needs = if panel.desk == Desk::Craft { &article.needs[..] } else { &[] };
+        if !needs.is_empty() {
+            lines.push(String::new());
+            let named = needs.iter().map(|(c, n)| {
+                let name = catalog.get(c).map_or(c.as_str(), |a| if *n > 1 { &a.plural } else { &a.name });
+                format!("{n} {name} ({})", bag.count(c))
+            });
+            lines.extend(wrap(&format!("Ingredients: {}", named.collect::<Vec<_>>().join(", ")), width, font));
+        }
+        let size = (width, font.line * lines.len() as f32 + 10.0);
+        // Le cadre reste à l'écran, même en bas d'une longue liste.
+        let y = y.min(p.screen.1 - size.1 - 110.0).max(20.0).round();
+        p.frame([x, y, size.0, size.1]);
+        let black = [0.0, 0.0, 0.0, 1.0];
+        for (i, line) in lines.iter().enumerate() {
+            p.text(&self.medium, line, x + 2.0, y + 5.0 + font.line * i as f32, black);
+        }
+        let price = match (panel.desk, article.resale) {
+            (Desk::Buy, _) => format!("Cost: {}", if offer.recipe { article.recipe_price } else { article.price }),
+            (Desk::Sell, Some(price)) => format!("Sell Price: {price}"),
+            _ => return,
+        };
+        p.text(&self.medium, &price, x + size.0 - font.width(&price) - 2.0, y + 5.0, black);
+    }
+
+    /// DrawIngredientsBar : les ingrédients possédés, à gauche.
+    fn ingredients(&self, p: &mut Painter, bag: &Inventory, screen: (f32, f32)) {
+        let (x, top) = (MARGIN * 2.0, (screen.1 / 2.0 - 200.0).floor());
+        let (w, h) = p.size("ui-miscbox");
+        p.stretched("ui-miscbox", [x, top - h, w, h], WHITE);
+        if let Some(fill) = self.fill {
+            p.quad(fill, [x, top, 70.0, 350.0], [0.0, 0.0, 1.0, 1.0], 0.0, WHITE);
+        }
+        let (_, cap) = p.size("ui-itembox-cap");
+        p.sprite("ui-itembox-cap", x, top + 360.0 - cap, WHITE);
+        let held = bag.stacks.iter().filter(|s| s.ware.classfile.starts_with("Ingredients/"));
+        for (i, stack) in held.take(7).enumerate() {
+            p.icon(x + 10.0, top + 50.0 * i as f32, stack, WHITE, 1.0);
+        }
     }
 
     /// Nectars de soin au-dessus de la barre de vie, avec leur touche.

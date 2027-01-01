@@ -1,17 +1,19 @@
 //! Affiche un niveau et, avec --play, permet de le parcourir.
-//! C : collisions. P : cadrer le joueur. Origine : tout le niveau.
-//! --play : flèches pour courir, Maj pour marcher, Espace pour sauter, Bas pour s'accroupir,
+//! F3 : collisions. P : cadrer le joueur. Origine : tout le niveau.
+//! --play : souris pour viser, clic gauche pour frapper ou tirer, droit pour le bouclier, milieu pour lancer.
+//! Ou flèches (ou WASD, touches ZQSD d'un clavier français) pour courir, Maj pour marcher, Espace pour sauter, Bas pour s'accroupir,
 //! Haut et Bas pour escalader, Bas + Espace pour descendre d'une plateforme, E pour les portes et
 //! pour ramasser, J pour frapper (Haut ou Bas orientent le coup), K pour lever le bouclier,
 //! tenir J avec un arc, un javelot ou une bombe pour viser (Haut, Bas) et relâcher pour tirer,
-//! I pour lancer l'arme en main, 1 armes, 2 flèches, 3 bombes, Q pour changer de bouclier, F pour boire un nectar. L : éclairage.
+//! I pour lancer l'arme en main, 1 armes, 2 flèches, 3 bombes, 4 fioles, C pour fabriquer, Q pour changer de bouclier, F pour boire un nectar. L : éclairage.
 #[path = "../gpu.rs"]
 #[allow(dead_code)]
 mod gpu;
 
 use gpu::Gpu;
 use sdl3::event::Event;
-use sdl3::keyboard::{Keycode, Scancode};
+use sdl3::keyboard::{Keycode, Mod, Scancode};
+use sdl3::mouse::MouseButton;
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
@@ -25,24 +27,34 @@ use xnb2png::equipment::Equipment;
 use xnb2png::character::{find, player_color};
 use xnb2png::font::{self, Font};
 use xnb2png::game::{Input, Play};
-use xnb2png::hud::{self, Fades, Hud, Quad};
-use xnb2png::inventory::{Inventory, Tab, Ware};
+use xnb2png::hud::{self, Fades, Hud, Pointer, Quad};
+use xnb2png::inventory::{Inventory, Potion, Tab, Ware};
 use xnb2png::level::{self, Camera, Level};
-use xnb2png::physics::STEP;
+use xnb2png::loot::{Gain, Loot, Spill};
+use xnb2png::physics::{Vec2, STEP};
 use xnb2png::scene::{Mode, Vertex};
 use xnb2png::shots::Shots;
+use xnb2png::trade::{self, Catalog, Desk, Offer, Panel, Purse};
 use xnb2png::xnb;
 
 const CAPTURE: (u32, u32) = (1600, 900);
 /// Secondes entre la mort du joueur et la reprise du niveau.
 const RETRY_DELAY: f32 = 3.0;
+const LOCKPICK: &str = "Consumables/lockpick01";
+/// Fabrication : touche du jeu, sur la position physique de C.
+const CRAFT: Scancode = Scancode::C;
 
 /// Ce que le joueur garde d'un niveau à l'autre. `health` : None pour une santé pleine.
 #[derive(Clone, Default)]
 struct Keep {
     bag: Inventory,
     health: Option<f32>,
+    purse: Purse,
+    /// Secondes d'effet qui restent aux fioles.
+    potions: [f32; 3],
 }
+
+const POTIONS: [Potion; 3] = [Potion::Power, Potion::Dexterity, Potion::Ward];
 
 /// Un niveau chargé, avec son joueur à part pour pouvoir modifier les portes.
 struct Scene {
@@ -60,7 +72,18 @@ struct Scene {
     overlay: Option<usize>,
     hud: Option<Hud>,
     /// Ce que donne chaque objet à ramasser, par classe.
-    wares: HashMap<String, (Ware, usize)>,
+    wares: HashMap<String, Gain>,
+    loot: Loot,
+    catalog: Catalog,
+    /// Marchandises entamées, par rang du marchand.
+    stocks: HashMap<usize, Vec<Offer>>,
+    /// Nom et marchandises de chaque personnage (les personnages sortent de la scène en jeu).
+    shops: Vec<(String, Vec<Offer>)>,
+    /// Boutique, atelier ou coffre ouvert.
+    panel: Option<Panel>,
+    /// Dernier message, et le temps qu'il reste affiché.
+    note: (String, f32),
+    shield_key: String,
     /// Équipements déjà chargés, par classe.
     outfits: HashMap<String, Equipment>,
     colors: HashMap<&'static str, [f32; 3]>,
@@ -69,7 +92,7 @@ struct Scene {
 impl Scene {
     /// `from` : niveau quitté et identifiant de la porte empruntée.
     /// `bag` : l'inventaire, conservé d'un niveau à l'autre.
-    fn load(content: &Path, name: &str, from: Option<(&str, &str)>, bag: &Inventory) -> Result<Self, Box<dyn Error>> {
+    fn load(content: &Path, name: &str, from: Option<(&str, &str)>, bag: &Inventory, seed: u64) -> Result<Self, Box<dyn Error>> {
         let mut level = Level::load(content, name)?;
         let mut hero = level.hero.take();
         if let (Some(hero), Some((last, door))) = (&mut hero, from) {
@@ -83,7 +106,7 @@ impl Scene {
         // DrawGameText : TimesNewRoman 22, ou la police de dialogue à défaut.
         let font = ["Fonts/TimesNewRoman_22.xnb", "dialogueFont.xnb", "font.xnb"].iter().find_map(|name| hud::load_font(content, name, &mut level.textures));
         let hud = Hud::load(content, &mut level.textures).map_err(|e| eprintln!("interface : {e}")).ok();
-        let wares = level.items.iter().filter_map(|i| Some((i.classfile.clone(), Ware::load(content, &i.classfile)?))).collect();
+        let wares = level.items.iter().filter_map(|i| Some((i.classfile.clone(), Gain::load(content, &i.classfile)?.0))).collect();
         let colors_xml = find(content, "Settings/Colors.xml").and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
         let colors = ["Green", "Red"].into_iter().filter_map(|n| Some((n, player_color(&colors_xml, n)?.map(|c| f32::from(c) / 255.0)))).collect();
         let overlay = find(content, "UI/hud-overlay.xnb").and_then(|p| fs::read(p).ok()).and_then(|data| match xnb::read_texture(&data) {
@@ -96,9 +119,19 @@ impl Scene {
                 None
             }
         });
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors };
+        let spills: Vec<Spill> = level.spills().cloned().chain(level.npcs.iter().map(Npc::spill)).collect();
+        let color = hero.as_ref().map_or([1.0; 4], Hero::color);
+        let loot = Loot::load(content, name, &spills, color, &mut level.textures, seed);
+        let shops = level.npcs.iter().map(|n| (n.look.name.clone(), n.look.sells.clone())).collect();
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, catalog: Catalog::default(), stocks: HashMap::new(), panel: None, note: (String::new(), 0.0), shield_key: "Q".to_string() };
         scene.equip(content, bag);
         Ok(scene)
+    }
+
+    /// Montre un message au-dessus de la barre de vie.
+    fn say(&mut self, text: &str) {
+        println!("{text}");
+        self.note = (text.to_string(), 3.0);
     }
 
     /// Place le joueur ailleurs qu'à son départ (--at).
@@ -138,14 +171,27 @@ impl Scene {
     }
 
     /// Interface de combat : fixe, puis ce qui suit les personnages.
-    fn interface(&self, play: &Play, crowd: Option<&Crowd>, bag: &Inventory, fades: Fades, camera: &Camera, screen: (f32, f32)) -> Vec<Quad> {
+    fn interface(&self, play: &Play, crowd: Option<&Crowd>, keep: &Keep, fades: Fades, camera: &Camera, screen: (f32, f32)) -> Vec<Quad> {
         let Some(hud) = &self.hud else { return vec![] };
         let mut shields = crowd.map_or_else(Vec::new, Crowd::shields);
         shields.extend(play.gear.guard.filter(|_| play.fighter.shield_up).map(|g| (play.position(), play.facing_left(), g)));
         let bars = crowd.map_or_else(Vec::new, Crowd::bars);
         let mut quads = hud.world(&bars, &shields, &self.colors, camera, screen);
         quads.extend(hud.trajectory(&play.trajectory(&self.level.solids), camera, screen));
-        quads.extend(hud.draw(&play.fighter, bag, fades, screen));
+        quads.extend(hud.draw(&play.fighter, &keep.bag, &keep.purse, &self.shield_key, fades, screen));
+        if let Some(panel) = &self.panel {
+            let shop = self.shops.get(panel.owner).map_or("", |s| &s.0);
+            let (title, help) = match panel.desk {
+                Desk::Buy => (shop, "Haut, Bas : choisir   Entrée : acheter   Tab : vendre   Échap : fermer"),
+                Desk::Sell => (shop, "Haut, Bas : choisir   Entrée : vendre   Tab : acheter   Échap : fermer"),
+                Desk::Craft => ("Fabrication", "Haut, Bas : choisir   Entrée : fabriquer   Échap : fermer"),
+                Desk::Chest => ("Coffre", "Haut, Bas : choisir   Entrée : prendre   Échap : fermer"),
+            };
+            quads.extend(hud.panel(panel, title, help, &self.catalog, &keep.bag, &keep.purse, screen));
+        }
+        if self.note.1 > 0.0 {
+            quads.extend(hud.note(&self.note.0, self.note.1.min(1.0), screen));
+        }
         quads
     }
 
@@ -172,6 +218,8 @@ enum Action {
     Travel { to: String, door: String },
     /// Cet objet a été ramassé.
     Taken(String, Tab),
+    /// Pièces ou nourriture.
+    Gained(Gain),
 }
 
 /// Couples (fichier, nom affiché) des <Map> de Singleplayer.xml.
@@ -181,12 +229,12 @@ fn map_names(xml: &str) -> Vec<(String, String)> {
 }
 
 /// Ce que ferait la touche d'action ici : texte de l'info-bulle et point désigné (pixels).
-fn hint(scene: &Scene, position: (f32, f32), size: (f32, f32), bag: &Inventory) -> Option<(String, (f32, f32))> {
+fn hint(scene: &Scene, crowd: Option<&Crowd>, position: (f32, f32), size: (f32, f32), bag: &Inventory) -> Option<(String, (f32, f32))> {
     let level = &scene.level;
     if let Some((_, at)) = level.door_at(position, size) {
         return Some(("E  Open".to_string(), at));
     }
-    let wanted = |classfile: &str| scene.wares.get(classfile).is_some_and(|(ware, _)| bag.accepts(ware));
+    let wanted = |classfile: &str| scene.wares.get(classfile).is_some_and(|gain| gain.accepted(bag));
     let item = level.items.iter().find(|i| doors::overlaps(position, size, i.position, i.size) && wanted(&i.classfile));
     if let Some(item) = item {
         let above = (item.position.0, item.position.1 - item.size.1 / 2.0 * level::UNIT);
@@ -195,12 +243,31 @@ fn hint(scene: &Scene, position: (f32, f32), size: (f32, f32), bag: &Inventory) 
     if let Some((name, above)) = scene.shots.within(units(position), size, |w| bag.accepts(w)) {
         return Some((format!("E  Take {name}"), above));
     }
+    if let Some((name, above)) = scene.loot.within(units(position), size, bag) {
+        return Some((format!("E  Take {name}"), above));
+    }
+    if let Some(i) = level.chest_at(position, size) {
+        let chest = &level.chests[i];
+        let text = if chest.sealed {
+            "Sealed"
+        } else if !chest.locked {
+            "E  Open"
+        } else if bag.count(LOCKPICK) > 0 {
+            "E  Pick Lock"
+        } else {
+            "Locked"
+        };
+        return Some((text.to_string(), (chest.position.0, chest.position.1 - chest.size.1 / 2.0 * level::UNIT)));
+    }
+    if let Some((_, above)) = crowd.and_then(|c| c.merchant(units(position))) {
+        return Some(("E  Trade".to_string(), above));
+    }
     let portal = level.portals.iter().find(|p| doors::overlaps(position, size, p.position, p.size))?;
     // Textes du jeu (ApotheonGame).
     let text = if portal.sealed {
         "Sealed".to_string()
     } else if portal.locked {
-        "Locked".to_string()
+        (if bag.count(LOCKPICK) > 0 { "E  Pick Lock" } else { "Locked" }).to_string()
     } else {
         match &portal.leads {
             Leads::Level(to) => {
@@ -244,30 +311,242 @@ fn units((x, y): (f32, f32)) -> (f32, f32) {
 /// Ramasse l'objet ou le trait que touche le joueur, s'il a la place.
 fn pick_up(scene: &mut Scene, position: (f32, f32), size: (f32, f32), bag: &mut Inventory) -> Option<Action> {
     let wares = &scene.wares;
-    let item = scene.level.take_item(position, size, |i| wares.get(&i.classfile).is_some_and(|(ware, _)| bag.accepts(ware)));
+    let item = scene.level.take_item(position, size, |i| wares.get(&i.classfile).is_some_and(|gain| gain.accepted(bag)));
     let Some(item) = item else {
-        let (ware, strength) = scene.shots.take(units(position), size, |w| bag.accepts(w))?;
+        let Some((ware, strength)) = scene.shots.take(units(position), size, |w| bag.accepts(w)) else {
+            let (name, gain) = scene.loot.take(units(position), size, bag)?;
+            return Some(taken(name, gain, bag));
+        };
         let (name, tab) = (ware.name.clone(), ware.tab);
         bag.take_back(ware, strength);
         return Some(Action::Taken(name, tab));
     };
-    let (ware, count) = wares.get(&item.classfile)?.clone();
-    let tab = ware.tab;
-    bag.add(ware, count);
-    Some(Action::Taken(item.name, tab))
+    Some(taken(item.name, wares.get(&item.classfile)?.clone(), bag))
+}
+
+fn taken(name: String, gain: Gain, bag: &mut Inventory) -> Action {
+    match gain {
+        Gain::Ware(ware, count) => {
+            let tab = ware.tab;
+            bag.add(ware, count);
+            Action::Taken(name, tab)
+        }
+        other => Action::Gained(other),
+    }
+}
+
+/// Encaisse des pièces ou avale un repas.
+fn receive(play: &mut Play, keep: &mut Keep, fades: &mut Fades, gain: Gain) {
+    match gain {
+        Gain::Coins(n) => {
+            keep.purse.coins += n;
+            fades.coins = 5.0;
+        }
+        Gain::Meal(heal) => play.fighter.health = (play.fighter.health + heal).min(play.fighter.max_health.max(play.fighter.health)),
+        Gain::Ware(ware, count) => keep.bag.add(ware, count),
+    }
+}
+
+/// Se sert de la fiole en main (CFunc.UseItem) ; vrai si elle est vidée.
+fn use_item(scene: &mut Scene, play: &mut Play, bag: &mut Inventory) -> bool {
+    let ware = bag.weapon().ware.clone();
+    let used = if let Some((potion, seconds)) = ware.potion {
+        let sipped = play.fighter.sip();
+        if sipped {
+            play.fighter.enchant(potion, seconds);
+        }
+        sipped
+    } else if ware.heal > 0.0 {
+        play.fighter.drink(ware.heal)
+    } else {
+        scene.say(&format!("{} : effet pas encore porté", ware.name));
+        false
+    };
+    if used {
+        bag.remove(&ware.classfile, 1);
+    }
+    used
+}
+
+/// Ce que l'on fait dans une liste ouverte.
+#[derive(Clone, Copy, PartialEq)]
+enum Press {
+    Step(i32),
+    /// Ligne désignée à la souris.
+    Point(usize),
+    Confirm,
+    /// Achat ou vente.
+    Swap,
+    Close,
+}
+
+/// Ouvre la boutique du marchand de rang `who`, pour acheter ou pour vendre.
+fn open_shop(content: &Path, scene: &mut Scene, keep: &Keep, who: usize, desk: Desk) {
+    let Some((_, sells)) = scene.shops.get(who) else { return };
+    for offer in sells {
+        scene.catalog.learn(content, &offer.classfile);
+    }
+    for stack in &keep.bag.stacks {
+        scene.catalog.learn(content, &stack.ware.classfile);
+    }
+    let offers = scene.stocks.get(&who).unwrap_or(sells);
+    let panel = match desk {
+        Desk::Sell => Panel::sell(&keep.bag, &scene.catalog, who),
+        _ => Panel::new(Desk::Buy, trade::stock(offers, &scene.catalog, &keep.purse), who),
+    };
+    if panel.offers.is_empty() && desk != Desk::Sell {
+        scene.say("Nothing to buy");
+    } else {
+        scene.panel = Some(panel);
+    }
+}
+
+fn open_craft(content: &Path, scene: &mut Scene, keep: &Keep) {
+    for recipe in &keep.purse.recipes {
+        scene.catalog.learn(content, recipe);
+    }
+    scene.panel = Some(Panel::craft(&keep.purse));
+}
+
+/// LockboxInteract : crochète s'il le faut, puis montre ce que contient le coffre.
+fn open_chest(content: &Path, scene: &mut Scene, keep: &mut Keep, i: usize) {
+    let (id, locked, sealed) = (scene.level.chests[i].id(), scene.level.chests[i].locked, scene.level.chests[i].sealed);
+    if sealed {
+        return scene.say("Sealed");
+    }
+    if locked {
+        if !pick_lock(scene, keep, id) {
+            return;
+        }
+        scene.level.chests[i].locked = false;
+    }
+    let names = scene.level.chests[i].contents.clone().unwrap_or_else(|| scene.loot.lockbox());
+    let mut offers: Vec<Offer> = Vec::new();
+    for name in names {
+        if !scene.catalog.learn(content, &name) {
+            // Armures et clés ne se portent pas encore.
+            continue;
+        }
+        let classfile = xnb2png::inventory::path(&name);
+        match offers.iter_mut().find(|o| o.classfile == classfile) {
+            Some(known) => known.amount = known.amount.map(|n| n + 1),
+            None => offers.push(Offer { classfile, amount: Some(1), recipe: false }),
+        }
+    }
+    store(scene, i, &offers);
+    if offers.is_empty() {
+        scene.say("Empty");
+    } else {
+        scene.panel = Some(Panel::new(Desk::Chest, offers, i));
+    }
+}
+
+/// Range dans le coffre ce qu'on y laisse.
+fn store(scene: &mut Scene, i: usize, offers: &[Offer]) {
+    let left: Vec<String> = offers.iter().flat_map(|o| std::iter::repeat_n(o.classfile.clone(), o.amount.unwrap_or(1))).collect();
+    if left.is_empty() {
+        let id = scene.level.chests[i].id();
+        scene.level.repaint(id, [0.0; 3]);
+    }
+    scene.level.chests[i].contents = Some(left);
+}
+
+/// AttemptLockpick, sans les trois secondes d'attente ; false s'il n'y a plus de crochet.
+fn pick_lock(scene: &mut Scene, keep: &mut Keep, id: i32) -> bool {
+    if keep.bag.count(LOCKPICK) == 0 {
+        scene.say("Locked");
+        return false;
+    }
+    keep.bag.remove(LOCKPICK, 1);
+    scene.say("Lockpick -1");
+    if let Some(&green) = scene.colors.get("Green") {
+        scene.level.repaint(id, green);
+    }
+    true
+}
+
+/// Applique un geste à la liste ouverte ; vrai si des textures ont été chargées.
+fn press(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fades: &mut Fades, press: Press) -> bool {
+    let Some(mut panel) = scene.panel.take() else { return false };
+    let mut reload = false;
+    match press {
+        Press::Step(by) => panel.step(by),
+        Press::Point(row) => panel.select(row),
+        Press::Swap => {
+            let other = match panel.desk {
+                Desk::Buy => Some(Desk::Sell),
+                Desk::Sell => Some(Desk::Buy),
+                _ => None,
+            };
+            if let Some(desk) = other {
+                open_shop(content, scene, keep, panel.owner, desk);
+                if scene.panel.is_some() {
+                    return false;
+                }
+            }
+        }
+        Press::Close => return false,
+        Press::Confirm => {
+            if let Some(deal) = panel.choose(&scene.catalog, &mut keep.bag, &mut keep.purse) {
+                scene.say(&deal.text);
+                if deal.done {
+                    match panel.desk {
+                        Desk::Buy => _ = scene.stocks.insert(panel.owner, panel.offers.clone()),
+                        Desk::Chest => store(scene, panel.owner, &panel.offers),
+                        _ => {}
+                    }
+                    reload = dress(content, scene, play, &keep.bag);
+                }
+            }
+            if panel.offers.is_empty() && panel.desk != Desk::Sell {
+                return reload;
+            }
+        }
+    }
+    if matches!(panel.desk, Desk::Buy | Desk::Sell) {
+        fades.coins = 5.0;
+    }
+    scene.panel = Some(panel);
+    reload
 }
 
 /// Un pas de jeu : le joueur, les autres, les portes, et l'usure. Vrai si les textures ont changé.
-fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd: Option<&mut Crowd<'a>>, keep: &mut Keep, fades: &mut Fades, input: Input) -> bool {
+fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd: Option<&mut Crowd<'a>>, keep: &mut Keep, fades: &mut Fades, mut input: Input) -> bool {
+    scene.note.1 = (scene.note.1 - STEP).max(0.0);
+    if let Some(panel) = &mut scene.panel {
+        panel.flash = (panel.flash - 0.05).max(0.0);
+        if matches!(panel.desk, Desk::Buy | Desk::Sell) {
+            fades.coins = 5.0;
+        }
+        // L'atelier suspend le jeu ; devant un marchand ou un coffre, il continue sans nous.
+        if panel.desk == Desk::Craft {
+            return false;
+        }
+        input = Input::default();
+        if !play.fighter.alive() || crowd.as_ref().is_some_and(|c| !c.calm(play.body.position)) {
+            scene.panel = None;
+        }
+    }
     play.update(&scene.level.solids, input);
     play.fighter.batter(&play.gear.arms, |zones, force| scene.level.batter(zones, force));
     if let Some(crowd) = crowd.as_deref_mut() {
         crowd.update(&scene.level.solids, Some(play));
     }
-    scene.shots.update(&mut scene.level, Some(play), crowd);
+    scene.shots.update(&mut scene.level, Some(play), crowd.as_deref_mut());
+    for spill in scene.level.spilled.drain(..).chain(crowd.into_iter().flat_map(|c| c.fallen())) {
+        scene.loot.spill(&spill, &keep.bag);
+    }
+    let alive = play.fighter.alive();
+    for gain in scene.loot.update(&scene.level.solids, alive.then(|| (play.body.position, play.size()))) {
+        receive(play, keep, fades, gain);
+    }
     scene.level.animate(STEP);
     fades.update();
     keep.health = Some(play.fighter.health);
+    keep.potions = POTIONS.map(|p| play.fighter.left(p));
+    if play.using && use_item(scene, play, &mut keep.bag) {
+        return dress(content, scene, play, &keep.bag);
+    }
     let blunted = keep.bag.wear_weapon(std::mem::take(&mut play.wear));
     let broken = play.gear.guard.is_some_and(|g| keep.bag.set_shield(g.strength));
     if blunted || broken {
@@ -309,13 +588,23 @@ fn drink(play: &mut Play, bag: &mut Inventory) {
     }
 }
 
-fn interact(scene: &mut Scene, play: &mut Play, size: (f32, f32), bag: &mut Inventory) -> Action {
+fn interact(content: &Path, scene: &mut Scene, play: &mut Play, crowd: Option<&Crowd>, size: (f32, f32), keep: &mut Keep) -> Action {
     let position = play.position();
     if scene.level.open_door(position, size) {
         return Action::None;
     }
-    if let Some(action) = pick_up(scene, position, size, bag) {
+    if let Some(action) = pick_up(scene, position, size, &mut keep.bag) {
         return action;
+    }
+    if let Some(i) = scene.level.chest_at(position, size) {
+        open_chest(content, scene, keep, i);
+        return Action::None;
+    }
+    if let Some((who, _)) = crowd.and_then(|c| c.merchant(units(position))) {
+        if crowd.is_some_and(|c| c.calm(units(position))) {
+            open_shop(content, scene, keep, who, Desk::Buy);
+        }
+        return Action::None;
     }
     let level = &mut scene.level;
     let Some(i) = level.portals.iter().position(|p| doors::overlaps(position, size, p.position, p.size)) else {
@@ -326,7 +615,11 @@ fn interact(scene: &mut Scene, play: &mut Play, size: (f32, f32), bag: &mut Inve
         return Action::Message("La porte est scellée");
     }
     if portal.locked {
-        return Action::Message("La porte est verrouillée (crochetage non géré)");
+        let id = portal.id;
+        if pick_lock(scene, keep, id) {
+            scene.level.portals[i].locked = false;
+        }
+        return Action::None;
     }
     match &portal.leads {
         Leads::Level(to) => Action::Travel { to: to.clone(), door: portal.door_id.clone() },
@@ -349,6 +642,7 @@ struct Options {
     playing: bool,
     /// « --script right:1,use:0.1 » : rejoué avant la capture, pour les vérifications.
     script: Option<String>,
+    /// --coins, --recipe <classe> : bourse et recettes de départ.
     /// --weapon, --shield : classes de GameObjects portées au départ ; --item classe:nombre : en plus.
     keep: Keep,
     /// --hostile : tous les personnages armés attaquent à vue.
@@ -356,6 +650,13 @@ struct Options {
     /// --at x,y : point de départ du joueur, en unités du monde.
     at: Option<(f32, f32)>,
     lights: bool,
+}
+
+/// Graine du butin : fixe pour un script, afin de le rejouer à l'identique.
+const SCRIPT_SEED: u64 = 7;
+
+fn seed() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(SCRIPT_SEED, |t| t.as_nanos() as u64)
 }
 
 fn options() -> Result<Options, Box<dyn Error>> {
@@ -367,6 +668,11 @@ fn options() -> Result<Options, Box<dyn Error>> {
     let (capture, script) = (value("--capture").map(PathBuf::from), value("--script"));
     let at = value("--at").and_then(|v| v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))));
     let carried: Vec<String> = [value("--weapon"), value("--shield")].into_iter().flatten().collect();
+    let coins = value("--coins").map(|n| n.parse()).transpose()?.unwrap_or(0);
+    let mut recipes = Vec::new();
+    while let Some(recipe) = value("--recipe") {
+        recipes.push(xnb2png::inventory::path(&recipe));
+    }
     let mut items = Vec::new();
     while let Some(item) = value("--item") {
         items.push(item);
@@ -377,10 +683,16 @@ fn options() -> Result<Options, Box<dyn Error>> {
     let at_player = take("--player") || playing;
     let hostile = take("--hostile");
     let [content, name] = &args[..] else {
-        return Err("usage : level <Content> <niveau> [--play] [--player] [--collisions] [--hostile] [--at <x>,<y>] [--weapon <classe>] [--shield <classe>] [--item <classe>[:<nombre>]] [--capture <sortie.png>]".into());
+        return Err("usage : level <Content> <niveau> [--play] [--player] [--collisions] [--hostile] [--at <x>,<y>] [--weapon <classe>] [--shield <classe>] [--item <classe>[:<nombre>]] [--coins <n>] [--recipe <classe>] [--capture <sortie.png>]".into());
     };
     let content = PathBuf::from(content);
     let mut keep = Keep::default();
+    keep.purse.coins = coins;
+    for recipe in recipes {
+        if !keep.purse.knows(&recipe) {
+            keep.purse.recipes.push(recipe);
+        }
+    }
     for classfile in &carried {
         match Ware::load(&content, classfile) {
             Some((ware, count)) => keep.bag.add(ware, count),
@@ -409,6 +721,9 @@ fn enter<'a>(hero: &'a Hero, scene: &Scene, keep: &Keep) -> Option<Play<'a>> {
     if let Some(health) = keep.health {
         play.fighter.health = health;
     }
+    for (potion, left) in POTIONS.into_iter().zip(keep.potions).filter(|(_, left)| *left > 0.0) {
+        play.fighter.enchant(potion, left);
+    }
     Some(play)
 }
 
@@ -418,12 +733,13 @@ struct Shot {
     drawn: Vec<Fixed>,
     center: Option<(f32, f32)>,
     interface: Vec<Quad>,
-    bag: Inventory,
+    hint: Option<(String, (f32, f32))>,
 }
 
 /// Rejoue « action:durée,... » (left, right, up, down, walk, jump, use, shield, attack, throw, hold,
 /// weapon, arrows, bombs, guard, drink, wait). « throw » tient la touche de lancer, « attack+hold »
-/// celle d'attaque.
+/// celle d'attaque. « @dx;dy » vise à la souris, en unités depuis le joueur. Dans une liste : craft, next,
+/// prev, ok, tab, close.
 fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error>> {
     let script = options.script.as_deref().unwrap_or("wait:1");
     let mut parts = script.split(',').peekable();
@@ -437,7 +753,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
         let Some(mut play) = hero.as_ref().filter(|h| h.placed).and_then(|h| enter(h, &scene, &keep)) else {
             let drawn = hero.as_ref().map_or_else(Vec::new, |h| Crowd::new(h, &npcs, false).draw());
             scene.hero = hero;
-            return Ok(Shot { scene, drawn, center: None, interface: vec![], bag: keep.bag });
+            return Ok(Shot { scene, drawn, center: None, interface: vec![], hint: None });
         };
         let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile));
         let mut travel = None;
@@ -452,6 +768,8 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                     walk: action.contains("walk"),
                     jump: action.contains("jump") && i == 0,
                     jump_held: action.contains("jump"),
+                    target: action.split_once('@').and_then(|(_, t)| t.split_once(';')).and_then(|(x, y)| Some((play.body.position.0 + x.parse::<f32>().ok()?, play.body.position.1 + y.parse::<f32>().ok()?))),
+                    swipe: 0.0,
                     shield: action.contains("shield"),
                     attack: action.contains("attack") && i == 0,
                     throw: action.contains("throw") && i == 0,
@@ -463,13 +781,26 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                         "weapon" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Weapon),
                         "arrows" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Arrows),
                         "bombs" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Bombs),
+                        "item" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Item),
+                        "craft" => open_craft(content, &mut scene, &keep),
+                        "next" | "prev" | "ok" | "tab" | "close" => {
+                            let geste = match action {
+                                "next" => Press::Step(1),
+                                "prev" => Press::Step(-1),
+                                "ok" => Press::Confirm,
+                                "tab" => Press::Swap,
+                                _ => Press::Close,
+                            };
+                            press(content, &mut scene, &mut play, &mut keep, &mut fades, geste);
+                        }
                         "guard" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Shield),
                         "drink" => drink(&mut play, &mut keep.bag),
                         _ => {}
                     }
                 }
                 if action == "use" && i == 0 {
-                    match interact(&mut scene, &mut play, size, &mut keep.bag) {
+                    match interact(content, &mut scene, &mut play, crowd.as_ref(), size, &mut keep) {
+                        Action::Gained(gain) => receive(&mut play, &mut keep, &mut fades, gain),
                         Action::Taken(name, tab) => {
                             println!("ramassé : {name} ({tab:?})");
                             dress(content, &mut scene, &mut play, &keep.bag);
@@ -485,15 +816,15 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
             }
             let p = play.body.position;
             println!(
-                "{part} -> x {:.2} y {:.2} sol {} mur {} santé {:.1} endurance {:.2} bouclier {:.1}",
-                p.0, p.1, play.on_ground(), play.on_wall(), play.fighter.health, play.fighter.stamina, play.gear.guard.map_or(0.0, |g| g.strength)
+                "{part} -> x {:.2} y {:.2} sol {} mur {} santé {:.1} endurance {:.2} bouclier {:.1} pièces {}",
+                p.0, p.1, play.on_ground(), play.on_wall(), play.fighter.health, play.fighter.stamina, play.gear.guard.map_or(0.0, |g| g.strength), keep.purse.coins
             );
             if travel.is_some() {
                 break;
             }
         }
         if let Some((to, door)) = travel {
-            scene = Scene::load(content, &to, Some((&scene.name, &door)), &keep.bag)?;
+            scene = Scene::load(content, &to, Some((&scene.name, &door)), &keep.bag, SCRIPT_SEED)?;
             continue;
         }
         let mut drawn = Vec::new();
@@ -504,6 +835,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
             // Les autres personnages passent derrière le joueur.
             drawn = crowd.draw();
         }
+        drawn.extend(scene.loot.draw());
         drawn.extend(play.draw());
         drawn.extend(scene.shots.draw());
         if options.collisions {
@@ -511,18 +843,19 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
         }
         let screen = (CAPTURE.0 as f32, CAPTURE.1 as f32);
         let camera = Camera { center: play.position(), zoom: screen.1 / 1080.0 };
-        let interface = scene.interface(&play, crowd.as_ref(), &keep.bag, fades, &camera, screen);
+        let interface = scene.interface(&play, crowd.as_ref(), &keep, fades, &camera, screen);
         let center = Some(play.position());
+        let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep.bag).filter(|_| scene.panel.is_none());
         drop((play, crowd));
         scene.hero = hero;
-        return Ok(Shot { scene, drawn, center, interface, bag: keep.bag });
+        return Ok(Shot { scene, drawn, center, interface, hint });
     }
 }
 
 fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
-    let mut scene = Scene::load(&options.content, &options.name, None, &options.keep.bag)?;
+    let mut scene = Scene::load(&options.content, &options.name, None, &options.keep.bag, SCRIPT_SEED)?;
     scene.put_player(options.at);
-    let Shot { scene, drawn, center, interface, bag } = if options.playing {
+    let Shot { scene, drawn, center, interface, hint } = if options.playing {
         run_script(options, scene)?
     } else {
         let mut drawn = Vec::new();
@@ -532,7 +865,7 @@ fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
                 drawn.extend(hero.standing(&scene.gear));
             }
         }
-        Shot { scene, drawn, center: None, interface: vec![], bag: Inventory::default() }
+        Shot { scene, drawn, center: None, interface: vec![], hint: None }
     };
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
@@ -546,7 +879,6 @@ fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
     let quads = scene.level.build(&camera, screen, options.collisions, &drawn);
     let mut top = over(&scene, &camera, screen);
     if let Some(center) = center {
-        let hint = hint(&scene, center, body_size(&scene), &bag);
         add_bubble(&mut top, &scene, hint, center.1 - body_size(&scene).1 / 2.0 * level::UNIT, &camera, screen);
     }
     top.extend(interface);
@@ -565,11 +897,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         return capture(&options, path);
     }
     let content = &options.content;
-    let mut scene = Scene::load(content, &options.name, None, &options.keep.bag)?;
+    let mut scene = Scene::load(content, &options.name, None, &options.keep.bag, seed())?;
     scene.put_player(options.at);
     let mut keep = options.keep.clone();
     // De quoi reprendre le niveau après une mort : d'où l'on venait, et avec quoi.
-    let mut entry: (Option<(String, String)>, Inventory) = (None, keep.bag.clone());
+    let mut entry: (Option<(String, String)>, Keep) = (None, keep.clone());
 
     let sdl = sdl3::init()?;
     let window = sdl.video()?.window("Apotheon - niveau", 1280, 720).position_centered().resizable().high_pixel_density().build()?;
@@ -587,10 +919,15 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut config: Option<wgpu::SurfaceConfiguration> = None;
     let (mut collisions, mut follow) = (options.collisions, options.at_player);
     let mut lights = options.lights;
+    // Le viseur remplace la flèche du système tant qu'on joue.
+    sdl.mouse().show_cursor(!options.playing);
+    // À droite de Tab : « Q » ou « A » selon le clavier.
+    let shield_key = Keycode::from_scancode(Scancode::Q, Mod::empty(), false).map_or_else(|| "Q".to_string(), |k| k.name().to_uppercase());
 
     // Un tour de cette boucle par niveau visité.
     'level: loop {
         scene.show(&mut gpu);
+        scene.shield_key.clone_from(&shield_key);
         let size = body_size(&scene);
         // Le joueur est sorti de la scène : ramasser un objet la modifie.
         let hero = scene.hero.take();
@@ -600,25 +937,54 @@ fn run() -> Result<(), Box<dyn Error>> {
         let mut fades = Fades::default();
         let mut camera: Option<Camera> = None;
         let (mut accumulator, mut jump, mut action, mut attack, mut throw) = (0.0_f32, false, false, false, false);
-        let (mut switch, mut thirsty) = (None, false);
+        let (mut switch, mut thirsty, mut craft) = (None, false, false);
+        let mut presses: Vec<Press> = Vec::new();
+        // Souris : position (pixels), mouvement à venir, et qui commande, d'elle ou du clavier.
+        let (mut pointer, mut moved, mut swipe, mut mouse) = ((0.0_f32, 0.0_f32), (0.0_f32, 0.0_f32), 0.0_f32, false);
+        let (mut click, mut wheel) = (false, 0);
         let mut last = Instant::now();
         // Où aller ensuite ; None : reprendre ce niveau.
         let next = 'frames: loop {
+            let density = window.size_in_pixels().0 as f32 / window.size().0.max(1) as f32;
             for event in events.poll_iter() {
                 match event {
+                    Event::MouseMotion { x, y, xrel, yrel, .. } => {
+                        pointer = (x * density, y * density);
+                        moved = (moved.0 + xrel, moved.1 + yrel);
+                        // Un simple frôlement ne prend pas la main sur le clavier.
+                        mouse |= xrel.abs() + yrel.abs() > 3.0;
+                    }
+                    Event::MouseWheel { y, .. } => wheel += if y > 0.0 { 1 } else { -1 },
+                    Event::MouseButtonDown { mouse_btn: MouseButton::Right, .. } if scene.panel.is_some() => presses.push(Press::Close),
+                    Event::MouseButtonDown { mouse_btn, x, y, .. } => {
+                        (pointer, mouse) = ((x * density, y * density), true);
+                        click |= mouse_btn == MouseButton::Left;
+                        attack |= mouse_btn == MouseButton::Left && scene.panel.is_none();
+                        throw |= mouse_btn == MouseButton::Middle && scene.panel.is_none();
+                    }
+                    Event::KeyDown { scancode: Some(key), .. } if scene.panel.is_some() => match key {
+                        Scancode::Up | Scancode::W => presses.push(Press::Step(-1)),
+                        Scancode::Down | Scancode::S => presses.push(Press::Step(1)),
+                        Scancode::Return | Scancode::KpEnter | Scancode::E => presses.push(Press::Confirm),
+                        Scancode::Tab => presses.push(Press::Swap),
+                        Scancode::Escape | CRAFT => presses.push(Press::Close),
+                        _ => {}
+                    },
+                    Event::KeyDown { scancode: Some(CRAFT), repeat: false, .. } => craft = true,
                     Event::KeyDown { scancode: Some(Scancode::Space), repeat: false, .. } => jump = true,
                     Event::KeyDown { scancode: Some(Scancode::E), repeat: false, .. } => action = true,
-                    Event::KeyDown { scancode: Some(Scancode::J), repeat: false, .. } => attack = true,
-                    Event::KeyDown { scancode: Some(Scancode::I), repeat: false, .. } => throw = true,
+                    Event::KeyDown { scancode: Some(Scancode::J), repeat: false, .. } => (attack, mouse) = (true, false),
+                    Event::KeyDown { scancode: Some(Scancode::I), repeat: false, .. } => (throw, mouse) = (true, false),
                     Event::KeyDown { scancode: Some(Scancode::_1), repeat: false, .. } => switch = Some(Tab::Weapon),
                     Event::KeyDown { scancode: Some(Scancode::_2), repeat: false, .. } => switch = Some(Tab::Arrows),
                     Event::KeyDown { scancode: Some(Scancode::_3), repeat: false, .. } => switch = Some(Tab::Bombs),
-                    Event::KeyDown { keycode: Some(Keycode::Q), repeat: false, .. } => switch = Some(Tab::Shield),
+                    Event::KeyDown { scancode: Some(Scancode::_4), repeat: false, .. } => switch = Some(Tab::Item),
+                    Event::KeyDown { scancode: Some(Scancode::Q), repeat: false, .. } => switch = Some(Tab::Shield),
                     Event::KeyDown { scancode: Some(Scancode::F), repeat: false, .. } => thirsty = true,
                     Event::Quit { .. } | Event::KeyDown { scancode: Some(Scancode::Escape), .. } => break 'level,
                     Event::KeyDown { scancode: Some(Scancode::Home), .. } => (camera, follow) = (None, false),
                     Event::KeyDown { scancode: Some(Scancode::P), repeat: false, .. } => (camera, follow) = (None, true),
-                    Event::KeyDown { scancode: Some(Scancode::C), repeat: false, .. } => collisions = !collisions,
+                    Event::KeyDown { scancode: Some(Scancode::F3), repeat: false, .. } => collisions = !collisions,
                     Event::KeyDown { scancode: Some(Scancode::L), repeat: false, .. } => lights = !lights,
                     _ => {}
                 }
@@ -635,29 +1001,59 @@ fn run() -> Result<(), Box<dyn Error>> {
             let screen = (width as f32, height as f32);
             let view = camera.get_or_insert_with(|| start(&scene.level, hero.as_ref(), screen, follow));
             let keys = events.keyboard_state();
+            let buttons = events.mouse_state();
             let held = |k| keys.is_scancode_pressed(k);
             let mut dynamic = Vec::new();
             if let Some(play) = &mut play {
+                if std::mem::take(&mut craft) && play.fighter.alive() {
+                    open_craft(content, &mut scene, &keep);
+                }
+                let wheel = std::mem::take(&mut wheel);
+                if let Some(panel) = &scene.panel {
+                    // La souris choisit la ligne qu'elle survole ; un clic ailleurs ne fait rien.
+                    let row = Hud::row_at(panel, pointer, screen).filter(|_| click || moved != (0.0, 0.0));
+                    presses.extend(row.map(Press::Point));
+                    presses.extend(row.filter(|_| click).map(|_| Press::Confirm));
+                    presses.extend((wheel != 0).then_some(Press::Step(-wheel)));
+                } else if wheel != 0 {
+                    switch = switch.or(Some(keep.bag.current()));
+                }
+                click = false;
+                // Le joueur est au centre de l'écran.
+                let here = play.body.position;
+                let toward = ((pointer.0 - screen.0 / 2.0) / view.zoom / level::UNIT, (pointer.1 - screen.1 / 2.0) / view.zoom / level::UNIT);
+                let target: Option<Vec2> = mouse.then_some((here.0 + toward.0, here.1 + toward.1));
+                let length = toward.0.hypot(toward.1).max(0.1);
+                // Part du mouvement perpendiculaire au regard : positive vers le bas.
+                let mut across = (toward.0 * moved.1 - toward.1 * moved.0) / length * toward.0.signum();
+                moved = (0.0, 0.0);
                 // Physique à pas fixe, comme le jeu.
                 accumulator = (accumulator + dt).min(0.25);
                 let mut reload = false;
                 while accumulator >= STEP {
                     accumulator -= STEP;
+                    swipe = swipe * 0.5 + std::mem::take(&mut across);
+                    let either = |a, b| held(a) || held(b);
                     let input = Input {
-                        left: held(Scancode::Left),
-                        right: held(Scancode::Right),
-                        up: held(Scancode::Up),
-                        down: held(Scancode::Down),
+                        left: either(Scancode::Left, Scancode::A),
+                        right: either(Scancode::Right, Scancode::D),
+                        up: either(Scancode::Up, Scancode::W),
+                        down: either(Scancode::Down, Scancode::S),
+                        target,
+                        swipe,
                         walk: held(Scancode::LShift) || held(Scancode::RShift),
                         jump: std::mem::take(&mut jump),
                         jump_held: held(Scancode::Space),
-                        shield: held(Scancode::K),
+                        shield: held(Scancode::K) || buttons.is_mouse_button_pressed(MouseButton::Right),
                         // Un appui bref entre deux pas compte aussi.
                         attack: std::mem::take(&mut attack),
                         throw: std::mem::take(&mut throw),
-                        hold: held(Scancode::J) || held(Scancode::I),
+                        hold: either(Scancode::J, Scancode::I) || buttons.left() || buttons.middle(),
                     };
                     reload |= advance(content, &mut scene, play, crowd.as_mut(), &mut keep, &mut fades, input);
+                }
+                for geste in presses.drain(..) {
+                    reload |= press(content, &mut scene, play, &mut keep, &mut fades, geste);
                 }
                 if let Some(tab) = switch.take() {
                     reload |= cycle(content, &mut scene, play, &mut keep, &mut fades, tab);
@@ -666,19 +1062,17 @@ fn run() -> Result<(), Box<dyn Error>> {
                     drink(play, &mut keep.bag);
                 }
                 if std::mem::take(&mut action) && play.fighter.alive() {
-                    match interact(&mut scene, play, size, &mut keep.bag) {
+                    match interact(content, &mut scene, play, crowd.as_ref(), size, &mut keep) {
+                        Action::Gained(gain) => receive(play, &mut keep, &mut fades, gain),
                         Action::Taken(_, tab) => {
                             match tab {
-                                Tab::Weapon | Tab::Arrows | Tab::Bombs if keep.bag.current() == tab => fades.weapons = 2.0,
+                                Tab::Weapon | Tab::Arrows | Tab::Bombs | Tab::Item if keep.bag.current() == tab => fades.weapons = 2.0,
                                 Tab::Shield => fades.shields = 2.0,
                                 _ => {}
                             }
                             reload |= dress(content, &mut scene, play, &keep.bag);
                         }
-                        Action::Message(text) => {
-                            println!("{text}");
-                            window.set_title(&format!("Apotheon - {text}"))?;
-                        }
+                        Action::Message(text) => scene.say(text),
                         Action::Travel { to, door } => break 'frames Some((to, door)),
                         Action::None => {}
                     }
@@ -690,7 +1084,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                     gpu.set_textures(&scene.level.textures);
                 }
                 view.center = play.position();
-                dynamic = play.draw();
+                dynamic = scene.loot.draw();
+                dynamic.extend(play.draw());
                 dynamic.extend(scene.shots.draw());
                 if collisions {
                     dynamic.extend(play.outline(scene.level.white));
@@ -739,25 +1134,30 @@ fn run() -> Result<(), Box<dyn Error>> {
             let quads = scene.level.build(view, screen, collisions, &dynamic);
             let mut top = over(&scene, view, screen);
             if let Some(play) = &play {
-                let hint = hint(&scene, play.position(), size, &keep.bag).filter(|_| play.fighter.alive());
+                let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep.bag).filter(|_| play.fighter.alive() && scene.panel.is_none());
                 add_bubble(&mut top, &scene, hint, play.position().1 - size.1 / 2.0 * level::UNIT, view, screen);
-                top.extend(scene.interface(play, crowd.as_ref(), &keep.bag, fades, view, screen));
+                top.extend(scene.interface(play, crowd.as_ref(), &keep, fades, view, screen));
+                if let Some(hud) = scene.hud.as_ref().filter(|_| mouse || scene.panel.is_some()) {
+                    let ranged = play.gear.arms.ranged || play.fighter.aiming().is_some();
+                    let kind = if scene.panel.is_some() { Pointer::Menu } else if ranged { Pointer::Ranged } else { Pointer::Melee };
+                    top.extend(hud.pointer(kind, pointer, screen));
+                }
             }
             let light = lights.then(|| scene.level.lighting(view, screen));
             gpu.draw_lit(&frame.texture.create_view(&Default::default()), (width, height), &quads, light.as_ref(), &top);
             gpu.queue.present(frame);
         };
         let loaded = match &next {
-            Some((to, door)) => Scene::load(content, to, Some((&scene.name, door)), &keep.bag).map(|s| (s, Some((scene.name.clone(), door.clone())))),
+            Some((to, door)) => Scene::load(content, to, Some((&scene.name, door)), &keep.bag, seed()).map(|s| (s, Some((scene.name.clone(), door.clone())))),
             None => {
-                keep = Keep { bag: entry.1.clone(), health: None };
+                keep = Keep { health: None, ..entry.1.clone() };
                 let from = entry.0.as_ref().map(|(level, door)| (level.as_str(), door.as_str()));
-                Scene::load(content, &scene.name, from, &keep.bag).map(|s| (s, entry.0.clone()))
+                Scene::load(content, &scene.name, from, &keep.bag, seed()).map(|s| (s, entry.0.clone()))
             }
         };
         match loaded {
             Ok((next, from)) => {
-                entry = (from, keep.bag.clone());
+                entry = (from, keep.clone());
                 window.set_title(&format!("Apotheon - {}", next.name))?;
                 scene = next;
                 gpu.set_textures(&scene.level.textures);

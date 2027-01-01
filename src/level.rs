@@ -1,7 +1,8 @@
 //! Niveau immobile : brosses (Brushes.DrawBrush, UseTextureDictionary à false) et objets
 //! (OFunc.DrawGameObject) de Content/Levels/<nom>.xml.
 use crate::actors::{self, Fixed, Hero, Npc, Outline, Placed};
-use crate::physics::{Kind, Polygon, Solid};
+use crate::loot::Spill;
+use crate::physics::{support, Kind, Polygon, Solid, Vec2, GRAVITY};
 use crate::character::{find, player_color};
 use crate::doors::{self, Door, Leads, Portal};
 use crate::inventory;
@@ -96,6 +97,40 @@ struct Wall {
     broken: bool,
 }
 
+/// Caisse, vase, meuble : il n'arrête pas le joueur, mais se brise et lâche ce qu'il contient.
+struct Crate {
+    id: i32,
+    /// Encombrement, en unités du monde.
+    zone: Polygon,
+    center: Vec2,
+    /// Demi-largeur et demi-hauteur de sa boîte englobante.
+    half: Vec2,
+    toughness: f32,
+    spill: Spill,
+    /// Fixé au décor, ou pendu à une corde.
+    fixed: bool,
+    /// Vitesse de chute, s'il a perdu son appui.
+    fall: Option<f32>,
+}
+
+impl Chest {
+    pub fn id(&self) -> i32 {
+        self.id
+    }
+}
+
+/// Coffre à ouvrir (LOCKBOX).
+pub struct Chest {
+    id: i32,
+    /// Centre en pixels, taille en unités.
+    pub position: (f32, f32),
+    pub size: (f32, f32),
+    pub locked: bool,
+    pub sealed: bool,
+    /// Ce qui reste dedans ; None tant qu'on ne l'a pas ouvert et que le hasard en décide.
+    pub contents: Option<Vec<String>>,
+}
+
 /// Lueur brève d'une explosion.
 struct Flash {
     position: (f32, f32),
@@ -130,6 +165,10 @@ pub struct Level {
     lights: Vec<Light>,
     flashes: Vec<Flash>,
     walls: Vec<Wall>,
+    crates: Vec<Crate>,
+    pub chests: Vec<Chest>,
+    /// Ce qui s'est brisé depuis la dernière lecture.
+    pub spilled: Vec<Spill>,
     pub items: Vec<Item>,
     /// Dans l'ordre de dessin.
     pieces: Vec<Piece>,
@@ -264,6 +303,8 @@ struct Parser<'a> {
     items: Vec<Item>,
     lights: Vec<Light>,
     walls: Vec<Wall>,
+    crates: Vec<Crate>,
+    chests: Vec<Chest>,
     skipped: HashMap<String, usize>,
 }
 
@@ -513,7 +554,32 @@ impl Parser<'_> {
         let send_to_back = class.flag("SendToBack") && layer == GAME;
         let (w, h) = (number(e, "Width"), number(e, "Height"));
         let flag = |name| text(e, name) == Some("true");
-        let wearable = inventory::collectable(class) && layer == GAME;
+        let coins = class.number("CoinAmount").is_some_and(|n| n > 0.0);
+        let meal = class.flag("UseOnPickup") && class.number("HealthAmount").is_some_and(|n| n > 0.0);
+        let wearable = (inventory::collectable(class) || coins || meal) && layer == GAME;
+        let contents: Vec<String> = child(e, "ObjectsContained").into_iter().flat_map(|o| o.children()).filter_map(|s| s.text()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect();
+        let bounds = {
+            let (s, c) = rotation.sin_cos();
+            ((c * w).abs() + (s * h).abs(), (s * w).abs() + (c * h).abs())
+        };
+        if class.kind() == "LOCKBOX" && layer == GAME {
+            let used = flag("UsedSaved");
+            self.chests.push(Chest { id, position, size: bounds, locked: flag("Locked"), sealed: flag("Sealed"), contents: (used || !contents.is_empty()).then(|| contents.clone()) });
+        }
+        // Engine.cs : sans BodyTotalStength, 25 par unité de surface.
+        let zone = Polygon::rectangle((position.0 / UNIT, position.1 / UNIT), (w, h), rotation);
+        if let Some(zone) = zone.filter(|_| layer == GAME && !wall && class.kind() == "BASIC" && class.flag("BreakableBody") && class.flag("Solid")) {
+            let center = (position.0 / UNIT, position.1 / UNIT);
+            let spill = Spill {
+                at: center,
+                table: class.text("ItemSpawnType").map(str::to_string),
+                rate: class.number("ItemSpawnTypeDropRate").unwrap_or(1.0),
+                contents,
+                always: class.drops.clone(),
+            };
+            let toughness = class.number("BodyTotalStength").filter(|n| *n > 0.0).unwrap_or(w * h * 25.0);
+            self.crates.push(Crate { id, zone, center, half: (bounds.0 / 2.0, bounds.1 / 2.0), toughness, spill, fixed: class.flag("Static") || class.flag("Rope"), fall: None });
+        }
         if door {
             let solid = self.solids.len();
             self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, Kind::Plain, false);
@@ -534,9 +600,7 @@ impl Parser<'_> {
         }
         if wearable {
             // Boîte englobante : les armes de râtelier sont couchées.
-            let (s, c) = rotation.sin_cos();
-            let size = ((c * w).abs() + (s * h).abs(), (s * w).abs() + (c * h).abs());
-            self.items.push(Item { id, classfile: classfile.to_string(), name: display_name, position, size });
+            self.items.push(Item { id, classfile: classfile.to_string(), name: display_name, position, size: bounds });
         }
         if let Some(leads) = leads {
             self.portals.push(Portal {
@@ -577,6 +641,8 @@ impl Level {
             items: Vec::new(),
             lights: Vec::new(),
             walls: Vec::new(),
+            crates: Vec::new(),
+            chests: Vec::new(),
             skipped: HashMap::new(),
         };
 
@@ -709,7 +775,7 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items, lights: parser.lights, flashes: vec![], walls: parser.walls })
+        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items, lights: parser.lights, flashes: vec![], walls: parser.walls, crates: parser.crates, chests: parser.chests, spilled: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -744,7 +810,7 @@ impl Level {
         })
     }
 
-    /// Porte un coup aux murs que touchent ces zones ; vrai si l'un d'eux est touché.
+    /// Porte un coup aux murs et aux caisses que touchent ces zones ; vrai si un mur est touché.
     pub fn batter(&mut self, zones: &[Polygon], force: f32) -> bool {
         let solids = &self.solids;
         let hit = |w: &Wall| !w.broken && zones.iter().any(|z| z.overlaps(&solids[w.solid].shape));
@@ -759,7 +825,89 @@ impl Level {
             }
         }
         self.shatter(&fallen);
+        for c in self.crates.iter_mut().filter(|c| zones.iter().any(|z| z.overlaps(&c.zone))) {
+            c.toughness -= force;
+        }
+        self.smash();
         touched
+    }
+
+    /// Un trait qui file de `from` à `to` frappe les caisses sur son chemin.
+    pub fn pierce(&mut self, from: Vec2, to: Vec2, force: f32) -> bool {
+        let mut hit = false;
+        for c in self.crates.iter_mut().filter(|c| c.zone.crossed(from, to)) {
+            hit = true;
+            c.toughness -= force;
+        }
+        self.smash();
+        hit
+    }
+
+    /// Retire les caisses à bout, note leur butin et fait tomber ce qui reposait dessus.
+    fn smash(&mut self) {
+        let (broken, kept): (Vec<Crate>, Vec<Crate>) = std::mem::take(&mut self.crates).into_iter().partition(|c| c.toughness <= 0.0);
+        self.crates = kept;
+        for c in broken {
+            self.pieces.retain(|p| p.id != c.id);
+            self.loosen(c.center, c.half);
+            self.spilled.push(Spill { at: c.center, ..c.spill });
+        }
+    }
+
+    /// L'appui de centre `at` cède : ce qui est posé dessus commence à tomber.
+    fn loosen(&mut self, at: Vec2, half: Vec2) {
+        for c in self.crates.iter_mut().filter(|c| !c.fixed && c.fall.is_none()) {
+            let on_top = (c.center.1 + c.half.1 - (at.1 - half.1)).abs() < 1.0 && (c.center.0 - at.0).abs() < c.half.0 + half.0 - 0.2;
+            if on_top {
+                c.fall = Some(0.0);
+            }
+        }
+    }
+
+    /// Chute des caisses sans appui, jusqu'au sol ou à une autre caisse.
+    fn settle(&mut self, dt: f32) {
+        for i in 0..self.crates.len() {
+            let Some(speed) = self.crates[i].fall else { continue };
+            let (center, half) = (self.crates[i].center, self.crates[i].half);
+            let (speed, feet) = (speed + GRAVITY * dt, center.1 + half.1);
+            let reach = feet + speed * dt;
+            let grounds = [-0.7, 0.0, 0.7].into_iter().filter_map(|u| support(&self.solids, center.0 + half.0 * u, feet - half.1.min(0.5), reach));
+            let others = self.crates.iter().enumerate().filter(|(j, c)| *j != i && !c.fixed && (c.center.0 - center.0).abs() < c.half.0 + half.0 - 0.2);
+            let tops = others.map(|(_, c)| (c.center.1 - c.half.1, c.fall.is_some())).filter(|(top, _)| *top >= feet - 0.3 && *top <= reach);
+            let floor = grounds.map(|y| (y, false)).chain(tops).min_by(|a, b| a.0.total_cmp(&b.0));
+            let down = floor.map_or(reach, |f| f.0) - feet;
+            // Ce qu'il porte perd son appui à son tour.
+            self.loosen(center, half);
+            let c = &mut self.crates[i];
+            c.center.1 += down;
+            c.zone = c.zone.translated((0.0, down));
+            // Hors du niveau, on l'oublie.
+            c.fall = match floor {
+                // Posé sur une caisse qui tombe encore, il la suit.
+                Some((_, moving)) => moving.then_some(0.0),
+                None => (speed < 200.0).then_some(speed),
+            };
+            for piece in self.pieces.iter_mut().filter(|p| p.id == c.id) {
+                piece.position.1 += down * UNIT;
+            }
+        }
+    }
+
+    /// Tout ce qui peut lâcher quelque chose, pour en charger les images.
+    pub fn spills(&self) -> impl Iterator<Item = &Spill> {
+        self.crates.iter().map(|c| &c.spill)
+    }
+
+    /// Coffre que touche le joueur.
+    pub fn chest_at(&self, player: (f32, f32), body: (f32, f32)) -> Option<usize> {
+        self.chests.iter().position(|c| !c.contents.as_ref().is_some_and(Vec::is_empty) && doors::overlaps(player, body, c.position, c.size))
+    }
+
+    /// Serrure crochetée : l'objet prend la couleur des objets ouverts.
+    pub fn repaint(&mut self, id: i32, [r, g, b]: [f32; 3]) {
+        for piece in self.pieces.iter_mut().filter(|p| p.id == id) {
+            piece.color = [r, g, b, piece.color[3]];
+        }
     }
 
     /// CauseExplosion : brise les murs dont le centre est à moins de `size`, avec une lueur.
@@ -768,6 +916,10 @@ impl Level {
         let near = |w: &Wall| !w.broken && (w.center.0 - at.0).hypot(w.center.1 - at.1) < size;
         let fallen: Vec<usize> = (0..self.walls.len()).filter(|&i| near(&self.walls[i])).collect();
         self.shatter(&fallen);
+        for c in self.crates.iter_mut().filter(|c| (c.center.0 - at.0).hypot(c.center.1 - at.1) < size) {
+            c.toughness = 0.0;
+        }
+        self.smash();
     }
 
     fn shatter(&mut self, fallen: &[usize]) {
@@ -787,6 +939,7 @@ impl Level {
             f.left -= dt;
             f.left > 0.0
         });
+        self.settle(dt);
         for door in &mut self.doors {
             let step = door.advance(dt);
             if step <= 0.0 {
