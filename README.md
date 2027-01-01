@@ -76,7 +76,7 @@ haut et bas ou la souris pour choisir, Entrée, E ou clic pour valider, Tab pour
 fermer. On sait faire le nectar dès le départ. src/loot.rs reprend Settings/ItemDrops.xml : caisses, vases, coffres et
 adversaires tués donnent pièces, armes et ingrédients. Une caisse brisée fait tomber celles qu’elle portait.
 Fioles : vigueur (dégâts doublés), alacrité (gestes plus rapides) et égide (invulnérable).
-Grisés, car leur effet n’est pas porté : feu grégeois, pièges, mines, invocations, fioles de lumière et d’ombre.
+Grisés, car leur effet n’est pas porté : sentinelles, invocations, fioles de lumière et d’ombre.
 Absents : marché noir, cadeaux des dieux, dialogues des marchands.
 Le crochetage est immédiat.
 
@@ -90,6 +90,21 @@ Absents : armure des adversaires (toujours nulle dans les fiches), bonus des sym
 
 Maîtres d’armes (Agora, Acropole) : chaque leçon augmente dégâts et vitesse d’une famille d’armes (haches, lames, arcs,
 massues, lances), de 10 % au niveau 1 à 25 % au niveau 4. `--item WeaponUpgrades/blade-2` en donne une au départ.
+
+## Feu, pièges et mines
+Ils se rangent avec les bombes (touche 3). Le feu grégeois se lance et éclate au premier choc : ceux qu’il touche brûlent
+trois secondes (cinq points par seconde) et s’enfuient ; il épargne le joueur. Les billes de feu enflamment aussi.
+Mâchoires et mines se posent avec J ou le clic gauche, et se lancent avec I ou le clic du milieu. Les mâchoires mordent le
+premier adversaire qui marche dessus et l’empêchent de courir une seconde. La mine saute une seconde après qu’un adversaire
+s’en est approché, et son souffle n’épargne personne ; on peut la reprendre trois secondes après l’avoir posée.
+Vert : piège du joueur ; rouge : piège du niveau (Forest, Ares, Hades, Agora-house05). Un coup d’arme referme des mâchoires,
+que l’on peut alors ramasser. Les pièges tendus sont gardés dans les parties enregistrées.
+`--item Weapons/bomb-oil:5`, `--item Weapons/snakebite:3`, `--item Weapons/mineblast:3` en donnent au départ.
+
+src/particles.rs joue les effets de Content/Particles (les .xml, et leurs textures dans Content/Particles/Textures) : feu,
+explosions et morsures. Sang, poussière et effets du décor (ParticleEnt) ne le sont pas encore.
+Absents : chute de celui que les mâchoires prennent, flèche qui les referme, adversaires qui posent des pièges, piques et
+lames des niveaux, portes verrouillées qu’une explosion ouvre.
 
 ## Mémoire des niveaux
 src/memory.rs reprend Engine.SaveLevel : portes ouvertes, serrures crochetées, coffres, murs et caisses brisés, objets

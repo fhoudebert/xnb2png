@@ -1,4 +1,4 @@
-//! Flèches, armes lancées et bombes (CreateProjectile de CWeaponsFunc.cs, CharacterObjectDamage
+//! Flèches, armes lancées, bombes et pièges (CreateProjectile de CWeaponsFunc.cs, CharacterObjectDamage
 //! et CauseExplosion d'OFunc.cs). Un projectile est un segment qui vole la pointe en avant.
 use crate::actors::{self, Fixed};
 use crate::combat::{Blow, Outcome};
@@ -9,10 +9,12 @@ use crate::inventory::{Lesson, Ware};
 use crate::memory::Left;
 use crate::level::{Level, UNIT};
 use crate::objects::Class;
-use crate::physics::{Polygon, Solid, Vec2, GRAVITY, STEP};
+use crate::physics::{Kind, Polygon, Solid, Vec2, GRAVITY, STEP};
 
 /// Durée pendant laquelle un trait brisé reste visible.
 const BROKEN_TIME: f32 = 3.0;
+/// Temps que des mâchoires restent sur une jambe.
+pub const SNARE_TIME: f32 = 1.0;
 /// RemoveInHand des bombes, à défaut d'autre mèche.
 const FUSE: f32 = 2.0;
 
@@ -34,17 +36,54 @@ pub struct Ammo {
     /// Ce que le choc ajoute à TotalForce, par unité de vitesse.
     punch: f32,
     pub shield_damage: f32,
+    fire: bool,
     /// Solidité perdue au choc : 1. Zéro : il ne resservira pas.
     vanishes: bool,
     pub number: usize,
     explosion: Option<Explosion>,
     on_impact: bool,
+    pub trap: Option<Trap>,
+    /// Image repliée : en main, refermé sur une jambe ou désamorcé.
+    pub closed: Option<Gear>,
+    /// Épaisseur, en unités : un piège posé reste à plat.
+    height: f32,
+    /// Effets de particules : explosion, morsure, et flamme tant qu'il est allumé.
+    burst: String,
+    bite: Option<String>,
+    flame: Option<String>,
+    /// OnInHand : il brûle déjà dans la main.
+    pub lit_in_hand: bool,
+}
+
+/// Ce qui attend qu'on marche dessus.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Trap {
+    /// CharacterStickOnTouch : mord au contact, et force à marcher.
+    Jaws,
+    /// RemoveOnCharacterHitDistance : saute `delay` secondes après qu'on s'est approché à `near`.
+    Mine { near: f32, delay: f32 },
+}
+
+impl Trap {
+    pub fn read(class: &Class) -> Option<Trap> {
+        if class.flag("CharacterStickOnTouch") {
+            return Some(Trap::Jaws);
+        }
+        let near = class.number("RemoveOnCharacterHitDistance").filter(|d| *d > 0.0)?;
+        Some(Trap::Mine { near, delay: class.number("RemoveOnCharacterHit").unwrap_or(0.0) })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Explosion {
     pub size: f32,
     pub damage: f32,
+    /// ExplodeForce.
+    pub force: f32,
+    /// FireHit : il enflamme.
+    pub fire: bool,
+    /// ExplosionIgnoreTeam : il épargne celui qui l'a lancé.
+    spares: bool,
     fuse: f32,
 }
 
@@ -56,8 +95,13 @@ impl Ammo {
         // ApplyForce agit pendant un pas.
         let speed = class.number("ProjLaunchVelocity").filter(|v| *v > 0.0).unwrap_or(n("ProjLaunchForce", 0.0) * STEP / mass);
         let size = n("ExplodeSize", 0.0);
-        let on_impact = class.flag("ExplodeOnCollision");
+        let trap = Trap::read(class);
+        // Le feu grégeois disparaît, donc explose, au premier choc (RemoveAfterHitTime).
+        let brittle = class.flag("ExplodeOnRemove") && class.number("RemoveInHand").is_none() && class.number("RemoveAfterHitTime").is_some_and(|t| t > 0.0 && t < 0.1);
+        let on_impact = class.flag("ExplodeOnCollision") || brittle;
         let explodes = size > 0.0 && (on_impact || class.flag("ExplodeOnRemove"));
+        let fuse = if trap.is_some() { f32::MAX } else { n("RemoveInHand", FUSE) };
+        let effect = |name: &str| class.text(name).map(str::to_string);
         Ammo {
             classfile: classfile.to_string(),
             speed,
@@ -71,10 +115,18 @@ impl Ammo {
             length: h,
             punch: mass * 200.0 * n("PushMultiply", 1.0),
             shield_damage: n("ShieldDamageMultiply", 1.0),
+            fire: class.flag("FireHit"),
             vanishes: class.number("RemoveAfterHitTime").is_some_and(|t| t > 0.0 && t < 1.0),
             number: n("ProjectileNumber", 1.0) as usize,
-            explosion: explodes.then(|| Explosion { size, damage: n("ExplodeDamage", 0.0), fuse: n("RemoveInHand", FUSE) }),
+            explosion: explodes.then(|| Explosion { size, damage: n("ExplodeDamage", 0.0), force: n("ExplodeForce", 15.0), fire: class.flag("FireHit"), spares: class.flag("ExplosionIgnoreTeam"), fuse }),
             on_impact,
+            trap,
+            closed: None,
+            height: h,
+            burst: effect("ExplosionParticleEffect").unwrap_or_else(|| "explosion-small".to_string()),
+            bite: effect("ThrowHitParticleEffect"),
+            flame: effect("ParticleEffect"),
+            lit_in_hand: class.flag("OnInHand"),
         }
     }
 
@@ -98,7 +150,7 @@ impl Ammo {
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let length = dx.hypot(dy).max(1e-3);
         let point = (from.0 + dx * t, from.1 + dy * t);
-        Blow { damage, point, head, way: (dx / length, dy / length), behind: 1.0, shield_damage: self.shield_damage, interrupts: true }
+        Blow { damage, point, head, way: (dx / length, dy / length), behind: 1.0, shield_damage: self.shield_damage, interrupts: true, fire: self.fire }
     }
 
     /// Points du trajet à venir, tous les deux pas, pour montrer la visée.
@@ -134,6 +186,8 @@ impl Ammo {
 pub enum Owner {
     Player,
     Foe(usize),
+    /// Piège du niveau : il prend n'importe qui.
+    Level,
 }
 
 /// Demande de tir, émise par un personnage au moment où il lâche le coup.
@@ -167,11 +221,25 @@ struct Shot {
     age: f32,
     /// Âge auquel il disparaît (ou explose).
     until: f32,
+    /// Piège tendu, et l'entité du niveau dont il vient.
+    armed: bool,
+    id: Option<i32>,
+    /// Celui qu'il a touché en explosant ; usize::MAX : le joueur.
+    hit: Option<usize>,
+}
+
+/// Effet de particules à montrer : son nom, où, et depuis quand s'il dure.
+pub struct Cue {
+    pub effect: String,
+    pub at: Vec2,
+    pub age: Option<f32>,
 }
 
 #[derive(Default)]
 pub struct Shots {
     list: Vec<Shot>,
+    /// Effets demandés pendant le dernier pas.
+    pub cues: Vec<Cue>,
 }
 
 /// Premier solide rencontré de `a` à `b` : point (0 à 1) et normale.
@@ -188,11 +256,34 @@ impl Shots {
         }
         let until = launch.ammo.explosion.filter(|_| !launch.ammo.on_impact).map_or(f32::MAX, |e| e.fuse);
         let (x, y) = launch.velocity;
-        self.list.push(Shot { position: launch.from, velocity: (x, y), rotation: y.atan2(x) + std::f32::consts::FRAC_PI_2, state: State::Flying, age: 0.0, until, launch });
+        let armed = launch.ammo.trap.is_some();
+        // Un piège se pose à plat.
+        let rotation = if armed { 0.0 } else { y.atan2(x) + std::f32::consts::FRAC_PI_2 };
+        self.list.push(Shot { position: launch.from, velocity: (x, y), rotation, state: State::Flying, age: 0.0, until, armed, id: None, hit: None, launch });
+    }
+
+    /// Un piège déjà tendu : du niveau (`id`), ou laissé par le joueur.
+    pub fn set(&mut self, launch: Launch, rotation: f32, id: Option<i32>) {
+        self.list.push(Shot { position: launch.from, velocity: (0.0, 0.0), rotation, state: State::Flying, age: 0.0, until: f32::MAX, armed: true, id, hit: None, launch });
+    }
+
+    /// Une arme qui touche des mâchoires les referme (WeaponHitBody) ; vrai si c'est le cas.
+    pub fn disarm(&mut self, zones: &[Polygon], level: &mut Level) -> bool {
+        let mut any = false;
+        for s in self.list.iter_mut().filter(|s| s.armed && s.launch.ammo.trap == Some(Trap::Jaws) && matches!(s.state, State::Resting)) {
+            let (w, h) = (s.launch.image.size.0 / UNIT, s.launch.ammo.height);
+            let body = Polygon::rectangle(s.position, (w, h), s.rotation);
+            if body.is_some_and(|b| zones.iter().any(|z| z.overlaps(&b))) {
+                s.shut(level);
+                any = true;
+            }
+        }
+        any
     }
 
     /// Un pas de 1/60 s : départs, vol, impacts et explosions.
     pub fn update<'a>(&mut self, level: &mut Level, mut play: Option<&mut Play<'a>>, mut crowd: Option<&mut Crowd<'a>>) {
+        self.cues.clear();
         for launch in play.as_deref_mut().map(Play::launches).into_iter().flatten() {
             self.add(launch, &level.solids);
         }
@@ -205,35 +296,51 @@ impl Shots {
             match shot.state {
                 State::Flying => {
                     if let Some(blast) = shot.fly(level, play.as_deref_mut(), crowd.as_deref_mut()) {
-                        blasts.push((blast, shot.position, shot.launch.owner));
+                        blasts.push((blast, shot.position, shot.launch.owner, None));
                     }
                 }
-                State::Carried(who, offset) => match crowd.as_ref().and_then(|c| c.center(who)) {
+                State::Carried(who, offset) => match shot.carrier(who, play.as_deref(), crowd.as_deref()) {
                     Some(center) => shot.position = (center.0 + offset.0, center.1 + offset.1),
                     // Le corps a disparu : le trait aussi.
                     None => shot.until = 0.0,
                 },
                 State::Resting => {}
             }
+            if shot.armed && shot.until == f32::MAX {
+                let cue = shot.spring(level, play.as_deref_mut(), crowd.as_deref_mut());
+                self.cues.extend(cue);
+            }
+            let ammo = &shot.launch.ammo;
+            // Allumé : en vol, ou mine qui va sauter.
+            if let Some(flame) = ammo.flame.as_ref().filter(|_| ammo.explosion.is_some() && (ammo.trap.is_none() || shot.until < f32::MAX)) {
+                self.cues.push(Cue { effect: flame.clone(), at: shot.position, age: Some(shot.age) });
+                level.glow(shot.position, 5.0, 0.3);
+            }
             if shot.age >= shot.until {
-                blasts.extend(shot.launch.ammo.explosion.map(|e| (e, shot.position, shot.launch.owner)));
+                if let Some(e) = ammo.explosion {
+                    blasts.push((e, shot.position, shot.launch.owner, shot.hit));
+                    self.cues.push(Cue { effect: ammo.burst.clone(), at: shot.position, age: None });
+                    if let Some(id) = shot.id {
+                        level.forget(id);
+                    }
+                }
             }
         }
         self.list.retain(|s| s.age < s.until);
-        for (blast, at, owner) in blasts {
+        for (blast, at, owner, hit) in blasts {
             level.explode(at, blast.size);
             if let Some(crowd) = crowd.as_deref_mut() {
-                crowd.blast(blast, at, owner, &level.solids);
+                crowd.blast(blast, at, owner, &level.solids, hit);
             }
-            if let Some(play) = play.as_deref_mut() {
-                play.blast(blast, at, &level.solids);
+            if let Some(play) = play.as_deref_mut().filter(|_| !(blast.spares && owner == Owner::Player)) {
+                play.blast(blast, at, &level.solids, hit == Some(usize::MAX));
             }
         }
     }
 
     pub fn draw(&self) -> Vec<Fixed> {
         self.list.iter().map(|s| {
-            let fade = if s.launch.ammo.explosion.is_some() { 1.0 } else { ((s.until - s.age) / 0.5).clamp(0.0, 1.0) };
+            let fade = if s.launch.ammo.explosion.is_some() || s.launch.ammo.trap.is_some() { 1.0 } else { ((s.until - s.age) / 0.5).clamp(0.0, 1.0) };
             let [r, g, b, a] = s.launch.color;
             actors::sprite(s.launch.image, (s.position.0 * UNIT, s.position.1 * UNIT), s.rotation, [r, g, b, a * fade])
         }).collect()
@@ -255,19 +362,62 @@ impl Shots {
 
     /// Traits encore entiers ; ceux qui volent tomberont là.
     pub fn left(&self) -> impl Iterator<Item = Left> + '_ {
-        let whole = self.list.iter().filter(|s| s.until == f32::MAX && s.launch.ammo.explosion.is_none() && !matches!(s.state, State::Carried(..)));
-        whole.filter_map(|s| s.launch.ware.as_ref().map(|(w, strength)| Left { classfile: w.classfile.clone(), position: s.position, strength: Some(*strength), rotation: s.rotation, resting: matches!(s.state, State::Resting) }))
+        // Les pièges du niveau encore tendus reviennent avec lui.
+        let whole = self.list.iter().filter(|s| s.until == f32::MAX && (s.launch.ammo.explosion.is_none() || s.launch.ammo.trap.is_some()) && !matches!(s.state, State::Carried(..)) && !(s.armed && s.id.is_some()));
+        whole.filter_map(|s| s.launch.ware.as_ref().map(|(w, strength)| Left { classfile: w.classfile.clone(), position: s.position, strength: Some(*strength), rotation: s.rotation, resting: matches!(s.state, State::Resting), armed: s.armed }))
     }
 
     fn reach(&self, position: Vec2, size: Vec2, accepts: impl Fn(&Ware) -> bool) -> Option<usize> {
         self.list.iter().position(|s| {
             let near = (s.position.0 - position.0).abs() < size.0 / 2.0 + 1.5 && (s.position.1 - position.1).abs() < size.1 / 2.0 + 1.5;
-            near && s.until == f32::MAX && matches!(s.state, State::Resting) && s.launch.ware.as_ref().is_some_and(|(w, _)| accepts(w))
+            // Des mâchoires tendues ne se reprennent pas ; une mine, trois secondes après la pose.
+            let safe = !s.armed || (s.launch.owner == Owner::Player && s.age > 3.0 && s.launch.ammo.trap != Some(Trap::Jaws));
+            near && safe && s.until == f32::MAX && matches!(s.state, State::Resting) && s.launch.ware.as_ref().is_some_and(|(w, _)| accepts(w))
         })
     }
 }
 
 impl Shot {
+    fn carrier(&self, who: usize, play: Option<&Play>, crowd: Option<&Crowd>) -> Option<Vec2> {
+        if who == usize::MAX { play.map(|p| p.body.position) } else { crowd.and_then(|c| c.center(who)) }
+    }
+
+    /// Replié : il ne fait plus rien, et peut se ramasser.
+    fn shut(&mut self, level: &mut Level) {
+        self.armed = false;
+        self.launch.image = self.launch.ammo.closed.unwrap_or(self.launch.image);
+        self.launch.color = [0.0, 0.0, 0.0, 1.0];
+        if let Some(id) = self.id.take() {
+            level.forget(id);
+        }
+    }
+
+    /// Le piège tendu a-t-il pris quelqu'un ? Il mord, ou s'allume.
+    fn spring(&mut self, level: &mut Level, play: Option<&mut Play>, crowd: Option<&mut Crowd>) -> Option<Cue> {
+        let (ammo, owner, at) = (self.launch.ammo.clone(), self.launch.owner, self.position);
+        // Le joueur ne se prend pas à ses propres pièges.
+        let play = play.filter(|_| owner != Owner::Player);
+        match ammo.trap? {
+            Trap::Mine { near, delay } => {
+                if crowd.is_some_and(|c| c.near(at, near, owner)) || play.is_some_and(|p| p.near(at, near)) {
+                    self.until = self.age + delay;
+                }
+                None
+            }
+            Trap::Jaws => {
+                let half = self.launch.image.size.0 / UNIT / 2.0;
+                let harm = ammo.harm(self.velocity.0.hypot(self.velocity.1));
+                let blow = Blow { way: (0.0, -1.0), ..ammo.blow(harm, at, (at.0, at.1 - 1.0), 0.0, false) };
+                let (who, center) = crowd.and_then(|c| c.snap(at, half, owner, &blow)).or_else(|| Some((usize::MAX, play?.snap(at, half, &blow)?)))?;
+                self.shut(level);
+                // AttachedToTime : il serre la jambe une seconde, puis disparaît.
+                self.state = State::Carried(who, (at.0 - center.0, at.1 - center.1));
+                self.until = self.age + SNARE_TIME;
+                ammo.bite.map(|effect| Cue { effect, at, age: None })
+            }
+        }
+    }
+
     /// Avance d'un pas ; renvoie l'explosion si l'impact la déclenche.
     fn fly(&mut self, level: &mut Level, play: Option<&mut Play>, crowd: Option<&mut Crowd>) -> Option<Explosion> {
         let ammo = self.launch.ammo.clone();
@@ -280,22 +430,31 @@ impl Shot {
         }
         let way = (self.velocity.0 / speed, self.velocity.1 / speed);
         // La pointe mène ; ce qui tourne est traité par son centre.
-        let lead = if ammo.spins || ammo.explosion.is_some() { 0.3 } else { ammo.length / 2.0 };
+        let lead = if ammo.trap.is_some() {
+            ammo.height / 2.0
+        } else if ammo.spins || ammo.explosion.is_some() { 0.3 } else { ammo.length / 2.0 };
         let (from, move_by) = (self.position, (self.velocity.0 * STEP, self.velocity.1 * STEP));
         let to = (from.0 + move_by.0 + way.0 * lead, from.1 + move_by.1 + way.1 * lead);
-        let wall = obstacle(&level.solids, from, to);
+        let mut wall = obstacle(&level.solids, from, to);
+        // Un piège se pose aussi sur les plateformes.
+        if ammo.trap.is_some() && self.velocity.1 > 0.0 {
+            let floors = level.solids.iter().enumerate().filter(|(_, s)| s.kind == Kind::TopOnly);
+            let tops = floors.filter_map(|(i, s)| s.shape.entry(from, to).filter(|(_, n)| n.1 < -0.5).map(|(t, n)| (i, t, n)));
+            wall = wall.into_iter().chain(tops).min_by(|a, b| a.1.total_cmp(&b.1));
+        }
         let limit = wall.map_or(1.0, |w| w.1);
         // Un personnage avant le mur ?
-        if ammo.explosion.is_none() || ammo.on_impact {
+        if ammo.trap.is_none() && (ammo.explosion.is_none() || ammo.on_impact) {
             let harm = ammo.harm(speed);
             let struck = match self.launch.owner {
                 Owner::Player => crowd.and_then(|c| c.shot(from, to, limit, harm, &ammo)),
+                Owner::Level => None,
                 Owner::Foe(_) => play.and_then(|p| p.shot(from, to, limit, harm, &ammo)).map(|(t, o)| (usize::MAX, t, o, (0.0, 0.0))),
             };
             if let Some((who, t, outcome, center)) = struck {
                 self.position = (from.0 + (to.0 - from.0) * t - way.0 * lead * 0.6, from.1 + (to.1 - from.1) * t - way.1 * lead * 0.6);
                 if ammo.on_impact {
-                    self.until = 0.0;
+                    (self.until, self.hit) = (0.0, Some(who));
                     return None;
                 }
                 self.wear();
@@ -312,11 +471,17 @@ impl Shot {
         // Une caisse cède sous le trait, qui perd de son élan.
         if level.pierce(from, (from.0 + (to.0 - from.0) * limit, from.1 + (to.1 - from.1) * limit), speed * ammo.punch) {
             self.velocity = (self.velocity.0 * 0.5, self.velocity.1 * 0.5);
+            if ammo.on_impact {
+                self.until = 0.0;
+                return None;
+            }
         }
         match wall {
             None => {
                 self.position = (from.0 + move_by.0, from.1 + move_by.1);
-                if ammo.spins {
+                if ammo.trap.is_some() {
+                    // Il tombe à plat.
+                } else if ammo.spins {
                     self.rotation += 12.0 * STEP * self.velocity.0.signum();
                 } else if ammo.explosion.is_none() {
                     self.rotation = way.1.atan2(way.0) + std::f32::consts::FRAC_PI_2;
@@ -332,7 +497,17 @@ impl Shot {
                     level.batter(&[zone], speed * ammo.punch);
                 }
                 self.position = (point.0 - way.0 * lead * 0.7, point.1 - way.1 * lead * 0.7);
-                if ammo.explosion.is_some() {
+                if ammo.trap.is_some() {
+                    if normal.1 < -0.5 && (speed < 25.0 || (ammo.stick > 0.0 && speed > ammo.stick)) {
+                        self.state = State::Resting;
+                        self.velocity = (0.0, 0.0);
+                        self.rotation = normal.1.atan2(normal.0) + std::f32::consts::FRAC_PI_2;
+                        let half = ammo.height / 2.0;
+                        self.position = (point.0 + normal.0 * half, point.1 + normal.1 * half);
+                    } else {
+                        self.rebound(normal, ammo.bounce);
+                    }
+                } else if ammo.explosion.is_some() {
                     self.rebound(normal, ammo.bounce);
                 } else if ammo.stick > 0.0 && speed > ammo.stick {
                     self.wear();
@@ -391,7 +566,8 @@ mod tests {
     fn arrow() -> Ammo {
         Ammo {
             classfile: String::new(), speed: 200.0, damage: 12.0, slow: 50.0, fast: 200.0, stick: 30.0, bounce: 0.3, spins: false, damping: 1.0,
-            length: 2.5, punch: 1.0, shield_damage: 1.0, vanishes: false, number: 1, explosion: None, on_impact: false,
+            length: 2.5, punch: 1.0, shield_damage: 1.0, fire: false, vanishes: false, number: 1, explosion: None, on_impact: false, trap: None,
+            closed: None, height: 1.0, burst: String::new(), bite: None, flame: None, lit_in_hand: false,
         }
     }
 
@@ -412,11 +588,13 @@ mod tests {
 
     #[test]
     fn mur_qui_abrite_du_souffle() {
-        let blast = Explosion { size: 13.0, damage: 35.0, fuse: 2.0 };
+        let blast = Explosion { size: 13.0, damage: 35.0, force: 15.0, fire: false, spares: false, fuse: 2.0 };
         let wall = Solid { shape: Polygon::rectangle((3.0, 0.0), (1.0, 10.0), 0.0).unwrap(), kind: Kind::Plain, climbable: false };
-        let hurt = |solids: &[Solid]| combat::blown(blast, (0.0, 0.0), (6.5, 0.0), solids).map(|(b, _)| b.damage);
+        let hurt = |solids: &[Solid]| combat::blown(blast, (0.0, 0.0), (6.5, 0.0), solids, false).map(|(b, _)| b.damage);
         assert!((hurt(&[]).unwrap() - 35.0).abs() < 0.01);
         assert!(hurt(&[wall]).is_none());
-        assert!(combat::blown(blast, (0.0, 0.0), (14.0, 0.0), &[]).is_none());
+        assert!(combat::blown(blast, (0.0, 0.0), (14.0, 0.0), &[], false).is_none());
+        // Touché de plein fouet : les dégâts de la fiche, sans calcul de distance.
+        assert_eq!(combat::blown(blast, (0.0, 0.0), (1.0, 0.0), &[], true).unwrap().0.damage, 35.0);
     }
 }

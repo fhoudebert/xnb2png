@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 
 /// Texture d'un objet tenu, dessinée à sa taille et centrée sur l'os.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Gear {
     pub image: usize,
     pub size: (f32, f32),
@@ -30,6 +30,8 @@ pub struct Equipment {
     pub missile: Option<(Ammo, Gear)>,
     /// Fiole ou outil tenu en main : attaquer s'en sert.
     pub tool: bool,
+    /// ThrowOnUse : attaquer le pose au sol, à cette image de l'animation (UseFrame).
+    pub places: Option<usize>,
     /// Armure : textures qui passent devant celles de l'apparence.
     pub skin: Skin,
     /// Classe de l'arme, que lâche un adversaire tué.
@@ -115,8 +117,15 @@ impl Equipment {
             self.classfile = class.text("DropItemClass").unwrap_or(classfile).to_string();
         }
         if slot != Slot::Shield && self.arms.throwable {
-            let out = class.text("OutOfHandTexture").and_then(load).or(self.weapon);
-            self.missile = out.map(|image| (Ammo::read(&class, classfile), image));
+            let out = class.text("OutOfHandTexture").or_else(|| class.text("ProjectileTexture")).and_then(load).or(self.weapon);
+            let mut ammo = Ammo::read(&class, classfile);
+            ammo.closed = self.weapon;
+            if class.flag("ThrowOnUse") {
+                // Les sentinelles ne sont pas portées : ni posées, ni lancées.
+                self.places = ammo.trap.map(|_| class.number("UseFrame").unwrap_or(0.0) as usize);
+                (self.tool, self.arms.throwable) = (ammo.trap.is_none(), ammo.trap.is_some());
+            }
+            self.missile = out.map(|image| (ammo, image));
         }
         Ok(slot)
     }

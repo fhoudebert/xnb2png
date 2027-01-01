@@ -228,13 +228,13 @@ impl Loot {
 
     /// Repose ce qu'on avait laissé.
     pub fn restore(&mut self, left: &[Left]) {
-        for l in left.iter().filter(|l| self.kinds.contains_key(&l.classfile)) {
+        for l in left.iter().filter(|l| !l.armed && self.kinds.contains_key(&l.classfile)) {
             self.drops.push(Drop { kind: l.classfile.clone(), position: l.position, velocity: (0.0, 0.0), rotation: l.rotation, resting: l.resting, age: SETTLE, strength: l.strength });
         }
     }
 
     pub fn left(&self) -> impl Iterator<Item = Left> + '_ {
-        self.drops.iter().map(|d| Left { classfile: d.kind.clone(), position: d.position, strength: d.strength, rotation: d.rotation, resting: d.resting })
+        self.drops.iter().map(|d| Left { classfile: d.kind.clone(), position: d.position, strength: d.strength, rotation: d.rotation, resting: d.resting, armed: false })
     }
 
     /// Contenu d'un coffre que le niveau laisse au hasard (LockboxInteract).

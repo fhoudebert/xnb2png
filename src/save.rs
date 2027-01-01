@@ -157,7 +157,7 @@ fn write_memory(out: &mut String, name: &str, memory: &Memory) {
         line(out, "personne", &[id, &p.health, &p.position.0, &p.position.1, &p.facing_left, &p.up]);
     }
     for l in &memory.left {
-        line(out, "pose", &[&l.classfile, &l.position.0, &l.position.1, &option(&l.strength), &l.rotation, &l.resting]);
+        line(out, "pose", &[&l.classfile, &l.position.0, &l.position.1, &option(&l.strength), &l.rotation, &l.resting, &l.armed]);
     }
     for id in sorted(memory.stocks.keys()) {
         // Un étal vidé compte aussi.
@@ -179,7 +179,7 @@ fn read_memory(memory: &mut Memory, word: &str, f: &mut Fields) -> Option<()> {
             let id = f.next()?;
             memory.people.insert(id, Person { health: f.next()?, position: (f.next()?, f.next()?), facing_left: f.next()?, up: f.next()? });
         }
-        "pose" => memory.left.push(Left { classfile: f.text()?, position: (f.next()?, f.next()?), strength: f.option()?, rotation: f.next()?, resting: f.next()? }),
+        "pose" => memory.left.push(Left { classfile: f.text()?, position: (f.next()?, f.next()?), strength: f.option()?, rotation: f.next()?, resting: f.next()?, armed: f.next().unwrap_or(false) }),
         "etal" => _ = memory.stocks.insert(f.next()?, vec![]),
         "article" => {
             let id: i32 = f.next()?;
@@ -280,7 +280,7 @@ mod tests {
         keep.bag.add(ware("Arme/lance longue").unwrap(), 2);
         keep.bag.add(ware("Trait/fleche").unwrap(), 7);
         keep.bag.cycle(Tab::Arrows);
-        let left = Left { classfile: "Arme/epee".into(), position: (1.5, -2.25), strength: Some(3.0), rotation: 0.3, resting: true };
+        let left = Left { classfile: "Arme/epee".into(), position: (1.5, -2.25), strength: Some(3.0), rotation: 0.3, resting: true, armed: true };
         let memory = Memory {
             staying: true,
             removed: [3, 1, 2].into(),

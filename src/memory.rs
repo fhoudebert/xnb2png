@@ -14,6 +14,8 @@ pub struct Left {
     pub rotation: f32,
     /// Posé, ou planté dans un mur ; faux s'il tombait encore.
     pub resting: bool,
+    /// Piège du joueur, encore tendu.
+    pub armed: bool,
 }
 
 /// Personnage vivant quand on est parti.

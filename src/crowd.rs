@@ -2,8 +2,8 @@
 use crate::actors::{self, Fixed, Hero, Limb, Npc};
 use crate::loot::Spill;
 use crate::memory::{Memory, Person};
-use crate::shots::{Ammo, Explosion, Launch, Owner};
-use crate::combat::{self, Fighter, Outcome, Stance, Target, Wants, FOE_CHARGE};
+use crate::shots::{Ammo, Explosion, Launch, Owner, SNARE_TIME};
+use crate::combat::{self, Blow, Fighter, Outcome, Stance, Target, Wants, FOE_CHARGE};
 use crate::equipment::Equipment;
 use crate::game::Play;
 use crate::level::UNIT;
@@ -225,17 +225,50 @@ impl<'a> Crowd<'a> {
         Some((i, t, outcome, foe.position))
     }
 
-    /// Une explosion : elle n'épargne que les compagnons de celui qui l'a lancée.
-    pub fn blast(&mut self, blast: Explosion, at: Vec2, owner: Owner, solids: &[Solid]) {
-        let team = match owner {
-            Owner::Player => self.hero.traits().team,
-            Owner::Foe(i) => self.npcs[i].traits.team,
+    /// Équipe du poseur ; celle de personne pour un piège du niveau.
+    fn team_of(&self, owner: Owner) -> Option<i32> {
+        match owner {
+            Owner::Player => Some(self.hero.traits().team),
+            Owner::Foe(i) => Some(self.npcs[i].traits.team),
+            Owner::Level => None,
+        }
+    }
+
+    /// Quelqu'un se tient-il sur le sol à moins de `range` ?
+    pub fn near(&self, at: Vec2, range: f32, owner: Owner) -> bool {
+        let team = self.team_of(owner);
+        self.foes.iter().zip(self.npcs).any(|(f, n)| {
+            f.fighter.alive() && Some(n.traits.team) != team && !n.traits.untouchable && f.grounded() && (f.position.0 - at.0).hypot(f.position.1 - at.1) < range
+        })
+    }
+
+    /// Des mâchoires se ferment sur le premier qui marche dessus : son rang et son centre.
+    pub fn snap(&mut self, at: Vec2, half: f32, owner: Owner, blow: &Blow) -> Option<(usize, Vec2)> {
+        let team = self.team_of(owner);
+        let caught = |(f, n): (&Foe, &Npc)| {
+            f.fighter.alive() && Some(n.traits.team) != team && !n.traits.untouchable && combat::treads(f.position, n.spawn.size, at, half)
         };
+        let i = self.foes.iter().zip(self.npcs).position(caught)?;
+        let (foe, npc) = (&mut self.foes[i], &self.npcs[i]);
+        foe.fighter.snare(SNARE_TIME);
+        combat::land(Target { guard: None, ..foe.target(i, npc) }, blow);
+        foe.struck(npc, (0.0, 0.0));
+        Some((i, foe.position))
+    }
+
+    /// Centres de ceux qui brûlent, et secondes de flammes qui leur restent.
+    pub fn burning(&self) -> impl Iterator<Item = (Vec2, f32)> + '_ {
+        self.foes.iter().filter(|f| !f.gone()).filter_map(|f| Some((f.position, f.fighter.burning()?)))
+    }
+
+    /// Une explosion : elle n'épargne que les compagnons de celui qui l'a lancée.
+    pub fn blast(&mut self, blast: Explosion, at: Vec2, owner: Owner, solids: &[Solid], direct: Option<usize>) {
+        let team = self.team_of(owner);
         for (i, (foe, npc)) in self.foes.iter_mut().zip(self.npcs).enumerate() {
-            if !foe.fighter.alive() || npc.traits.team == team || npc.traits.untouchable {
+            if !foe.fighter.alive() || Some(npc.traits.team) == team || npc.traits.untouchable {
                 continue;
             }
-            if let Some((blow, force)) = combat::blown(blast, at, foe.position, solids) {
+            if let Some((blow, force)) = combat::blown(blast, at, foe.position, solids, direct == Some(i)) {
                 combat::land(foe.target(i, npc), &blow);
                 foe.struck(npc, force);
             }
@@ -299,6 +332,14 @@ impl<'a> Foe<'a> {
     /// Sauts, échelles, fuite et appels à l'aide d'AI.cs ne sont pas portés.
     fn decide(&mut self, npc: &Npc, play: &Play, solids: &[Solid], hostile: bool, index: usize) -> Wants {
         self.heading = 0.0;
+        // AIState.SCARED : en feu, il s'enfuit sans plus se battre.
+        if self.fighter.burning().is_some() && self.fighter.alive() && !npc.traits.fearless {
+            let away = if self.position.0 < play.body.position.0 { -1.0 } else { 1.0 };
+            if let Some(way) = [away, -away].into_iter().find(|w| self.open_way(npc, *w, solids)) {
+                (self.heading, self.facing_left) = (way, way < 0.0);
+            }
+            return Wants::default();
+        }
         if self.gear.arms.hands || npc.traits.team == play.team() || !self.fighter.alive() || !play.fighter.alive() {
             return Wants::default();
         }
@@ -342,11 +383,7 @@ impl<'a> Foe<'a> {
         }
         if distance < LOST && dy.abs() < 15.0 && (far || close) {
             let way = if (dx < 0.0) == far { -1.0 } else { 1.0 };
-            // Ni mur devant, ni vide.
-            let ahead = (self.position.0 + way * 3.0, self.position.1);
-            let feet = (ahead.0, ahead.1 + npc.spawn.size.1 / 2.0 + 3.0);
-            let wall = solids.iter().any(|s| s.kind == Kind::Plain && s.shape.crossed(self.position, ahead));
-            if !wall && solids.iter().any(|s| s.shape.crossed(ahead, feet)) {
+            if self.open_way(npc, way, solids) {
                 self.heading = way;
             }
         }
@@ -360,6 +397,19 @@ impl<'a> Foe<'a> {
         Wants { attack, shield, ..Wants::default() }
     }
 
+    /// Ni mur devant, ni vide.
+    fn open_way(&self, npc: &Npc, way: f32, solids: &[Solid]) -> bool {
+        let ahead = (self.position.0 + way * 3.0, self.position.1);
+        let feet = (ahead.0, ahead.1 + npc.spawn.size.1 / 2.0 + 3.0);
+        let wall = solids.iter().any(|s| s.kind == Kind::Plain && s.shape.crossed(self.position, ahead));
+        !wall && solids.iter().any(|s| s.shape.crossed(ahead, feet))
+    }
+
+    /// Les pieds au sol ; sans corps physique, il n'a pas bougé de sa place.
+    fn grounded(&self) -> bool {
+        self.body.is_none() || self.ground.is_some()
+    }
+
     fn step(&mut self, npc: &Npc, hero: &'a Hero, wants: Wants, solids: &[Solid]) {
         if self.gone() {
             return;
@@ -371,7 +421,7 @@ impl<'a> Foe<'a> {
         let mut gait = None;
         if let Some(body) = &mut self.body {
             let backing = (self.heading < 0.0) != self.facing_left;
-            let limit = if self.fighter.busy() || backing { WALK } else { RUN * 0.8 };
+            let limit = if self.fighter.busy() || self.fighter.snared() || backing { WALK } else { RUN * 0.8 };
             if let Some((tx, ty)) = self.ground.filter(|_| self.heading != 0.0 && body.velocity.0 * self.heading < limit) {
                 let force = FORCE * self.heading;
                 body.force = (body.force.0 + force * tx, body.force.1 + force * ty);
@@ -397,6 +447,7 @@ impl<'a> Foe<'a> {
         if self.gear.guard.is_some_and(|g| g.strength <= 0.0) {
             self.gear.drop_shield();
         }
+        self.fighter.burn(&npc.traits, self.facing_left, false);
         self.fighter.act(wants, &self.gear.arms, self.gear.moveset(), self.gear.guard.is_some(), &self.animation);
         self.stance = self.fighter.advance(&mut self.animation, pace, &self.gear.arms);
         let limbs = self.limbs(npc, hero);

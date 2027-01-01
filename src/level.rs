@@ -3,7 +3,7 @@
 use crate::actors::{self, Fixed, Hero, Npc, Outline, Placed};
 use crate::loot::Spill;
 use crate::memory::Memory;
-use crate::physics::{support, Kind, Polygon, Solid, Vec2, GRAVITY};
+use crate::physics::{support, Kind, Polygon, Solid, Vec2, GRAVITY, STEP};
 use crate::character::{find, player_color};
 use crate::doors::{self, Door, Leads, Portal};
 use crate::inventory;
@@ -139,6 +139,8 @@ struct Flash {
     position: (f32, f32),
     range: f32,
     left: f32,
+    total: f32,
+    strength: f32,
 }
 const FLASH_TIME: f32 = 0.35;
 const FLASH_TEXTURE: &str = "Lights/light";
@@ -164,6 +166,15 @@ pub struct Lighting {
     pub additive_lights: Vec<(usize, [Vertex; 6])>,
 }
 
+/// Piège tendu dès le départ : mâchoires ouvertes ou mine.
+pub struct Snare {
+    pub id: i32,
+    pub classfile: String,
+    /// Centre, en unités.
+    pub position: Vec2,
+    pub rotation: f32,
+}
+
 pub struct Level {
     lights: Vec<Light>,
     flashes: Vec<Flash>,
@@ -177,6 +188,7 @@ pub struct Level {
     /// Ce qui s'est brisé depuis la dernière lecture.
     pub spilled: Vec<Spill>,
     pub items: Vec<Item>,
+    pub snares: Vec<Snare>,
     /// Dans l'ordre de dessin.
     pieces: Vec<Piece>,
     images: HashMap<String, Image>,
@@ -307,6 +319,7 @@ struct Parser<'a> {
     solids: Vec<Solid>,
     doors: Vec<Door>,
     portals: Vec<Portal>,
+    snares: Vec<Snare>,
     items: Vec<Item>,
     lights: Vec<Light>,
     walls: Vec<Wall>,
@@ -471,6 +484,13 @@ impl Parser<'_> {
         });
         self.lights.extend(light);
         let side = class.flag("SideDoor");
+        // Piège tendu : il vit avec les projectiles, pas avec le décor.
+        let set = (class.flag("CharacterStickOnTouch") && on("On")) || (class.number("RemoveOnCharacterHitDistance").is_some() && on("On_EditorSet"));
+        if set && layer == GAME && class.kind() == "WEAPON" {
+            let id = text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0);
+            self.snares.push(Snare { id, classfile: inventory::path(classfile), position: (position.0 / UNIT, position.1 / UNIT), rotation: number(e, "Rotation") });
+            return (vec![], false);
+        }
         // Lu ici : `class` n'est plus emprunté quand on ajoute les solides.
         let display_name = class.text("Displayname").unwrap_or(classfile).to_string();
         let leads = match class.kind() {
@@ -648,6 +668,7 @@ impl Level {
             doors: Vec::new(),
             portals: Vec::new(),
             items: Vec::new(),
+            snares: Vec::new(),
             lights: Vec::new(),
             walls: Vec::new(),
             fleeting: HashSet::new(),
@@ -789,7 +810,7 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
+        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -955,6 +976,7 @@ impl Level {
         let gone = &memory.removed;
         let fallen: Vec<usize> = (0..self.walls.len()).filter(|&i| gone.contains(&self.walls[i].id)).collect();
         self.items.retain(|i| !gone.contains(&i.id));
+        self.snares.retain(|s| !gone.contains(&s.id));
         let crates: HashSet<i32> = self.crates.iter().map(|c| c.id).filter(|id| gone.contains(id)).collect();
         self.crates.retain(|c| !crates.contains(&c.id));
         self.pieces.retain(|p| p.id == 0 || !gone.contains(&p.id));
@@ -993,9 +1015,20 @@ impl Level {
         self.memory = memory;
     }
 
+    /// Lueur d'une flamme, à redemander à chaque pas.
+    pub fn glow(&mut self, at: Vec2, range: f32, strength: f32) {
+        let left = 1.5 * STEP;
+        self.flashes.push(Flash { position: (at.0 * UNIT, at.1 * UNIT), range: range * UNIT, left, total: left / 3.0, strength });
+    }
+
+    /// Un piège du niveau a servi, ou n'est plus tendu.
+    pub fn forget(&mut self, id: i32) {
+        self.memory.removed.insert(id);
+    }
+
     /// CauseExplosion : brise les murs dont le centre est à moins de `size`, avec une lueur.
     pub fn explode(&mut self, at: (f32, f32), size: f32) {
-        self.flashes.push(Flash { position: (at.0 * UNIT, at.1 * UNIT), range: size * 2.0 * UNIT, left: FLASH_TIME });
+        self.flashes.push(Flash { position: (at.0 * UNIT, at.1 * UNIT), range: size * 2.0 * UNIT, left: FLASH_TIME, total: FLASH_TIME, strength: 1.0 });
         let near = |w: &Wall| !w.broken && (w.center.0 - at.0).hypot(w.center.1 - at.1) < size;
         let fallen: Vec<usize> = (0..self.walls.len()).filter(|&i| near(&self.walls[i])).collect();
         self.shatter(&fallen);
@@ -1123,7 +1156,7 @@ impl Level {
         let mut quads = self.layers(camera, screen, FULLBRIGHT..=FULLBRIGHT);
         let Some(image) = self.images.get(FLASH_TEXTURE) else { return quads };
         for f in &self.flashes {
-            let fade = f.left / FLASH_TIME;
+            let fade = f.left / f.total;
             let range = f.range * (1.3 - fade * 0.8);
             let corner = |cx: f32, cy: f32| Vertex {
                 position: [
@@ -1132,7 +1165,7 @@ impl Level {
                 ],
                 uv: [cx, cy],
                 // Alpha nul : la lueur s'ajoute à l'image.
-                color: [fade, fade * 0.75, fade * 0.35, 0.0],
+                color: [fade * f.strength, fade * f.strength * 0.75, fade * f.strength * 0.35, 0.0],
                 mode: Mode::Plain as u32,
             };
             let q = [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)];
