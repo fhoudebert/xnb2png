@@ -32,20 +32,34 @@ cyan : objets, blanc : personnages). Options : --collisions, --player.
 
 Avec `--play`, le joueur tombe et se déplace : flèches pour courir, Maj pour marcher,
 Espace pour sauter, Bas pour s’accroupir, Haut et Bas pour escalader, Bas + Espace pour
-descendre d’une plateforme, E pour ouvrir une porte, changer de niveau ou ramasser une arme ou un bouclier, J pour frapper
-(tenir puis relâcher), K pour lever le bouclier. `--weapon Weapons/doru --shield Shields/Hoplon`
-équipe le joueur au départ. La physique (src/physics.rs) reprend la partie de Farseer utile à un
+descendre d’une plateforme, E pour ouvrir une porte, changer de niveau ou ramasser un objet, J pour frapper
+(le coup part dès qu’il est chargé ; Haut ou Bas l’orientent), K pour lever le bouclier, 1 pour changer d’arme,
+Q de bouclier, F pour boire un nectar. `--weapon Weapons/doru --shield Shields/Hoplon` équipe le joueur au départ,
+`--at 669,-287` le place ailleurs, `--hostile` rend agressifs tous les personnages armés. La physique (src/physics.rs) reprend la partie de Farseer utile à un
 corps sans rotation sur un décor statique ; pas d’objets mobiles.
 Il faut Content/Levels, Content/Settings/Colors.xml, Content/packed_brushes_dict.xnb
 et Content/packed_brushes_dict_texture.xnb.
 Les objets demandent Content/GameObjects (classes XML et textures).
 Content/Brushes est utilisé s’il est présent ; sinon les textures viennent de l’atlas.
 
+## Combat
+src/combat.rs reprend CWeaponsFunc.cs et CFunc.DamageHit au corps à corps entre humains : charge, zone balayée par
+l’arme, os touché (la tête compte double), coup dans le dos, cône et solidité du bouclier, étourdissement, poussée,
+usure des armes, endurance, santé qui remonte jusqu’à 50, sursis de deux secondes. Difficulté « Medium ».
+src/crowd.rs : les adversaires approchent à pied, parent et frappent ; ceux que la fiche ne rend pas hostiles à vue
+répliquent seulement. src/inventory.rs et src/hud.rs : ramassage, piles, barres et cases de packed_UI_dict.
+À la mort du joueur, le niveau reprend au bout de trois secondes avec l’inventaire de l’entrée.
+
+Simplifié ou absent : chute par animation (death-quick) au lieu du corps articulé, pas de mise à terre, d’armure, de
+coup de bouclier, de lancer ni de tir (flèches et potions se ramassent mais ne se prennent pas en main), pas de
+butin, de particules ni de sons.
+
 ## Reste à faire
-Éclairage des niveaux, armes et animations des personnages du niveau, animaux, objets cassés, cordes, crochetage et portes scellées, état des portes conservé d’un niveau à l’autre, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Animaux, armes de jet, reste de l’IA, objets cassés, cordes, crochetage et portes scellées, état des portes conservé d’un niveau à l’autre, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
 
-En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles demandent Content/font.xnb.
+En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,
+Content/UI, Content/packed_UI_dict.xnb et Content/packed_UI_dict_texture.xnb.
 
 Éclairage : plans LIGHTMAP et halos comme dans Krypton (L ou --no-light pour le couper), sans ombres
 portées ni flou. Vignettage : Content/UI/hud-overlay.xnb. Les halos demandent Content/Lights.

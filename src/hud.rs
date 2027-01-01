@@ -1,0 +1,337 @@
+//! Interface de combat : barres, cases d'armes, listes et boucliers
+//! (ApotheonGame : PrepareHud, DrawHealthBar, DrawInventory, DrawInventoryBar, DrawShield).
+use crate::character::find;
+use crate::combat::{Cover, Fighter, Guard, RECHARGE_MAX};
+use crate::crowd::Bar;
+use crate::font::{self, Font};
+use crate::inventory::{Inventory, Stack, Tab};
+use crate::level::Camera;
+use crate::scene::{Mode, Vertex};
+use crate::tdict::{self, TextureDictionary};
+use crate::xnb::{self, Texture};
+use std::collections::HashMap;
+use std::error::Error;
+use std::fs;
+use std::path::Path;
+
+pub type Quad = (usize, [Vertex; 6]);
+
+/// GameConfig.HudOffset.
+const MARGIN: f32 = 15.0;
+const WHITE: [f32; 4] = [1.0; 4];
+/// Case dont l'arme n'est pas en main.
+const DIM: [f32; 4] = [0.25, 0.25, 0.25, 1.0];
+
+fn alpha(a: f32) -> [f32; 4] {
+    [a; 4]
+}
+
+struct Sheet {
+    dict: TextureDictionary,
+    image: usize,
+    size: (f32, f32),
+}
+
+pub struct Hud {
+    sheet: Sheet,
+    /// UI/Hud/ui-itembox-fill : fond des listes.
+    fill: Option<usize>,
+    /// UI/neardeath : bords de l'écran quand la santé est basse.
+    near_death: Option<usize>,
+    /// TimesNewRoman 12 et 16.
+    small: Option<(Font, usize)>,
+    medium: Option<(Font, usize)>,
+}
+
+/// Les listes restent affichées un moment après un changement, puis s'effacent.
+#[derive(Clone, Copy, Default)]
+pub struct Fades {
+    pub weapons: f32,
+    pub shields: f32,
+}
+
+impl Fades {
+    /// Un pas de 1/60 s.
+    pub fn update(&mut self) {
+        self.weapons = (self.weapons - 0.02).max(0.0);
+        self.shields = (self.shields - 0.02).max(0.0);
+    }
+}
+
+/// Ajoute une texture de Content/UI ou Content/Fonts et renvoie son indice.
+fn texture(content: &Path, name: &str, textures: &mut Vec<Texture>) -> Option<usize> {
+    let data = fs::read(find(content, name)?).ok()?;
+    textures.push(xnb::read_texture(&data).map_err(|e| eprintln!("{name} : {e}")).ok()?);
+    Some(textures.len() - 1)
+}
+
+/// Charge une police de Content/Fonts.
+pub fn load_font(content: &Path, name: &str, textures: &mut Vec<Texture>) -> Option<(Font, usize)> {
+    let data = fs::read(find(content, name)?).ok()?;
+    let (font, texture) = font::read(&data).map_err(|e| eprintln!("{name} : {e}")).ok()?;
+    textures.push(texture);
+    Some((font, textures.len() - 1))
+}
+
+/// Ce qu'on dessine et où : tailles en pixels d'écran.
+struct Painter<'h> {
+    hud: &'h Hud,
+    screen: (f32, f32),
+    quads: Vec<Quad>,
+}
+
+impl Painter<'_> {
+    /// Rectangle [x, y, largeur, hauteur] tourné autour de son centre.
+    fn quad(&mut self, image: usize, [x, y, w, h]: [f32; 4], [u, v, uw, vh]: [f32; 4], rotation: f32, color: [f32; 4]) {
+        let (s, c) = rotation.sin_cos();
+        let (mx, my) = (x + w / 2.0, y + h / 2.0);
+        let corner = |cx: f32, cy: f32| {
+            let (lx, ly) = ((cx - 0.5) * w, (cy - 0.5) * h);
+            let (px, py) = (mx + lx * c - ly * s, my + lx * s + ly * c);
+            Vertex {
+                position: [px / self.screen.0 * 2.0 - 1.0, 1.0 - py / self.screen.1 * 2.0],
+                uv: [u + uw * cx, v + vh * cy],
+                color,
+                mode: Mode::Hud as u32,
+            }
+        };
+        let q = [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)];
+        self.quads.push((image, [q[0], q[1], q[2], q[2], q[1], q[3]]));
+    }
+
+    fn size(&self, name: &str) -> (f32, f32) {
+        self.hud.sheet.dict.entries.get(name).map_or((0.0, 0.0), |b| (b.rect[2] as f32, b.rect[3] as f32))
+    }
+
+    /// Découpe `part` (fraction [u, v, largeur, hauteur]) de l'image nommée, étirée sur `at`.
+    fn part(&mut self, name: &str, at: [f32; 4], part: [f32; 4], color: [f32; 4]) {
+        let sheet = &self.hud.sheet;
+        let Some(b) = sheet.dict.entries.get(name) else { return };
+        let [x, y, w, h] = b.rect.map(|v| v as f32);
+        let uv = [(x + part[0] * w) / sheet.size.0, (y + part[1] * h) / sheet.size.1, part[2] * w / sheet.size.0, part[3] * h / sheet.size.1];
+        self.quad(sheet.image, at, uv, 0.0, color);
+    }
+
+    fn stretched(&mut self, name: &str, at: [f32; 4], color: [f32; 4]) {
+        self.part(name, at, [0.0, 0.0, 1.0, 1.0], color);
+    }
+
+    fn sprite(&mut self, name: &str, x: f32, y: f32, color: [f32; 4]) {
+        let (w, h) = self.size(name);
+        self.stretched(name, [x, y, w, h], color);
+    }
+
+    fn text(&mut self, font: &Option<(Font, usize)>, text: &str, x: f32, y: f32, color: [f32; 4]) {
+        if let Some((font, image)) = font {
+            self.quads.extend(font.write(text, (x.round(), y.round()), self.screen, 1.0, *image, color, Mode::Hud));
+        }
+    }
+
+    /// DrawHealthBar : une unité de valeur par pixel. `ghost` : part qui se régénère seule.
+    fn bar(&mut self, fill: &str, (x, y): (f32, f32), max: f32, value: f32, ghost: f32, number: bool) {
+        let hud = self.hud;
+        let width = max.max(value).floor();
+        let (end, height) = self.size("life-bar-box-end");
+        self.stretched("life-bar-box", [x, y, width, height], WHITE);
+        self.stretched("life-bar-box-end", [x - end, y, end, height], WHITE);
+        self.part("life-bar-box-end", [x + width, y, end, height], [1.0, 0.0, -1.0, 1.0], WHITE);
+        if ghost > 0.0 {
+            self.stretched(fill, [x, y, ghost, height], alpha(0.5));
+        }
+        self.stretched(fill, [x, y, value.max(0.0).floor(), height], WHITE);
+        if number {
+            let (value, max) = (value.max(0.0) as i32, max as i32);
+            let text = if value > max { format!("{value}/{max}") } else { value.to_string() };
+            self.text(&hud.medium, &text, x + 3.0, y + 8.0, WHITE);
+        }
+    }
+
+    /// DrawInventoryItem : icône, fissures, nombre et solidité.
+    fn item(&mut self, x: f32, y: f32, stack: &Stack, color: [f32; 4]) {
+        self.icon(x, y, stack, color, 1.0);
+        let whole = stack.wholeness();
+        self.stretched("ui-strengthbar", [x - 6.0, y + 60.0, (64.0 * whole).floor(), 4.0], alpha(0.5));
+    }
+
+    fn icon(&mut self, x: f32, y: f32, stack: &Stack, color: [f32; 4], count_alpha: f32) {
+        let hud = self.hud;
+        self.sprite(&stack.ware.icon, x, y, color);
+        let worn = 0.75 - stack.wholeness();
+        if worn > 0.0 {
+            self.sprite("inv-cracking", x, y, color.map(|c| c * worn * 1.2));
+        }
+        if stack.count() > 1 {
+            let (w, h) = self.size("ui-ammocount");
+            self.sprite("ui-ammocount", x + 50.0 - w, y + 50.0 - h, alpha(count_alpha));
+            let text = stack.count().to_string();
+            let width = hud.small.as_ref().map_or(0.0, |(f, _)| f.width(&text));
+            let line = hud.small.as_ref().map_or(0.0, |(f, _)| f.line);
+            self.text(&hud.small, &text, x + 45.0 - width, y + 52.0 - line, alpha(count_alpha));
+        }
+    }
+
+    /// Case avec son onglet et la touche qui la sert.
+    fn slot(&mut self, block: &str, key: &str, x: f32, y: f32, key_at: f32, stack: &Stack, color: [f32; 4]) {
+        let hud = self.hud;
+        self.sprite(block, x - 10.0, y - 57.5, color);
+        self.text(&hud.small, key, x + key_at, y - 50.0, [0.0, 0.0, 0.0, 1.0]);
+        self.item(x, y, stack, color);
+    }
+
+    /// DrawInventoryBar : la liste, centrée sur l'objet choisi.
+    fn list(&mut self, head: &str, x: f32, y: f32, (stacks, at): (Vec<&Stack>, usize), opacity: f32) {
+        let hud = self.hud;
+        let (w, h) = self.size(head);
+        self.stretched(head, [x, y - h, w, h], alpha(opacity));
+        if let Some(fill) = hud.fill {
+            self.quad(fill, [x, y, 70.0, 450.0], [0.0, 0.0, 1.0, 1.0], 0.0, alpha(opacity));
+        }
+        let (_, cap) = self.size("ui-itembox-cap");
+        self.sprite("ui-itembox-cap", x, y + 460.0 - cap, alpha(opacity));
+        for (i, stack) in stacks.iter().enumerate() {
+            let row = i as f32 - at as f32;
+            // Les poings du bouclier ne se montrent plus dès qu'il y a le choix.
+            let hidden = stack.ware.hands && stack.ware.tab == Tab::Shield && stacks.len() > 2;
+            if row.abs() > 4.0 || hidden {
+                continue;
+            }
+            let (ix, iy) = (x + 10.0, y + 200.0 - 50.0 * row);
+            let chosen = i == at;
+            self.icon(ix, iy, stack, alpha(if chosen { opacity } else { opacity * 0.35 }), opacity);
+            if chosen && !stack.ware.hands {
+                let mut name = if stack.count() > 1 { stack.ware.plural.clone() } else { stack.ware.name.clone() };
+                if stack.ware.tab == Tab::Shield {
+                    name += &format!(" {}/{}", stack.strengths[0] as i32, stack.ware.strength);
+                }
+                let width = hud.medium.as_ref().map_or(0.0, |(f, _)| f.width(&name));
+                let tx = if x > 400.0 { ix - 10.0 - width } else { ix + 60.0 };
+                self.label(&name, tx, iy + 20.0, width, opacity);
+            }
+        }
+    }
+
+    /// DrawGameText : texte sur un bandeau sombre.
+    fn label(&mut self, text: &str, x: f32, y: f32, width: f32, opacity: f32) {
+        let hud = self.hud;
+        let Some((font, _)) = &hud.medium else { return };
+        let dark = [0.0, 0.0, 0.0, opacity.min(0.65)];
+        let line = font.line;
+        // Le centre de « menu-fill » n'existe pas : un bout de case noire en tient lieu.
+        self.part("ui-itembox-cap", [x - 3.0, y, width + 6.0, line], [0.3, 0.1, 0.3, 0.3], dark);
+        self.text(&hud.medium, text, x, y + 2.0, alpha(opacity));
+    }
+}
+
+impl Hud {
+    pub fn load(content: &Path, textures: &mut Vec<Texture>) -> Result<Self, Box<dyn Error>> {
+        let path = find(content, "packed_UI_dict.xnb").ok_or("packed_UI_dict.xnb introuvable")?;
+        let dict = tdict::read(&fs::read(path)?)?;
+        let image = texture(content, &format!("{}.xnb", dict.atlas), textures).ok_or("atlas de l'interface introuvable")?;
+        let size = (textures[image].width as f32, textures[image].height as f32);
+        Ok(Hud {
+            sheet: Sheet { dict, image, size },
+            fill: texture(content, "UI/Hud/ui-itembox-fill.xnb", textures),
+            near_death: texture(content, "UI/neardeath.xnb", textures),
+            small: load_font(content, "Fonts/TimesNewRoman_12.xnb", textures),
+            medium: load_font(content, "Fonts/TimesNewRoman_16.xnb", textures),
+        })
+    }
+
+    /// Interface fixe du joueur.
+    pub fn draw(&self, fighter: &Fighter, bag: &Inventory, fades: Fades, screen: (f32, f32)) -> Vec<Quad> {
+        let mut p = Painter { hud: self, screen, quads: vec![] };
+        if let (Some(image), true) = (self.near_death, fighter.health < RECHARGE_MAX) {
+            // L'effet s'estompe en 4 s, sauf à l'article de la mort.
+            let recent = (4.0 - (fighter.time - fighter.last_hit)) / 4.0;
+            let strength = if !fighter.alive() || fighter.health < 5.0 { 1.0 } else { (1.0 - fighter.health / RECHARGE_MAX) * recent };
+            if strength > 0.0 {
+                p.quad(image, [0.0, 0.0, screen.0, screen.1], [0.0, 0.0, 1.0, 1.0], 0.0, alpha(strength));
+            }
+        }
+        // ScreenScale.
+        let scale = screen.0 / 1920.0;
+        let (_, height) = p.size("life-bar-box");
+        let y = (screen.1 - height - MARGIN).floor();
+        let max = fighter.max_health;
+        let x = (screen.0 / 2.0 - max.max(fighter.health) / 2.0).floor();
+        p.bar("life-bar", (x, y), max, fighter.health, RECHARGE_MAX.min(max), true);
+        p.bar("stamina-bar", ((150.0 + 150.0 * scale + MARGIN).floor(), y), 100.0, fighter.stamina * 100.0, 0.0, false);
+        self.nectars(&mut p, bag, x, y);
+
+        let row = (screen.1 - 70.0 - MARGIN).floor();
+        let shield_x = (MARGIN + 120.0 * scale).floor();
+        // Serré sur un petit écran, comme dans le jeu : une case tous les 80 pixels.
+        let weapon_x = (screen.0 - MARGIN - 300.0 - 100.0 * scale).floor();
+        p.slot("ui-swordblock", "1", weapon_x, row, 0.0, bag.weapon(), WHITE);
+        for (i, (tab, block, key)) in [(Tab::Arrows, "ui-bowblock", "2"), (Tab::Bombs, "ui-trapblock", "3"), (Tab::Item, "ui-potionblock", "4")].into_iter().enumerate() {
+            // Ces cases se remplissent, mais leurs objets ne se prennent pas encore en main.
+            if let Some(stack) = bag.tab(tab).0.first() {
+                p.slot(block, key, weapon_x + 80.0 * (i + 1) as f32, row, 0.0, stack, DIM);
+            }
+        }
+        if fades.weapons > 0.0 {
+            p.list("ui-swordbox", weapon_x - 10.0, row - 400.0, bag.tab(Tab::Weapon), fades.weapons.min(1.0));
+        }
+        p.slot("ui-shieldblock", "Q", shield_x, row, 37.0, bag.shield(), WHITE);
+        if fades.shields > 0.0 {
+            p.list("ui-shieldbox", shield_x - 10.0, row - 400.0, bag.tab(Tab::Shield), fades.shields.min(1.0));
+        }
+        p.quads
+    }
+
+    /// Nectars de soin au-dessus de la barre de vie, avec leur touche.
+    fn nectars(&self, p: &mut Painter, bag: &Inventory, x: f32, y: f32) {
+        let Some((i, _)) = bag.nectar() else { return };
+        let count = bag.stacks[i].count();
+        let (end, _) = p.size("life-bar-box-end");
+        let (w, h) = p.size("ui-hppotionbox");
+        let (step, _) = p.size("ui-hppotion");
+        let (cap, _) = p.size("ui-hppotionbox-cap");
+        let (left, top) = (x - end, y - h);
+        let shown = count.min(5) as f32;
+        p.sprite("ui-hppotionbox", left, top, WHITE);
+        let start = left + w / 2.0;
+        p.stretched("ui-hppotionbox-fill", [start, top, step * shown, h], WHITE);
+        p.stretched("ui-hppotionbox-cap", [start + step * shown, top, cap, h], WHITE);
+        p.text(&self.medium, "F", start - 17.0, top + 2.5, [0.0, 0.0, 0.0, 1.0]);
+        for n in 0..count.min(10) {
+            let name = if n >= 5 { "ui-hppotion-double" } else { "ui-hppotion" };
+            p.sprite(name, start + (n % 5) as f32 * step, top + 5.0, WHITE);
+        }
+    }
+
+    /// Ce qui suit les personnages : barres de vie des adversaires et boucliers levés.
+    pub fn world(&self, bars: &[Bar], shields: &[((f32, f32), bool, Guard)], colors: &HashMap<&str, [f32; 3]>, camera: &Camera, screen: (f32, f32)) -> Vec<Quad> {
+        let mut p = Painter { hud: self, screen, quads: vec![] };
+        let zoom = camera.zoom;
+        let place = |(x, y): (f32, f32)| ((x - camera.center.0) * zoom + screen.0 / 2.0, (y - camera.center.1) * zoom + screen.1 / 2.0);
+        for &((x, y), left, guard) in shields {
+            let (outline, cracked, inner, share) = match guard.cover {
+                Cover::Small => ("shieldsmall", "shieldsmall-cracked", "shieldsmall-inner", 0.3),
+                Cover::Medium => ("shieldmed", "shieldmed-cracked", "shieldmed-inner", 0.6),
+                Cover::Large => ("shield", "shield-cracked", "shield-in", 0.8),
+            };
+            let (w, h) = p.size(outline);
+            let (cx, cy) = place((x, y));
+            // La couleur pleine rétrécit avec la solidité ; dessous, les fissures.
+            let left_over = (guard.strength / guard.full.max(1.0)).clamp(0.0, 1.0) * share;
+            let green = colors.get("Green").map_or(WHITE, |c| [c[0], c[1], c[2], 1.0]);
+            let pieces = [(outline, 1.0, WHITE), (cracked, 1.0, green), (inner, left_over, green)];
+            for (name, share, color) in pieces {
+                let (w, h) = (w * zoom, h * zoom * share);
+                let uv = if left { [1.0, (1.0 - share) / 2.0, -1.0, share] } else { [0.0, (1.0 - share) / 2.0, 1.0, share] };
+                p.part(name, [cx - w / 2.0, cy - h / 2.0, w, h], uv, color);
+            }
+        }
+        for bar in bars {
+            let (w, h) = p.size("hpbar-small");
+            let (bw, bh) = p.size("hpbar-small-box");
+            let (x, y) = place((bar.position.0, bar.position.1 + bar.below));
+            let (x, y) = (x - w * zoom / 2.0, y + (23.0 - h / 2.0) * zoom);
+            let inset = ((bw - w) / 2.0 * zoom, (bh - h) / 2.0 * zoom);
+            p.stretched("hpbar-small-box", [x - inset.0, y - inset.1, bw * zoom, bh * zoom], alpha(bar.alpha));
+            p.part("hpbar-small", [x, y, w * zoom * bar.health, h * zoom], [0.0, 0.0, bar.health, 1.0], alpha(bar.alpha));
+        }
+        p.quads
+    }
+}

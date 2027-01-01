@@ -32,6 +32,12 @@ fn fragment(input: Varying) -> @location(0) vec4<f32> {
     if (input.mode == 3u) {
         return vec4<f32>(pow(c.rgb, vec3<f32>(input.color.a)) * input.color.rgb, 1.0);
     }
+    // HudShader : LevelColor vaut trois fois la couleur du niveau (Engine.cs).
+    if (input.mode == 4u) {
+        let flat_gray = all(abs(c.rgb - c.gbr) < vec3<f32>(IGNORE_TOLERANCE));
+        let level = select(vec3<f32>(1.0), tint.level.rgb * 3.0, flat_gray);
+        return c * input.color * vec4<f32>(level, 1.0);
+    }
     // SpriteBatch seul.
     if (input.mode == 2u) {
         return c * input.color;

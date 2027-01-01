@@ -1,0 +1,766 @@
+//! Coups, blocage et santé : FiringLogic, Fire, WeaponHitOnCollision (CWeaponsFunc.cs),
+//! DamageHit et HitShield (CFunc.cs), ramenés au corps à corps entre humains.
+use crate::actors::Limb;
+use crate::anim::{Animation, Pose};
+use crate::character::Traits;
+use crate::level::UNIT;
+use crate::objects::Class;
+use crate::physics::{Kind, Polygon, Solid, Vec2, STEP};
+use crate::player::{Overlay, Player};
+use crate::scene::Frame;
+
+/// Difficulté « Medium » : ce que le joueur encaisse, inflige, et la lenteur des adversaires.
+const TAKEN: f32 = 0.495;
+const DEALT: f32 = 1.1;
+pub const FOE_CHARGE: f32 = 0.75;
+/// ScreenManager.WeaponMaxPush.
+const MAX_PUSH: f32 = 20000.0;
+/// CharacterClass.HealthRechargeMax et HealthRechargeTimeAfterHit.
+pub const RECHARGE_MAX: f32 = 50.0;
+const RECHARGE_DELAY: f32 = 8.0;
+const STAMINA_USE: f32 = 0.1;
+const STAMINA_RECHARGE: f32 = 0.003;
+
+/// Champs de GameObjectClass utiles au corps à corps.
+#[derive(Clone)]
+pub struct Weapon {
+    pub damage: f32,
+    push: f32,
+    charge: f32,
+    release: f32,
+    /// NoRelease : le coup ne dure pas après l'impact.
+    no_release: bool,
+    /// Durée du mouvement : estoc, vers le haut, vers le bas.
+    strike: [f32; 3],
+    /// Côté du coup quand aucune direction n'est tenue.
+    side: Side,
+    hit_size: Vec2,
+    /// WeaponHitOffset, en pixels.
+    hit_offset: f32,
+    bone: String,
+    bone_rotation: f32,
+    shield_damage: f32,
+    /// Multiplie les dégâts d'un coup porté dans le dos.
+    unaware: f32,
+    no_interrupt: bool,
+    /// AIRangeMin et AIRangeMax : d'où un adversaire frappe.
+    pub near: f32,
+    pub reach: f32,
+    pub hands: bool,
+}
+
+impl Weapon {
+    pub fn read(class: &Class) -> Self {
+        let n = |name, default| class.number(name).unwrap_or(default);
+        let scale = n("WeaponHitScale", 1.0);
+        Weapon {
+            damage: n("MaxDamage", 0.0),
+            push: n("PushMultiply", 1.0),
+            charge: n("ChargeUpMultiply", 1.0),
+            release: n("ReleaseMultiply", 1.0),
+            no_release: class.flag("NoRelease"),
+            strike: [n("StrikeTime", 0.1), n("StrikeTimeUp", 0.2), n("StrikeTimeDown", 0.2)],
+            side: if class.flag("DownMelee") {
+                Side::Down
+            } else if class.flag("UpMelee") {
+                Side::Up
+            } else {
+                Side::Thrust
+            },
+            hit_size: (n("WeaponHitScaleY", 1.0), 2.0 * scale),
+            hit_offset: n("WeaponHitOffset", 0.0),
+            bone: class.text("BoneName").unwrap_or("weapon").to_string(),
+            bone_rotation: n("BoneRotationOffset", 0.0),
+            shield_damage: n("ShieldDamageMultiply", 1.0),
+            unaware: n("UnawareMultiplier", 1.0),
+            no_interrupt: class.flag("NoChargeInterupt"),
+            near: n("AIRangeMin", 4.0),
+            reach: n("AIRangeMax", 6.0),
+            hands: class.flag("Hands"),
+        }
+    }
+}
+
+impl Default for Weapon {
+    /// Hands/hands.xml.
+    fn default() -> Self {
+        Weapon {
+            damage: 5.0,
+            push: 1.0,
+            charge: 4.0,
+            release: 1.0,
+            no_release: true,
+            strike: [0.1, 0.2, 0.2],
+            side: Side::Thrust,
+            hit_size: (1.0, 1.0),
+            hit_offset: -15.0,
+            bone: "hand-b".to_string(),
+            bone_rotation: 0.0,
+            shield_damage: 1.0,
+            unaware: 1.0,
+            no_interrupt: true,
+            near: 0.25,
+            reach: 5.0,
+            hands: true,
+        }
+    }
+}
+
+/// ShieldSize, avec la fraction du demi-tour avant qu'il couvre.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
+pub enum Cover {
+    Small,
+    Medium,
+    Large,
+}
+
+impl Cover {
+    pub fn read(class: &Class) -> Option<Self> {
+        match class.text("ShieldSize")? {
+            "SMALL" => Some(Cover::Small),
+            "MEDIUM" => Some(Cover::Medium),
+            "LARGE" => Some(Cover::Large),
+            _ => None,
+        }
+    }
+
+    fn cone(self) -> f32 {
+        std::f32::consts::FRAC_PI_2
+            * match self {
+                Cover::Small => 0.33,
+                Cover::Medium => 0.66,
+                Cover::Large => 1.0,
+            }
+    }
+}
+
+/// Bouclier porté et ce qu'il peut encore encaisser.
+#[derive(Clone, Copy, Debug)]
+pub struct Guard {
+    pub cover: Cover,
+    pub strength: f32,
+    pub full: f32,
+}
+
+/// Vrai si un impact en `point` tombe dans le cône couvert par le bouclier levé.
+pub fn covered(cover: Cover, center: Vec2, facing_left: bool, point: Vec2) -> bool {
+    let (x, y) = (point.0 - center.0, point.1 - center.1);
+    let front = if facing_left { -x } else { x };
+    let length = x.hypot(y);
+    length > 0.0 && (front / length).clamp(-1.0, 1.0).acos() < cover.cone()
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Side {
+    Thrust,
+    Up,
+    Down,
+}
+
+impl Side {
+    fn name(self) -> &'static str {
+        match self {
+            Side::Thrust => "meleethrust",
+            Side::Up => "meleeup",
+            Side::Down => "meleedown",
+        }
+    }
+}
+
+/// Commandes de combat d'un pas.
+#[derive(Clone, Copy, Default)]
+pub struct Wants {
+    /// La touche d'attaque vient d'être enfoncée.
+    pub attack: bool,
+    pub shield: bool,
+    pub up: bool,
+    pub down: bool,
+    /// Sur un mur, les mains sont prises.
+    pub climbing: bool,
+}
+
+/// Pose évaluée d'un personnage : corps entier et haut du corps superposé.
+pub struct Stance<'a> {
+    pub main: Frame<'a>,
+    pub blend: Option<Frame<'a>>,
+}
+
+/// Animations chargées, avec leur nom.
+#[derive(Clone, Copy)]
+pub struct Moves<'a> {
+    pub anims: &'a [Animation],
+    pub names: &'a [&'static str],
+}
+
+impl Moves<'_> {
+    pub fn find(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|n| *n == name)
+    }
+
+    /// `base-<style>` si elle existe, sinon `base`.
+    pub fn styled(&self, base: &str, style: &str) -> Option<usize> {
+        let own = (!style.is_empty()).then(|| self.find(&format!("{base}-{style}"))).flatten();
+        own.or_else(|| self.find(base))
+    }
+
+    fn duration(&self, name: &str) -> f32 {
+        self.find(name).map_or(0.0, |i| self.anims[i].duration())
+    }
+}
+
+/// Position et angle de la zone qui frappe.
+#[derive(Clone, Copy)]
+struct Edge {
+    center: Vec2,
+    rotation: f32,
+}
+
+/// Une cible déjà touchée par le coup en cours.
+struct Struck {
+    target: usize,
+    pushed: f32,
+}
+
+pub struct Death {
+    pub at: f32,
+    /// Animation de chute : en avant ou en arrière.
+    pub fall: &'static str,
+    settled: bool,
+}
+
+/// Ce qu'un coup a fait à sa cible.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Outcome {
+    /// Coup déjà compté : la cible est seulement poussée.
+    Pushed,
+    Blocked,
+    Hurt,
+    Killed,
+}
+
+pub struct Fighter<'a> {
+    moves: Moves<'a>,
+    overlay: Option<Overlay<'a>>,
+    pub time: f32,
+    pub health: f32,
+    pub max_health: f32,
+    recharge: f32,
+    pub stamina: f32,
+    /// CurrentCharge : 0 au repos, le coup part à 1.
+    pub charge: f32,
+    /// Ralentit la charge (difficulté).
+    pub charge_speed: f32,
+    side: Side,
+    strike_until: f32,
+    release_until: f32,
+    pub striking: bool,
+    struck: Vec<Struck>,
+    /// Vivants touchés par le coup en cours : deux au plus.
+    struck_alive: u32,
+    wall_struck: bool,
+    edge: Option<Edge>,
+    last_edge: Option<Edge>,
+    pub shield_up: bool,
+    stunned_until: f32,
+    recover_until: f32,
+    drink_until: f32,
+    next_stamina: f32,
+    next_health: f32,
+    next_flinch: f32,
+    pub last_hit: f32,
+    /// HitRotate : recul du torse.
+    recoil: f32,
+    /// ShowHealthAlpha : la barre au-dessus d'un adversaire s'efface.
+    pub shown: f32,
+    escape: Option<f32>,
+    pub death: Option<Death>,
+}
+
+impl<'a> Fighter<'a> {
+    pub fn new(moves: Moves<'a>, traits: &Traits) -> Self {
+        Fighter {
+            moves,
+            overlay: None,
+            time: 0.0,
+            health: traits.health,
+            max_health: traits.health,
+            recharge: traits.recharge,
+            stamina: 1.0,
+            charge: 0.0,
+            charge_speed: 1.0,
+            side: Side::Thrust,
+            strike_until: 0.0,
+            release_until: 0.0,
+            striking: false,
+            struck: vec![],
+            struck_alive: 0,
+            wall_struck: false,
+            edge: None,
+            last_edge: None,
+            shield_up: false,
+            stunned_until: 0.0,
+            recover_until: 0.0,
+            drink_until: 0.0,
+            next_stamina: 0.0,
+            next_health: 0.0,
+            next_flinch: 0.0,
+            last_hit: f32::MIN,
+            recoil: 0.0,
+            shown: 0.0,
+            escape: None,
+            death: None,
+        }
+    }
+
+    pub fn alive(&self) -> bool {
+        self.death.is_none()
+    }
+
+    /// Frappe, charge ou garde : le personnage marche au lieu de courir (AttackWalk).
+    pub fn busy(&self) -> bool {
+        self.charge > 0.0 || self.release_until > self.time || self.shield_up
+    }
+
+    fn charge_multiply(&self, arms: &Weapon) -> f32 {
+        arms.charge * self.charge_speed * (self.stamina * 2.0).clamp(0.0, 1.0)
+    }
+
+    /// CFunc.ResetFiring.
+    fn interrupt(&mut self) {
+        self.charge = 0.0;
+        self.release_until = 0.0;
+        self.strike_until = 0.0;
+        self.drink_until = 0.0;
+        self.recover_until = self.time + 0.15;
+    }
+
+    /// Boit un nectar ; false si les mains sont prises.
+    pub fn drink(&mut self, heal: f32) -> bool {
+        if !self.alive() || self.busy() || self.drink_until > self.time || self.health >= self.max_health {
+            return false;
+        }
+        self.drink_until = self.time + self.moves.duration("torso-item-drink");
+        self.health += heal;
+        self.shown = 1.0;
+        true
+    }
+
+    /// Un pas : charge, frappe, garde, puis le haut du corps à montrer.
+    /// `main` : animation du corps, d'où part la superposition.
+    pub fn act(&mut self, wants: Wants, arms: &Weapon, style: &str, guarded: bool, main: &Player<'a>) {
+        self.time += STEP;
+        self.striking = false;
+        self.shown = (self.shown - 0.015).max(0.0);
+        self.recoil = (self.recoil - 0.05).max(0.0);
+        if !self.alive() {
+            self.overlay = None;
+            self.shield_up = false;
+            return;
+        }
+        if self.next_stamina < self.time && self.stamina < 1.0 {
+            self.stamina += STAMINA_RECHARGE;
+        }
+        if self.next_health < self.time && self.health < RECHARGE_MAX.min(self.max_health) {
+            self.health += self.recharge;
+        }
+        if self.health >= 5.0 {
+            self.escape = None;
+        }
+        if wants.climbing {
+            self.charge = 0.0;
+        }
+        let stunned = self.stunned_until > self.time;
+        let releasing = self.release_until > self.time;
+        let drinking = self.drink_until > self.time;
+        let free = !stunned && !releasing && !drinking && !wants.climbing && self.recover_until <= self.time;
+        let begins = free && wants.attack && self.charge == 0.0;
+        // Attaquer abaisse le bouclier ; il ne se relève qu'après le coup.
+        let shielding = wants.shield && guarded && !stunned && !drinking && !releasing && !wants.climbing && self.charge == 0.0 && !begins;
+        if begins {
+            self.side = match (wants.up, wants.down) {
+                (true, _) => Side::Up,
+                (_, true) => Side::Down,
+                _ => arms.side,
+            };
+        }
+        let charge_name = format!("torso-{}-charge", self.side.name());
+        let release_name = format!("torso-{}-release", self.side.name());
+        let charge_anim = self.moves.styled(&charge_name, style);
+        if begins || (free && self.charge > 0.0) {
+            let progress = self.overlay.as_ref().filter(|o| o.settled().is_some() && o.settled() == charge_anim).map_or(0.1, Overlay::progress);
+            self.charge = progress.clamp(0.1, 1.0);
+        }
+        let mut strike_time = 0.1;
+        if self.charge >= 1.0 {
+            // Fire : ForceFullChargeFire, le coup part de lui-même une fois chargé.
+            strike_time = match self.side {
+                Side::Thrust => arms.strike[0],
+                Side::Up => arms.strike[1],
+                Side::Down => arms.strike[2],
+            };
+            let after = if arms.no_release { 0.1 } else { self.moves.duration("torso-meleethrust-release") / arms.release };
+            self.strike_until = self.time + strike_time;
+            self.release_until = self.strike_until + after;
+            self.stamina = (self.stamina - STAMINA_USE).max(0.0);
+            self.next_stamina = self.time + 1.0;
+            self.charge = 0.0;
+            self.struck.clear();
+            self.struck_alive = 0;
+            self.wall_struck = false;
+        }
+        self.striking = self.strike_until > self.time;
+        // Priorités de HumanAnimation : étourdi, garde, charge, frappe.
+        let (wanted, duration) = if stunned {
+            (self.moves.find("torso-blockstun"), 0.1)
+        } else if drinking {
+            (self.moves.find("torso-item-drink"), 0.1)
+        } else if shielding {
+            (self.moves.find("torso-shield-block"), 0.1)
+        } else if self.charge > 0.0 {
+            (charge_anim, 0.1)
+        } else if self.release_until > self.time {
+            (self.moves.styled(&release_name, style), strike_time)
+        } else {
+            (None, 0.0)
+        };
+        match (wanted, &mut self.overlay) {
+            (Some(target), Some(o)) => o.request(target, duration),
+            (Some(target), None) => self.overlay = Some(Overlay::new(main, target, duration)),
+            // HumanAnimationRemoveBlended : retour en 0,5 s.
+            (None, Some(o)) => o.release(0.5),
+            (None, None) => {}
+        }
+        self.shield_up = shielding && self.overlay.as_ref().and_then(Overlay::settled) == self.moves.find("torso-shield-block");
+    }
+
+    /// Au premier pas de la chute, évite de tomber à travers un mur si l'autre côté est libre.
+    pub fn choose_fall(&mut self, center: Vec2, facing_left: bool, solids: &[Solid]) -> Option<&'static str> {
+        let death = self.death.as_mut()?;
+        if !std::mem::replace(&mut death.settled, true) {
+            let front = if facing_left { -1.0 } else { 1.0 };
+            let blocked = |way: f32| {
+                let end = (center.0 + way * 8.0, center.1);
+                solids.iter().any(|s| matches!(s.kind, Kind::Plain | Kind::Ladder) && s.shape.crossed(center, end))
+            };
+            let (forward, back) = (blocked(front), blocked(-front));
+            if forward != back {
+                death.fall = if forward { "death-quick02" } else { "death-quick01" };
+            }
+        }
+        Some(death.fall)
+    }
+
+    /// Avance les deux animations d'un pas et renvoie la pose.
+    pub fn advance(&mut self, main: &mut Player<'a>, pace: f32, arms: &Weapon) -> Stance<'a> {
+        let (animation, k, mut local) = main.update_at(STEP, pace);
+        let speed = if self.charge > 0.0 { self.charge_multiply(arms) } else { 1.0 };
+        let blend = self.overlay.as_mut().and_then(|o| o.update(STEP, speed, (animation, k, &local)));
+        if blend.is_none() {
+            self.overlay = None;
+        }
+        let recoil = self.recoil;
+        let lean = |anim: &Animation, k: usize, local: &mut [Pose]| {
+            if let Some(i) = anim.keyframes[k].bones.iter().position(|b| b.name == "torso") {
+                local[i].rotation -= recoil;
+            }
+        };
+        lean(animation, k, &mut local);
+        Stance {
+            main: Frame { anim: animation, k, poses: animation.world(k, &local) },
+            blend: blend.map(|(anim, k, mut local)| {
+                lean(anim, k, &mut local);
+                Frame { anim, k, poses: anim.world(k, &local) }
+            }),
+        }
+    }
+
+    /// Place la zone de frappe au bout de l'arme (ShotPosition puis WeaponHitBodyUpdate).
+    pub fn aim(&mut self, limbs: &[Limb], arms: &Weapon, center: Vec2, solids: &[Solid]) {
+        self.last_edge = self.edge.take();
+        if self.charge == 0.0 && self.release_until <= self.time {
+            self.striking = false;
+            return;
+        }
+        let Some(limb) = limbs.iter().find(|l| l.name == arms.bone) else { return };
+        let along = |(x, y): Vec2, length: f32, angle: f32| (x - length * angle.sin(), y + length * angle.cos());
+        let tip = along(limb.center, arms.hit_offset / UNIT * limb.scale - limb.size.1 / 2.0, limb.rotation);
+        let rotation = limb.rotation + if limb.mirrored { -arms.bone_rotation } else { arms.bone_rotation };
+        self.edge = Some(Edge { center: along(tip, 1.5, rotation), rotation });
+        // Pas de coup à travers un mur.
+        let wall = |s: &Solid| matches!(s.kind, Kind::Plain | Kind::Ladder) && s.shape.crossed(tip, center);
+        self.striking = self.striking && !solids.iter().any(wall);
+    }
+
+    /// Zones balayées depuis le pas précédent, et la direction du mouvement.
+    fn sweep(&self, arms: &Weapon) -> Option<(Vec<(Vec2, Polygon)>, Vec2)> {
+        let (from, to) = (self.last_edge?, self.edge?);
+        let (dx, dy) = (to.center.0 - from.center.0, to.center.1 - from.center.1);
+        let length = dx.hypot(dy);
+        if length < 1e-4 {
+            return None;
+        }
+        let steps = (length / 0.5).ceil().clamp(1.0, 16.0);
+        let zones = (1..=steps as i32).filter_map(|i| {
+            let u = i as f32 / steps;
+            let center = (from.center.0 + dx * u, from.center.1 + dy * u);
+            Some((center, Polygon::rectangle(center, arms.hit_size, from.rotation + (to.rotation - from.rotation) * u)?))
+        });
+        Some((zones.collect(), (dx / length, dy / length)))
+    }
+
+    /// Vrai une fois par coup, quand l'arme heurte le décor (elle s'use alors un peu).
+    pub fn hits_wall(&mut self, arms: &Weapon, solids: &[Solid]) -> bool {
+        if !self.striking || self.wall_struck {
+            return false;
+        }
+        let Some((zones, _)) = self.sweep(arms) else { return false };
+        self.wall_struck = solids.iter().any(|s| s.kind == Kind::Plain && zones.iter().any(|(_, z)| z.overlaps(&s.shape)));
+        self.wall_struck
+    }
+
+    /// Encaisse des dégâts ; vrai si le personnage en meurt.
+    fn suffer(&mut self, damage: f32, interrupts: bool, traits: &Traits, player: bool, flinch: bool) -> bool {
+        self.last_hit = self.time;
+        self.next_health = self.time + RECHARGE_DELAY;
+        if damage > 5.0 && interrupts && flinch {
+            self.interrupt();
+        }
+        self.health -= damage;
+        // EscapeDeath : le joueur à bout de forces a deux secondes de sursis.
+        if player && self.health <= 1.0 && *self.escape.get_or_insert(self.time) > self.time - 2.0 {
+            self.health = 1.0;
+        }
+        if flinch {
+            self.recoil = (self.recoil + damage / traits.health.max(1.0) * 4.0).min(1.5);
+        }
+        self.health <= 0.0 && !traits.no_death
+    }
+}
+
+/// Celui qui reçoit le coup.
+pub struct Target<'t, 'a> {
+    /// Identifiant stable le temps d'un coup.
+    pub id: usize,
+    pub fighter: &'t mut Fighter<'a>,
+    pub guard: Option<&'t mut Guard>,
+    pub traits: &'t Traits,
+    pub limbs: &'t [Limb<'a>],
+    /// Centre du corps, en unités du monde.
+    pub center: Vec2,
+    pub facing_left: bool,
+    /// Est-ce le joueur ? (Sinon, c'est lui qui frappe.)
+    pub player: bool,
+}
+
+pub struct Hit {
+    pub outcome: Outcome,
+    /// Force à appliquer au corps pendant ce pas.
+    pub force: Vec2,
+}
+
+/// Os qui ont un corps physique chez un humain, et sa taille (BonePhyiscsFunc.SetupBone).
+fn hit_box(limb: &Limb) -> Option<Polygon> {
+    const SKIPPED: [&str; 8] = ["skirt", "toes", "hand", "shield", "weapon", "hips", "foot", "neck"];
+    if SKIPPED.iter().any(|s| limb.name.contains(s)) {
+        return None;
+    }
+    let (w, h) = limb.size;
+    let size = if limb.name.contains("torso") {
+        (w * 0.75, h * 0.75)
+    } else if limb.name.contains("calf") {
+        (w, h / 2.0)
+    } else {
+        (w / 2.0, h / 2.0)
+    };
+    Polygon::rectangle(limb.center, size, limb.rotation)
+}
+
+/// Le coup de `attacker` atteint-il `target` pendant ce pas ?
+/// `speed` : vitesse du corps de l'attaquant, qui alourdit le coup.
+pub fn strike(attacker: &mut Fighter, arms: &Weapon, center: Vec2, facing_left: bool, speed: f32, target: Target) -> Option<Hit> {
+    if !attacker.striking || target.traits.untouchable {
+        return None;
+    }
+    let (zones, way) = attacker.sweep(arms)?;
+    let boxes: Vec<(&Limb, Polygon)> = target.limbs.iter().filter_map(|l| Some((l, hit_box(l)?))).collect();
+    let (point, limb) = zones.iter().find_map(|(at, zone)| {
+        let distance = |l: &Limb| (l.center.0 - at.0).hypot(l.center.1 - at.1);
+        let touched = boxes.iter().filter(|(_, b)| b.overlaps(zone)).map(|(l, _)| *l);
+        touched.min_by(|a, b| distance(a).total_cmp(&distance(b))).map(|l| (*at, l))
+    })?;
+    let rush = speed.min(100.0) / 100.0;
+    let push = arms.damage * arms.push * 300.0 * (1.0 + rush * 4.0);
+    let along = |f: f32| (way.0 * f, way.1 * f);
+    if let Some(known) = attacker.struck.iter_mut().find(|s| s.target == target.id) {
+        let force = push / 2.5;
+        if known.pushed >= 50000.0 {
+            return None;
+        }
+        known.pushed += force;
+        return Some(Hit { outcome: Outcome::Pushed, force: along(force) });
+    }
+    if attacker.struck_alive > 1 {
+        return None;
+    }
+    attacker.struck.push(Struck { target: target.id, pushed: push });
+    let clamp = |f: Vec2| (f.0.clamp(-MAX_PUSH, MAX_PUSH), f.1.clamp(-MAX_PUSH, MAX_PUSH));
+    let force = clamp(along(push * 3.5));
+    let victim = target.fighter;
+    if !victim.alive() {
+        return Some(Hit { outcome: Outcome::Pushed, force });
+    }
+    attacker.struck_alive += 1;
+    let flinch = victim.next_flinch < victim.time;
+    if flinch {
+        victim.next_flinch = victim.time + 0.5;
+    }
+    let mut damage = arms.damage * (1.0 + rush * 2.0);
+    damage *= if target.player { TAKEN } else { DEALT };
+    if !target.player {
+        victim.shown = 2.0;
+    }
+    if let Some(guard) = target.guard.filter(|g| victim.shield_up && covered(g.cover, target.center, target.facing_left, point)) {
+        guard.strength = (guard.strength - damage * arms.shield_damage / 2.0).max(0.0);
+        // L'attaquant est repoussé par le bouclier.
+        attacker.charge = 0.0;
+        attacker.stunned_until = attacker.time + attacker.moves.duration("torso-blockstun") + 0.1;
+        attacker.strike_until = 0.0;
+        attacker.release_until = 0.0;
+        return Some(Hit { outcome: Outcome::Blocked, force });
+    }
+    if target.traits.no_damage {
+        return Some(Hit { outcome: Outcome::Blocked, force });
+    }
+    if limb.name == "head" && flinch && !target.traits.no_head_bonus {
+        damage *= 2.0;
+    }
+    let from_behind = facing_left == target.facing_left && (center.0 > target.center.0) == facing_left;
+    if arms.unaware > 1.0 && from_behind && !target.player && flinch {
+        damage *= arms.unaware;
+    }
+    let killed = victim.suffer(damage, !arms.no_interrupt, target.traits, target.player, flinch);
+    if killed {
+        victim.health = 0.0;
+        // Poussé dans son dos, il tombe en avant.
+        let forward = (way.0 < 0.0) == target.facing_left;
+        victim.death = Some(Death { at: victim.time, fall: if forward { "death-quick01" } else { "death-quick02" }, settled: false });
+    }
+    Some(Hit { outcome: if killed { Outcome::Killed } else { Outcome::Hurt }, force })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::anim::{Bone, Keyframe};
+
+    const NAMES: [&str; 7] = [
+        "base-stand", "torso-meleethrust-charge", "torso-meleethrust-release", "torso-shield-block", "torso-blockstun", "death-quick01", "death-quick02",
+    ];
+
+    fn animations() -> Vec<Animation> {
+        let bone = Bone { name: "torso".into(), hidden: false, parent: -1, texture: 0, x: 0.0, y: 0.0, rotation: 0.0, flip_h: false, flip_v: false };
+        let key = |frame| Keyframe { frame, trigger: String::new(), flip_v: false, flip_h: false, bones: vec![Bone { name: bone.name.clone(), ..bone }] };
+        NAMES.iter().map(|_| Animation { frame_rate: 10, loop_frame: -1, textures: vec![], keyframes: vec![key(0), key(3)] }).collect()
+    }
+
+    fn limb(name: &str, x: f32, y: f32) -> Limb<'_> {
+        Limb { name, center: (x, y), rotation: 0.0, size: (2.0, 4.0), scale: 1.0, mirrored: false }
+    }
+
+    /// Un attaquant en (0, 0), tourné à droite, dont l'arme balaie jusqu'en (5, 0).
+    fn swinging<'a>(moves: Moves<'a>) -> Fighter<'a> {
+        let mut f = Fighter::new(moves, &Traits::default());
+        f.striking = true;
+        f.last_edge = Some(Edge { center: (2.0, 0.0), rotation: 0.0 });
+        f.edge = Some(Edge { center: (5.0, 0.0), rotation: 0.0 });
+        f
+    }
+
+    fn hit(attacker: &mut Fighter, victim: &mut Fighter, guard: Option<&mut Guard>, limbs: &[Limb], player: bool) -> Option<Hit> {
+        // `limbs` et `victim` n'ont pas la même durée de vie : on recopie les os du test.
+        let limbs: Vec<Limb> = limbs.iter().map(|l| Limb { name: if l.name == "head" { "head" } else { "torso" }, ..*l }).collect();
+        let traits = Traits { health: 100.0, ..Traits::default() };
+        let arms = Weapon { damage: 20.0, hands: false, no_interrupt: false, ..Weapon::default() };
+        strike(attacker, &arms, (0.0, 0.0), false, 0.0, Target { id: 1, fighter: victim, guard, traits: &traits, limbs: &limbs, center: (5.0, 0.0), facing_left: true, player })
+    }
+
+    #[test]
+    fn un_coup_ne_compte_qu_une_fois() {
+        let anims = animations();
+        let moves = Moves { anims: &anims, names: &NAMES };
+        let (mut a, mut v) = (swinging(moves), Fighter::new(moves, &Traits { health: 100.0, ..Traits::default() }));
+        v.time = 1.0;
+        let first = hit(&mut a, &mut v, None, &[limb("torso", 5.0, 0.0)], false).unwrap();
+        assert_eq!((first.outcome, v.health), (Outcome::Hurt, 100.0 - 20.0 * DEALT));
+        assert!(first.force.0 > 0.0 && first.force.0 <= MAX_PUSH);
+        let second = hit(&mut a, &mut v, None, &[limb("torso", 5.0, 0.0)], false).unwrap();
+        assert_eq!((second.outcome, v.health), (Outcome::Pushed, 100.0 - 20.0 * DEALT));
+    }
+
+    #[test]
+    fn tete_et_hors_de_portee() {
+        let anims = animations();
+        let moves = Moves { anims: &anims, names: &NAMES };
+        let (mut a, mut v) = (swinging(moves), Fighter::new(moves, &Traits { health: 100.0, ..Traits::default() }));
+        v.time = 1.0;
+        assert!(hit(&mut a, &mut v, None, &[limb("torso", 9.0, 0.0)], false).is_none());
+        hit(&mut a, &mut v, None, &[limb("head", 5.0, 0.0)], false).unwrap();
+        assert!((v.health - (100.0 - 40.0 * DEALT)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn bouclier_use_et_etourdit() {
+        let anims = animations();
+        let moves = Moves { anims: &anims, names: &NAMES };
+        let (mut a, mut v) = (swinging(moves), Fighter::new(moves, &Traits { health: 100.0, ..Traits::default() }));
+        (v.time, v.shield_up) = (1.0, true);
+        let mut guard = Guard { cover: Cover::Medium, strength: 45.0, full: 45.0 };
+        let result = hit(&mut a, &mut v, Some(&mut guard), &[limb("torso", 5.0, 0.0)], true).unwrap();
+        assert_eq!((result.outcome, v.health), (Outcome::Blocked, 100.0));
+        assert!((guard.strength - (45.0 - 20.0 * TAKEN / 2.0)).abs() < 1e-4);
+        assert!(a.stunned_until > a.time && a.strike_until <= a.time);
+    }
+
+    #[test]
+    fn cone_du_bouclier() {
+        assert!(covered(Cover::Small, (0.0, 0.0), false, (3.0, 0.5)));
+        assert!(!covered(Cover::Small, (0.0, 0.0), false, (3.0, 3.0)));
+        assert!(covered(Cover::Large, (0.0, 0.0), false, (1.0, 3.0)));
+        assert!(!covered(Cover::Large, (0.0, 0.0), true, (3.0, 0.0)));
+    }
+
+    #[test]
+    fn sursis_puis_mort() {
+        let anims = animations();
+        let moves = Moves { anims: &anims, names: &NAMES };
+        let traits = Traits { health: 10.0, ..Traits::default() };
+        let mut v = Fighter::new(moves, &traits);
+        v.time = 10.0;
+        assert!(!v.suffer(30.0, true, &traits, true, true) && v.health == 1.0);
+        v.time = 13.0;
+        assert!(v.suffer(30.0, true, &traits, true, true));
+        // Les adversaires n'ont pas ce sursis.
+        assert!(Fighter::new(moves, &traits).suffer(30.0, true, &traits, false, true));
+    }
+
+    #[test]
+    fn charge_puis_frappe() {
+        let anims = animations();
+        let moves = Moves { anims: &anims, names: &NAMES };
+        let mut main = Player::new(&anims, 0);
+        let mut f = Fighter::new(moves, &Traits::default());
+        let arms = Weapon { charge: 1.0, ..Weapon::default() };
+        let mut struck_at = None;
+        for i in 0..60 {
+            f.act(Wants { attack: i == 0, ..Wants::default() }, &arms, "", false, &main);
+            f.advance(&mut main, 1.0, &arms);
+            if f.striking && struck_at.is_none() {
+                struck_at = Some(i as f32 * STEP);
+            }
+        }
+        // 0,1 s de transition puis 0,3 s de charge, sans retenir la touche.
+        let at = struck_at.expect("aucun coup");
+        assert!((0.38..0.46).contains(&at), "{at}");
+        assert!((f.stamina - 0.9).abs() < 1e-4 && !f.busy());
+    }
+}

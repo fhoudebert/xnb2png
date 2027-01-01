@@ -70,6 +70,16 @@ impl<'a> Player<'a> {
         self.transition = Some(Transition { target, elapsed: 0.0, total: duration.max(f32::EPSILON) });
     }
 
+    pub fn transitioning(&self) -> bool {
+        self.transition.is_some()
+    }
+
+    /// Part déjà jouée de l'animation courante, de 0 à 1.
+    pub fn progress(&self) -> f32 {
+        let duration = self.anims[self.current].duration();
+        if duration > 0.0 { self.time / duration } else { 1.0 }
+    }
+
     fn wrap(&self, t: f32) -> f32 {
         let a = &self.anims[self.current];
         if a.loop_frame >= 0 && a.duration() > 0.0 {
@@ -134,18 +144,32 @@ impl<'a> Overlay<'a> {
         self.player.transition_to(target, duration);
     }
 
+    /// Animation dont la pose est atteinte, None pendant une transition.
+    pub fn settled(&self) -> Option<usize> {
+        (!self.player.transitioning()).then(|| self.player.current())
+    }
+
+    pub fn target(&self) -> usize {
+        self.player.target()
+    }
+
+    pub fn progress(&self) -> f32 {
+        self.player.progress()
+    }
+
     pub fn release(&mut self, duration: f32) {
         self.release.get_or_insert((0.0, duration.max(f32::EPSILON)));
     }
 
     /// `main` est le résultat de Player::update pour l'animation principale.
-    /// Renvoie None quand le retour est terminé.
+    /// `speed` : PlaySpeedMultiplier. Renvoie None quand le retour est terminé.
     pub fn update(
         &mut self,
         dt: f32,
+        speed: f32,
         main: (&'a Animation, usize, &[Pose]),
     ) -> Option<(&'a Animation, usize, Vec<Pose>)> {
-        let (animation, k, mut pose) = self.player.update(dt);
+        let (animation, k, mut pose) = self.player.update_at(dt, speed);
         if let Some((elapsed, total)) = &mut self.release {
             *elapsed += dt;
             let u = *elapsed / *total;

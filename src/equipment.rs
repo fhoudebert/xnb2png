@@ -1,5 +1,6 @@
 //! Arme et bouclier tenus (AnimationPlayer.WeaponTexture / ShieldTexture).
 use crate::character::find;
+use crate::combat::{Cover, Guard, Moves, Weapon};
 use crate::objects;
 use crate::xnb::{self, Texture};
 use std::fs;
@@ -12,7 +13,7 @@ pub struct Gear {
     pub size: (f32, f32),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Equipment {
     pub weapon: Option<Gear>,
     /// AnimationClass de l'arme : suffixe des animations (« spear »), vide pour une épée.
@@ -20,6 +21,9 @@ pub struct Equipment {
     pub shield: Option<Gear>,
     /// Vue de profil, pour les os dont la texture est « shield-b ».
     pub shield_side: Option<Gear>,
+    /// Ce que l'arme inflige ; les poings par défaut.
+    pub arms: Weapon,
+    pub guard: Option<Guard>,
 }
 
 /// Ce qu'est un objet ramassable.
@@ -49,6 +53,20 @@ fn gear(content: &Path, texture: &str, textures: &mut Vec<Texture>) -> Option<Ge
 }
 
 impl Equipment {
+    /// Animation de repos avec cette arme.
+    pub fn idle(&self, moves: Moves) -> Option<usize> {
+        moves.styled("idle", &self.style)
+    }
+
+    /// Suffixe des animations de frappe.
+    pub fn moveset(&self) -> &str {
+        if self.arms.hands { "hands" } else { &self.style }
+    }
+
+    pub fn drop_shield(&mut self) {
+        (self.shield, self.shield_side, self.guard) = (None, None, None);
+    }
+
     /// Équipe l'objet de classe `classfile`. Les textures sont ajoutées à `textures`.
     pub fn equip(&mut self, content: &Path, classfile: &str, textures: &mut Vec<Texture>) -> Result<Slot, String> {
         let class = objects::load_class(content, &classfile.replace('\\', "/")).ok_or_else(|| format!("classe introuvable : {classfile}"))?;
@@ -60,10 +78,13 @@ impl Equipment {
             Slot::Weapon => {
                 self.weapon = Some(load(texture).ok_or_else(|| format!("texture introuvable : {texture}"))?);
                 self.style = style.to_string();
+                self.arms = Weapon::read(&class);
             }
             Slot::Shield => {
                 self.shield = Some(load(texture).ok_or_else(|| format!("texture introuvable : {texture}"))?);
                 self.shield_side = load(&format!("{texture}-b"));
+                let full = class.number("Strength").unwrap_or(0.0);
+                self.guard = Cover::read(&class).map(|cover| Guard { cover, strength: full, full });
             }
             // Arme à distance : la munition dans une main, ShieldTexture (l'arc) dans l'autre.
             Slot::Ranged => {

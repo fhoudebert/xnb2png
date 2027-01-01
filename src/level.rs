@@ -4,7 +4,7 @@ use crate::actors::{self, Fixed, Hero, Npc, Outline, Placed};
 use crate::physics::{Kind, Polygon, Solid};
 use crate::character::{find, player_color};
 use crate::doors::{self, Door, Leads, Portal};
-use crate::equipment;
+use crate::inventory;
 use crate::objects::{self, State};
 use crate::scene::{Mode, Vertex};
 use crate::tdict::{self, Bounds};
@@ -70,7 +70,7 @@ struct Image {
     centroid: (f32, f32),
 }
 
-/// Arme ou bouclier posé dans le niveau.
+/// Objet posé dans le niveau, que l'on peut ramasser.
 pub struct Item {
     id: i32,
     pub classfile: String,
@@ -108,7 +108,7 @@ pub struct Level {
     /// Dans l'ordre de dessin.
     pieces: Vec<Piece>,
     images: HashMap<String, Image>,
-    /// Personnages non joueurs, animés par actors::Crowd.
+    /// Personnages non joueurs, animés par crowd::Crowd.
     pub npcs: Vec<Npc>,
     /// Traits des formes de collision, dessinés en dernier sur demande.
     collisions: Vec<Fixed>,
@@ -448,7 +448,7 @@ impl Parser<'_> {
         let send_to_back = class.flag("SendToBack") && layer == GAME;
         let (w, h) = (number(e, "Width"), number(e, "Height"));
         let flag = |name| text(e, name) == Some("true");
-        let wearable = equipment::slot(class.kind(), "", "").is_some() && layer == GAME;
+        let wearable = inventory::collectable(class) && layer == GAME;
         if door {
             let solid = self.solids.len();
             self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, Kind::Plain, false);
@@ -637,7 +637,7 @@ impl Level {
         found.is_some()
     }
 
-    /// Retire et renvoie l'arme ou le bouclier le plus proche que touche le joueur.
+    /// Retire et renvoie l'objet le plus proche que touche le joueur.
     pub fn take_item(&mut self, player: (f32, f32), body: (f32, f32), accept: impl Fn(&Item) -> bool) -> Option<Item> {
         let distance = |i: &Item| (i.position.0 - player.0).hypot(i.position.1 - player.1);
         let index = (0..self.items.len())
