@@ -7,6 +7,7 @@ use crate::physics::{support, Kind, Polygon, Solid, Vec2, GRAVITY, STEP};
 use crate::character::{find, player_color};
 use crate::doors::{self, Door, Leads, Lock, Portal};
 use crate::traps::Hazard;
+use crate::waypoints::{Graph, Waypoint};
 use crate::inventory;
 use crate::objects::{self, State};
 use crate::scene::{Mode, Vertex};
@@ -17,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fs;
 use std::path::Path;
+use std::rc::Rc;
 
 /// ConvertUnits : pixels par unité du monde (Start.cs).
 pub const UNIT: f32 = 24.0;
@@ -189,6 +191,8 @@ pub struct Level {
     pub spilled: Vec<Spill>,
     /// Piques et lames.
     pub hazards: Vec<Hazard>,
+    /// Chemins des animaux.
+    pub paths: Rc<Graph>,
     /// Couleur des serrures ouvertes.
     green: [f32; 3],
     pub items: Vec<Item>,
@@ -280,6 +284,27 @@ fn centroid(t: &Texture) -> (f32, f32) {
     ((x / n as f64) as f32, (y / n as f64) as f32)
 }
 
+/// Point de passage d'une entité ; None pour ceux des monte-charge.
+fn waypoint(e: Node) -> Option<Waypoint> {
+    let class = text(e, "Classfile")?;
+    let flag = |name| text(e, name) == Some("true");
+    let list = |name| child(e, name).into_iter().flat_map(|l| l.children()).filter_map(|i| i.text()?.trim().parse().ok()).collect::<Vec<i32>>();
+    let at = child(e, "Position")?;
+    (!class.contains("elevator")).then(|| Waypoint {
+        id: text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0),
+        at: (number(at, "X"), number(at, "Y")),
+        links: list("WaypointIDList"),
+        jumps: list("WaypointIDList_jump"),
+        climbs: [list("WaypointIDList_climb"), list("WaypointIDList_hang")].concat(),
+        flying: class.contains("flying"),
+        water: flag("IntoWater"),
+        hard: flag("ClimbNeeded") || flag("OnCeilingOnly"),
+        auto_jump: flag("AutoJump"),
+        refuge: flag("Scared"),
+        no_wandering: flag("NoWandering"),
+    })
+}
+
 /// Partie des murs à redessiner par-dessus les portes et murs craquelés qu'ils encadrent, et par-dessus
 /// la course des piques (`slots`).
 fn frame_over(pieces: &[Piece], recessed: impl Fn(&Piece) -> bool, slots: &[Polygon]) -> Vec<Piece> {
@@ -327,6 +352,7 @@ struct Parser<'a> {
     portals: Vec<Portal>,
     snares: Vec<Snare>,
     hazards: Vec<Hazard>,
+    waypoints: Vec<Waypoint>,
     items: Vec<Item>,
     lights: Vec<Light>,
     walls: Vec<Wall>,
@@ -682,6 +708,7 @@ impl Level {
             items: Vec::new(),
             snares: Vec::new(),
             hazards: Vec::new(),
+            waypoints: Vec::new(),
             lights: Vec::new(),
             walls: Vec::new(),
             fleeting: HashSet::new(),
@@ -717,12 +744,17 @@ impl Level {
                     items: child(e, "StartingObjects").into_iter().flat_map(|o| o.children()).filter_map(|s| s.text()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect(),
                     respawn: text(e, "Respawn") == Some("true"),
                     state: text(e, "State").unwrap_or("UP").to_string(),
+                    mood: text(e, "AIState").unwrap_or("NONE").to_string(),
                     skinfile: text(e, "Skinfile").filter(|t| !t.is_empty()).map(|t| t.replace('\\', "/")),
                 });
                 continue;
             }
             if kind == "Light" {
                 parser.light_entity(e);
+                continue;
+            }
+            if text(e, "Classfile").is_some_and(|c| c.starts_with("Editor\\waypoint")) {
+                parser.waypoints.extend(waypoint(e));
                 continue;
             }
             if kind != "Brush" && kind != "GameObject" {
@@ -831,7 +863,7 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, green, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
+        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.

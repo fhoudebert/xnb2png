@@ -5,6 +5,37 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Ce que la fiche dit d'un animal : allure et caractère.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wild {
+    /// BaseMovementForce, et ses multiplicateurs en l'air et pour freiner.
+    pub force: f32,
+    pub air: f32,
+    pub turn: f32,
+    /// Maxspeed_Running, _Walking et _Fly.
+    pub run: f32,
+    pub walk: f32,
+    pub fly: f32,
+    pub density: f32,
+    pub scale: f32,
+    /// AI_AutoJump, AIRetreatProb et AIJumpAttackProb.
+    pub auto_jump: bool,
+    pub retreat: f32,
+    pub pounce: f32,
+    /// AIType, en minuscules : rat, squirrel, deer...
+    pub species: String,
+    /// Il attaque le joueur, ou le fuit ; `calm` : seulement s'il a été blessé.
+    pub hunts: bool,
+    pub timid: bool,
+    pub calm: bool,
+}
+
+impl Default for Wild {
+    fn default() -> Self {
+        Wild { force: 4465.0, air: 0.5, turn: 2.0, run: 15.0, walk: 7.0, fly: 40.0, density: 0.5, scale: 1.0, auto_jump: false, retreat: 0.25, pounce: 0.45, species: String::new(), hunts: false, timid: false, calm: false }
+    }
+}
+
 /// Ce que la fiche dit du combat (valeurs par défaut de CharacterClass).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Traits {
@@ -38,6 +69,7 @@ pub struct Traits {
     pub nimble: bool,
     /// NoWeaponDrop : son arme disparaît avec lui.
     pub keeps_weapon: bool,
+    pub wild: Wild,
 }
 
 impl Default for Traits {
@@ -63,6 +95,7 @@ impl Default for Traits {
             keeps_weapon: false,
             drops: None,
             nimble: false,
+            wild: Wild::default(),
         }
     }
 }
@@ -78,6 +111,8 @@ pub struct Character {
     pub color: String,
     /// AnimationScale.
     pub scale: f32,
+    /// AnimationScaleRandom.
+    pub spread: f32,
     /// DefaultItems : classes d'objets portés.
     pub items: Vec<String>,
     /// BaseHands : l'arme qui fait partie du corps.
@@ -101,7 +136,9 @@ fn invalid(message: String) -> io::Error {
 }
 
 /// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
-const TRAITS: [&str; 23] = [
+const TRAITS: [&str; 34] = [
+    "BaseMovementForce", "ForceMultiply_Air", "TurnMultiply", "Maxspeed_Running", "Maxspeed_Walking", "Maxspeed_Fly", "Density", "AI_AutoJump",
+    "AIRetreatProb", "AIJumpAttackProb", "AIType",
     "IgnoreTraps", "ItemDrop",
     "AI_NoFireBurn", "AI_NoFireScare", "AIDelayFireProb", "FocusDistance", "BaseHands",
     "ItemSpawnType", "ItemSpawnTypeDropRate", "NoWeaponDrop",
@@ -182,6 +219,12 @@ fn attacks_within(xml: &str) -> Option<f32> {
     xml.split("<CharacterAction>").skip(1).filter(attack).map(|b| element(b, "FocusDistance").and_then(|d| d.parse().ok()).unwrap_or(0.0)).reduce(f32::max)
 }
 
+/// Le joueur l'effraie-t-il ? Some(true) s'il faut d'abord l'attaquer (IsAttacker).
+fn scared(xml: &str) -> Option<bool> {
+    let fears = |b: &&str| element(b, "Scared") == Some("true") && element(b, "AIType").is_some_and(|t| t.split_whitespace().any(|w| w == "PLAYER"));
+    xml.split("<CharacterAction>").skip(1).filter(fears).map(|b| element(b, "IsAttacker") == Some("true")).reduce(|a, b| a && b)
+}
+
 /// Charge une fiche et ses parents (BaseFile) : la valeur de l'enfant l'emporte.
 pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     let (mut skinfile, mut color, mut next) = (None, None, Some(name.to_string()));
@@ -191,6 +234,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     let (mut sells, mut display, mut habit, mut free) = (None, None, None, None);
     let (mut teaches, mut resets) = (None, None);
     let mut attacks = None;
+    let (mut fears, mut spread) = (None, None);
     for _ in 0..16 {
         let Some(current) = next.take() else { break };
         let path = find(characters, &format!("{current}.xml"))
@@ -214,6 +258,8 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         display = display.or_else(|| element(&xml, "Name").map(str::to_string));
         free = free.or_else(|| element(&xml, "FreeItemBuy").map(|t| t == "true"));
         habit = habit.or_else(|| constant_gesture(&xml));
+        fears = fears.into_iter().chain(scared(&xml)).reduce(|a: bool, b| a && b);
+        spread = spread.or_else(|| element(&xml, "AnimationScaleRandom").and_then(|s| s.parse().ok()));
         kind = kind.or_else(|| element(&xml, "Type").map(str::to_string));
         scale = scale.or_else(|| element(&xml, "AnimationScale").and_then(|s| s.parse().ok()));
         for (tag, value) in fields.iter_mut().filter(|f| f.1.is_none()) {
@@ -236,7 +282,27 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     let field = |tag: &str| fields.iter().find(|f| f.0 == tag).and_then(|f| f.1.as_deref());
     let flag = |tag| field(tag) == Some("true");
     let number = |tag| field(tag).and_then(|v| v.parse::<f32>().ok());
+    let plain = Wild::default();
+    let wild = Wild {
+        force: number("BaseMovementForce").unwrap_or(plain.force),
+        // Classes.cs : qui saute de soi-même se dirige mieux en l'air.
+        air: number("ForceMultiply_Air").filter(|a| *a >= 1.0).unwrap_or(if flag("AI_AutoJump") { 2.0 } else { plain.air }),
+        turn: number("TurnMultiply").unwrap_or(plain.turn),
+        run: number("Maxspeed_Running").unwrap_or(plain.run),
+        walk: number("Maxspeed_Walking").unwrap_or(plain.walk),
+        fly: number("Maxspeed_Fly").unwrap_or(plain.fly),
+        density: number("Density").unwrap_or(plain.density),
+        scale: scale.unwrap_or(1.0),
+        auto_jump: flag("AI_AutoJump"),
+        retreat: number("AIRetreatProb").unwrap_or(plain.retreat),
+        pounce: number("AIJumpAttackProb").unwrap_or(plain.pounce),
+        species: field("AIType").unwrap_or("").to_lowercase(),
+        hunts: attacks.is_some(),
+        timid: fears.is_some(),
+        calm: fears == Some(true),
+    };
     let traits = Traits {
+        wild,
         health: number("Health").unwrap_or(50.0),
         recharge: number("HealthRecharge").unwrap_or(0.0),
         team: number("Team").unwrap_or(0.0) as i32,
@@ -264,6 +330,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         skins,
         color: color.unwrap_or_else(|| "Green".to_string()),
         scale: scale.unwrap_or(1.0),
+        spread: spread.unwrap_or(0.0),
         items: items.unwrap_or_default().into_iter().filter(|n| !n.is_empty()).collect(),
         hands: field("BaseHands").map(str::to_string),
         sells: sells.filter(|_| free != Some(true)).unwrap_or_default(),
@@ -302,7 +369,7 @@ mod tests {
         fs::write(dir.join("fils.xml"), "<C><!-- <Skinfile>non</Skinfile> --><BaseFile>zone\\Base</BaseFile><CharacterColor>Blue</CharacterColor></C>").unwrap();
         let c = load(&dir, "fils").unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(c, Character { traits: Traits::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, items: vec![], hands: None, choices: vec![], sells: vec![], teaches: None, resets: false, name: "fils".into(), habit: None });
+        assert_eq!(c, Character { traits: Traits::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, spread: 0.0, items: vec![], hands: None, choices: vec![], sells: vec![], teaches: None, resets: false, name: "fils".into(), habit: None });
     }
 
     #[test]

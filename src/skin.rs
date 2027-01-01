@@ -18,6 +18,20 @@ pub fn parse(xml: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Habillage d'un animal : chaque pièce, et ses autres vues (-b de trois quarts ou gueule ouverte, -front, -c).
+pub fn beast(pairs: &[(String, String)], dict: &TextureDictionary) -> Skin {
+    let mut skin = Skin::new();
+    for (name, texture) in pairs.iter().filter(|(n, t)| n != t && n != "hips" && !t.contains("null")) {
+        for side in ["", "-b", "-front", "-c"] {
+            let to = format!("{texture}{side}");
+            if dict.entries.contains_key(&to) {
+                skin.insert(format!("{name}{side}"), to);
+            }
+        }
+    }
+    skin
+}
+
 /// Règles de LoadSkinTextures pour BoneSetupType.HUMAN.
 /// `straight` est l'animation de référence qui liste les pièces remplaçables.
 /// Les ailes (WingedTextures) ne sont pas gérées.

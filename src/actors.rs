@@ -1,6 +1,6 @@
 //! Personnages d'un niveau (apparence, équipement, pose) et formes de collision.
 use crate::anim::{self, Animation};
-use crate::combat::{Moves, Stance};
+use crate::combat::{Moves, Stance, Weapon};
 use crate::equipment::{Equipment, Gear, Slot};
 use crate::scene::{self, Frame};
 use crate::character::{self, find, player_color, Traits};
@@ -10,8 +10,8 @@ use crate::trade::{self, Line, Offer};
 use crate::objects::{self, dotnet_random};
 use crate::scene::Mode;
 use crate::xnb::{self, Texture};
-use crate::{sentry, skin, tdict};
-use std::collections::HashMap;
+use crate::{beasts, sentry, skin, tdict};
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fs;
 use std::path::Path;
@@ -45,6 +45,8 @@ pub struct Placed {
     pub items: Vec<String>,
     /// Respawn : mort, il revient.
     pub respawn: bool,
+    /// AIState enregistré : WANDER, STATIONARY... Seuls les animaux le suivent.
+    pub mood: String,
 }
 
 /// Couleur verte d'origine des textures : la remplacer par elle-même ne change rien.
@@ -58,20 +60,62 @@ pub struct Human {
 }
 
 /// Nature d'un personnage : elle choisit ses animations et son dessin.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
     Human,
     Sentry,
+    Dog,
+    Bird,
+    /// Lapins, rats et écureuils.
+    Vermin,
+    /// Cerfs et chevaux.
+    Ungulate,
 }
 
 impl Kind {
+    /// Type de la fiche. Géants, poissons et hippocampes ne sont pas portés.
+    fn read(kind: &str) -> Option<Kind> {
+        Some(match kind {
+            "HUMAN" => Kind::Human,
+            "SENTRY" => Kind::Sentry,
+            "DOG" => Kind::Dog,
+            "BIRD" => Kind::Bird,
+            "VERMIN" => Kind::Vermin,
+            "UNGULATE" => Kind::Ungulate,
+            _ => return None,
+        })
+    }
+
+    pub fn beast(self) -> bool {
+        !matches!(self, Kind::Human | Kind::Sentry)
+    }
+
+    /// Dossier de ses animations et de ses apparences, puis dictionnaire de ses textures.
+    fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Kind::Human => ("Human", "tdict_packed_human_dict.xnb"),
+            Kind::Sentry => ("sentry", "tdict_packed_sentry_dict.xnb"),
+            Kind::Dog => ("dog", "tdict_packed2_dogdict.xnb"),
+            Kind::Bird => ("Bird", "tdict_packed_bird_dict.xnb"),
+            Kind::Vermin => ("vermin", "tdict_packed_vermin_dict.xnb"),
+            Kind::Ungulate => ("ungulate", "tdict_packed_ungulate_dict.xnb"),
+        }
+    }
+
     fn folder(self, content: &Path) -> Option<std::path::PathBuf> {
-        let name = if self == Kind::Human { "Human" } else { "sentry" };
+        let name = self.names().0;
         ["Animation/", "Animations/", ""].iter().find_map(|f| find(content, &format!("{f}{name}")))
     }
 
     fn hips(self) -> (f32, f32) {
-        if self == Kind::Human { anim::HUMAN_HIP_OFFSET } else { sentry::HIP_OFFSET }
+        match self {
+            Kind::Human => anim::HUMAN_HIP_OFFSET,
+            Kind::Sentry => sentry::HIP_OFFSET,
+            // ClassProperties.cs : à l'échelle de l'animal.
+            Kind::Dog => (-18.0, -18.0),
+            Kind::Ungulate => (-15.0, -15.0),
+            Kind::Bird | Kind::Vermin => (0.0, 0.0),
+        }
     }
 }
 
@@ -94,7 +138,7 @@ fn assets(content: &Path, kind: Kind, textures: &mut Vec<Texture>) -> Result<Hum
         a.offset_hips(kind.hips());
         Ok(a)
     };
-    let file = if kind == Kind::Human { "tdict_packed_human_dict.xnb" } else { "tdict_packed_sentry_dict.xnb" };
+    let file = kind.names().1;
     let path = find(content, file).ok_or_else(|| format!("{file} introuvable"))?;
     let dict = tdict::read(&fs::read(path)?)?;
     let atlas = find(content, &format!("{}.xnb", dict.atlas)).ok_or("atlas des personnages introuvable")?;
@@ -123,22 +167,26 @@ pub struct Look {
     traits: Traits,
 }
 
-fn look(content: &Path, assets: &Human, sentry: Option<&Kit>, actor: &Placed, colors_xml: &str) -> Result<Look, String> {
+fn look(content: &Path, assets: &Human, kits: &Kits, actor: &Placed, colors_xml: &str) -> Result<Look, String> {
     let characters = find(content, "Characters");
     let sheet = match characters.as_deref().map(|dir| character::load(dir, &actor.class)) {
-        Some(Ok(sheet)) if sheet.kind == "HUMAN" || (sheet.kind == "SENTRY" && sentry.is_some()) => sheet,
-        Some(Ok(sheet)) => return Err(format!("personnage de type {}", sheet.kind)),
+        Some(Ok(sheet)) => sheet,
         _ => return Err(format!("fiche de personnage {}", actor.class)),
     };
-    let kind = if sheet.kind == "SENTRY" { Kind::Sentry } else { Kind::Human };
+    // Le loup géant et la chimère attendent leur mise en scène.
+    let boss = sheet.kind == "DOG" && sheet.traits.untouchable;
+    let Some(kind) = Kind::read(&sheet.kind).filter(|k| !boss && (*k == Kind::Human || kits.contains_key(k))) else {
+        return Err(format!("personnage de type {}", sheet.kind));
+    };
     // Le jeu tire l'apparence au hasard ; ici elle dépend de l'identifiant, donc stable.
     let file = actor.skinfile.clone().or_else(|| {
         (!sheet.skins.is_empty()).then(|| sheet.skins[dotnet_random(actor.id, sheet.skins.len())].clone())
     });
     let replacements = file
-        .and_then(|f| find(content, &format!("Skins/{}/{f}.xml", if kind == Kind::Human { "Human" } else { "sentry" })))
+        .and_then(|f| find(content, &format!("Skins/{}/{f}.xml", kind.names().0)))
         .and_then(|p| fs::read_to_string(p).ok())
-        .map(|xml| match sentry.filter(|_| kind == Kind::Sentry) {
+        .map(|xml| match kits.get(&kind) {
+            Some(kit) if kind.beast() => skin::beast(&skin::parse(&xml), &kit.assets.dict),
             Some(kit) => skin::parse(&xml).into_iter().filter(|(_, t)| kit.assets.dict.entries.contains_key(t)).collect(),
             None => skin::human(&skin::parse(&xml), &assets.straight, &assets.dict),
         })
@@ -146,9 +194,17 @@ fn look(content: &Path, assets: &Human, sentry: Option<&Kit>, actor: &Placed, co
     let [r, g, b] = player_color(colors_xml, &sheet.color).map_or(ART_GREEN, |c| c.map(|v| f32::from(v) / 255.0));
     // Ce que donne le niveau passe d'abord ; les tirages aussi dépendent de l'identifiant.
     let drawn = sheet.choices.iter().enumerate().map(|(i, list)| list[dotnet_random(actor.id.wrapping_add(i as i32 + 1), list.len())].clone());
-    let hands = sheet.hands.filter(|_| kind == Kind::Sentry);
+    let hands = sheet.hands.filter(|_| kind != Kind::Human);
+    let scale = sheet.scale + (dotnet_random(actor.id, 1000) as f32 / 500.0 - 1.0) * if kind.beast() { sheet.spread } else { 0.0 };
     let items = hands.into_iter().chain(actor.items.iter().cloned()).chain(sheet.items).chain(drawn).filter(|n| !n.is_empty()).collect();
-    Ok(Look { kind, replacements, color: [r, g, b, 1.0], scale: sheet.scale, name: sheet.name, sells: sheet.sells, teaches: sheet.teaches, resets: sheet.resets, habit: sheet.habit, items, traits: sheet.traits })
+    Ok(Look { kind, replacements, color: [r, g, b, 1.0], scale, name: sheet.name, sells: sheet.sells, teaches: sheet.teaches, resets: sheet.resets, habit: sheet.habit, items, traits: sheet.traits })
+}
+
+impl Look {
+    /// SecondHead : la gueule ouverte du chien qui mord.
+    pub fn jaws(&self) -> (String, String) {
+        ("head".to_string(), format!("{}-b", self.replacements.get("head").map_or("head", String::as_str)))
+    }
 }
 
 /// Habillage de chaque pièce d'armure (ArmorSkin), par classe.
@@ -281,18 +337,21 @@ const ANIMATIONS: [&str; 70] = [
     "torso-meleedown-charge", "torso-meleedown-release", "torso-meleedown-charge-hands", "torso-meleedown-release-hands",
 ];
 
-/// De quoi dessiner et animer les sentinelles.
+/// De quoi dessiner et animer les sentinelles ou une sorte d'animaux.
 pub struct Kit {
     pub names: Vec<&'static str>,
     pub anims: Vec<Animation>,
     assets: Human,
 }
 
+type Kits = HashMap<Kind, Kit>;
+
 impl Kit {
-    fn load(content: &Path, textures: &mut Vec<Texture>) -> Option<Kit> {
-        let assets = assets(content, Kind::Sentry, textures).map_err(|e| eprintln!("sentinelles : {e}")).ok()?;
-        let (names, anims) = animations(content, Kind::Sentry, &sentry::ANIMATIONS);
-        (names.len() == sentry::ANIMATIONS.len()).then_some(Kit { names, anims, assets })
+    fn load(content: &Path, kind: Kind, textures: &mut Vec<Texture>) -> Option<Kit> {
+        let wanted = if kind == Kind::Sentry { &sentry::ANIMATIONS[..] } else { beasts::animations(kind) };
+        let assets = assets(content, kind, textures).map_err(|e| eprintln!("{kind:?} : {e}")).ok()?;
+        let (names, anims) = animations(content, kind, wanted);
+        (names.len() == wanted.len()).then_some(Kit { names, anims, assets })
     }
 }
 
@@ -353,7 +412,7 @@ pub struct Hero {
     pub names: Vec<&'static str>,
     assets: Human,
     look: Look,
-    sentry: Option<Kit>,
+    kits: Kits,
 }
 
 impl Hero {
@@ -371,14 +430,14 @@ impl Hero {
 
     /// Animations de ce personnage.
     pub fn moves_of(&self, npc: &Npc) -> Moves<'_> {
-        match self.sentry.as_ref().filter(|_| npc.look.kind == Kind::Sentry) {
+        match self.kits.get(&npc.look.kind) {
             Some(kit) => Moves { anims: &kit.anims, names: &kit.names },
             None => self.moves(),
         }
     }
 
     pub fn assets_of(&self, npc: &Npc) -> &Human {
-        self.sentry.as_ref().filter(|_| npc.look.kind == Kind::Sentry).map_or(&self.assets, |k| &k.assets)
+        self.kits.get(&npc.look.kind).map_or(&self.assets, |k| &k.assets)
     }
 
     pub fn color(&self) -> [f32; 4] {
@@ -422,16 +481,21 @@ pub fn humans(
     let found = placed.iter().position(|p| p.class == "Player").map(|i| placed.remove(i));
     let in_level = found.is_some();
     let player = found.or_else(|| {
-        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (3.5, 7.25), rotation: 0.0, items: vec![], respawn: false })
+        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (3.5, 7.25), rotation: 0.0, items: vec![], respawn: false, mood: String::new() })
     });
-    let kit = Kit::load(content, textures);
+    // Les animaux ne chargent leurs images que s'ils sont là.
+    let classes: HashSet<&str> = placed.iter().map(|p| p.class.as_str()).collect();
+    let sheets = find(content, "Characters").into_iter().flat_map(|dir| classes.iter().filter_map(|c| character::load(&dir, c).ok()).collect::<Vec<_>>());
+    let mut kinds: Vec<Kind> = vec![Kind::Sentry];
+    kinds.extend(sheets.filter_map(|s| Kind::read(&s.kind)).filter(|k| k.beast()).collect::<HashSet<_>>());
+    let kits: Kits = kinds.into_iter().filter_map(|k| Some((k, Kit::load(content, k, textures)?))).collect();
     // Quatre sentinelles en réserve, pour celles que posera le joueur.
-    placed.extend((1..=sentry::MOST as i32).filter(|_| kit.is_some()).map(|i| Placed {
-        class: SUMMONED.to_string(), id: -i, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (4.0, 6.0), rotation: 0.0, items: vec![], respawn: false,
+    placed.extend((1..=sentry::MOST as i32).filter(|_| kits.contains_key(&Kind::Sentry)).map(|i| Placed {
+        class: SUMMONED.to_string(), id: -i, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (4.0, 6.0), rotation: 0.0, items: vec![], respawn: false, mood: String::new(),
     }));
     let mut npcs = Vec::new();
     for spawn in placed {
-        match look(content, &assets, kit.as_ref(), &spawn, colors_xml) {
+        match look(content, &assets, &kits, &spawn, colors_xml) {
             Ok(look) => {
                 // La première arme de chaque sorte et le premier bouclier.
                 let (mut gear, mut far) = (Equipment::default(), None);
@@ -468,6 +532,13 @@ pub fn humans(
                     gear.classfile.clear();
                     (traits.keeps_weapon, traits.fearless, traits.no_head_bonus) = (true, true, true);
                 }
+                if look.kind.beast() {
+                    // BaseHands : ses crocs, qu'il ne lâche pas. CFunc.DamageHit : la tête d'un chien ne compte pas double.
+                    let bite = look.items.first().and_then(|hands| objects::load_class(content, &hands.replace('\\', "/")));
+                    gear = Equipment { arms: bite.map(|class| Weapon::read(&class)).unwrap_or_default(), ..Equipment::default() };
+                    far = None;
+                    (traits.keeps_weapon, traits.no_head_bonus) = (true, true);
+                }
                 if dormant {
                     // Compagne du joueur.
                     traits.team = 1;
@@ -481,8 +552,8 @@ pub fn humans(
         let (names, anims) = animations(content, Kind::Human, &ANIMATIONS);
         // Les neuf premières sont indispensables.
         let anims = (names.iter().take(9).eq(ANIMATIONS.iter().take(9))).then_some(anims);
-        match (anims, look(content, &assets, None, &spawn, colors_xml)) {
-            (Some(anims), Ok(look)) => Some(Hero { spawn, placed: in_level, anims, names, assets, look, sentry: kit }),
+        match (anims, look(content, &assets, &Kits::new(), &spawn, colors_xml)) {
+            (Some(anims), Ok(look)) => Some(Hero { spawn, placed: in_level, anims, names, assets, look, kits }),
             _ => {
                 skipped("joueur (fiche ou animations)".to_string());
                 None

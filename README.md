@@ -125,6 +125,17 @@ ce qui menace le joueur à moins de 35 unités de lui, et reste dans le niveau e
 Comme dans le jeu, on peut commercer sous leur feu. Écarts : pas d’enregistrement quand l’une d’elles vise le joueur ; une alliée épargne les civils ; les adversaires au
 corps à corps ne s’en prennent pas à elle ; elle ne glisse ni ne tombe quand le sol cède.
 
+## Animaux
+src/beasts.rs reprend Dog.cs, Bird.cs, Vermin.cs et Ungulate.cs : chiens et loups, oiseaux, lapins, rats et écureuils,
+cerfs et chevaux. src/waypoints.rs lit les points de passage des niveaux et y cherche les chemins.
+Les proies n’ont pas d’yeux mais des oreilles : courir, sauter, frapper ou faire exploser quelque chose les met en fuite ;
+en marchant (Maj) ou accroupi, on les approche. Chiens de garde et loups attaquent à vue, mordent en passant, reculent
+parfois devant une arme et cherchent treize secondes celui qu’ils ont perdu. Le chien de l’Agora ne fuit que si on le frappe.
+Oiseaux et petites bêtes éclatent, chiens et cerfs s’effondrent ; tous lâchent le butin de leur fiche.
+Écarts : un animal bloqué change de but, et un chien se retourne même au pas. Cerfs et chevaux s’affaissent sans corps
+articulé. Absents : monter à cheval, loup géant, chimère, bêtes légendaires (le niveau les désactive jusqu’à l’histoire),
+géants, poissons, proies que les loups chassent, sons.
+
 ## Mémoire des niveaux
 src/memory.rs reprend Engine.SaveLevel : portes ouvertes, serrures crochetées, coffres, murs et caisses brisés, objets
 ramassés ou laissés par terre, morts et blessés se retrouvent en revenant. Comme dans le jeu, reviennent à leur état
@@ -143,7 +154,7 @@ signalé et on essaie le précédent. Comme dans le jeu, les gardes reviennent q
 Absents : menu des parties, vignettes, points de sauvegarde déclenchés par l’histoire.
 
 ## Reste à faire
-Animaux, reste de l’IA, éclats des objets cassés, cordes, notes à lire, sceaux levés par l’histoire, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Géants, poissons, chevaux à monter, reste de l’IA (qui pourra suivre les points de passage), éclats des objets cassés, cordes, notes à lire, sceaux levés par l’histoire, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,

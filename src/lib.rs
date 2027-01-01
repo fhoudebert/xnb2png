@@ -1,5 +1,6 @@
 pub mod actors;
 pub mod anim;
+pub mod beasts;
 pub mod character;
 pub mod combat;
 pub mod crowd;
@@ -25,4 +26,5 @@ pub mod trade;
 pub mod skin;
 pub mod tdict;
 pub mod traps;
+pub mod waypoints;
 pub mod xnb;

@@ -729,8 +729,12 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
             crowd.deploy(at, play.facing_left(), &scene.level.solids);
         }
     }
+    let spilled = crowd.as_deref_mut().map_or_else(Vec::new, Crowd::fallen);
+    for (cloud, at) in crowd.as_deref_mut().into_iter().flat_map(|c| c.puffs.drain(..)) {
+        scene.particles.trigger(cloud, at, None);
+    }
     scene.blaze(play, crowd.as_deref());
-    for spill in scene.level.spilled.drain(..).chain(crowd.into_iter().flat_map(|c| c.fallen())) {
+    for spill in scene.level.spilled.drain(..).chain(spilled) {
         scene.loot.spill(&spill, &keep.bag);
     }
     let alive = play.fighter.alive();
@@ -1022,14 +1026,14 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
         let npcs: Vec<Npc> = std::mem::take(&mut scene.level.npcs);
         let hero = scene.hero.take();
         let Some(mut play) = hero.as_ref().filter(|h| h.placed).and_then(|h| enter(h, &scene, &keep)) else {
-            let drawn = hero.as_ref().map_or_else(Vec::new, |h| Crowd::new(h, &npcs, false).draw());
+            let drawn = hero.as_ref().map_or_else(Vec::new, |h| Crowd::new(h, &npcs, false, scene.level.paths.clone()).draw());
             scene.hero = hero;
             return Ok(Shot { scene, drawn, center: None, interface: vec![], hint: None });
         };
         if std::mem::take(&mut crouched) {
             play.crouch();
         }
-        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile));
+        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile, scene.level.paths.clone()));
         let (mut travel, mut loading) = (None, None);
         while let Some(part) = parts.next() {
             let (action, seconds) = part.split_once(':').ok_or("script : action:durée")?;
@@ -1112,8 +1116,8 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
         }
         let mut drawn = Vec::new();
         if let Some(crowd) = &crowd {
-            for (class, health, alive) in crowd.report() {
-                println!("  {class} : {}", if alive { format!("{health:.1}") } else { "mort".to_string() });
+            for (class, health, alive, state) in crowd.report() {
+                println!("  {class} : {}{state}", if alive { format!("{health:.1}") } else { "mort".to_string() });
             }
             // Les autres personnages passent derrière le joueur.
             drawn = crowd.draw();
@@ -1142,7 +1146,7 @@ fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
     } else {
         let mut drawn = Vec::new();
         if let Some(hero) = &scene.hero {
-            drawn = Crowd::new(hero, &scene.level.npcs, false).draw();
+            drawn = Crowd::new(hero, &scene.level.npcs, false, scene.level.paths.clone()).draw();
             if hero.placed {
                 drawn.extend(hero.standing(&scene.gear));
             }
@@ -1218,7 +1222,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         if let Some(play) = play.as_mut().filter(|_| crouched) {
             play.crouch();
         }
-        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile));
+        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile, scene.level.paths.clone()));
         let mut fades = Fades::default();
         let mut camera: Option<Camera> = None;
         let (mut accumulator, mut jump, mut action, mut attack, mut throw) = (0.0_f32, false, false, false, false);

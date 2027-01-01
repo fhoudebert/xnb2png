@@ -260,7 +260,7 @@ impl Moves<'_> {
         own.or_else(|| self.find(base))
     }
 
-    fn duration(&self, name: &str) -> f32 {
+    pub fn duration(&self, name: &str) -> f32 {
         self.find(name).map_or(0.0, |i| self.anims[i].duration())
     }
 }
@@ -474,6 +474,14 @@ impl<'a> Fighter<'a> {
     /// Retiré du jeu, sans mourir : ni vivant, ni visible.
     pub fn retire(&mut self) {
         self.death = Some(Death { at: f32::MIN, fall: "death-quick01", settled: true });
+    }
+
+    /// Une morsure : le coup part sans charge (NoCharge).
+    pub fn bite(&mut self, arms: &Weapon) {
+        let until = self.time + arms.strike[0];
+        (self.strike_until, self.release_until) = (until, until);
+        (self.struck_alive, self.wall_struck, self.battered) = (0, false, false);
+        self.struck.clear();
     }
 
     /// Secondes de flammes qui restent ; None s'il ne brûle pas.
