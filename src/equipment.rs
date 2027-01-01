@@ -2,6 +2,7 @@
 use crate::character::find;
 use crate::combat::{Cover, Guard, Moves, Weapon};
 use crate::objects;
+use crate::shots::Ammo;
 use crate::xnb::{self, Texture};
 use std::fs;
 use std::path::Path;
@@ -24,6 +25,8 @@ pub struct Equipment {
     /// Ce que l'arme inflige ; les poings par défaut.
     pub arms: Weapon,
     pub guard: Option<Guard>,
+    /// Ce que l'arme devient une fois lancée, et son image.
+    pub missile: Option<(Ammo, Gear)>,
 }
 
 /// Ce qu'est un objet ramassable.
@@ -31,7 +34,7 @@ pub struct Equipment {
 pub enum Slot {
     Weapon,
     Shield,
-    /// Arcs, javelots... : pas encore gérés.
+    /// Arcs, javelots, frondes, bombes.
     Ranged,
 }
 
@@ -89,11 +92,17 @@ impl Equipment {
             // Arme à distance : la munition dans une main, ShieldTexture (l'arc) dans l'autre.
             Slot::Ranged => {
                 self.weapon = load(texture);
+                self.style = style.to_string();
+                self.arms = Weapon::read(&class);
                 if let Some(bow) = class.text("ShieldTexture") {
                     self.shield = load(bow);
-                    self.shield_side = None;
+                    (self.shield_side, self.guard) = (None, None);
                 }
             }
+        }
+        if slot != Slot::Shield && self.arms.throwable {
+            let out = class.text("OutOfHandTexture").and_then(load).or(self.weapon);
+            self.missile = out.map(|image| (Ammo::read(&class, classfile), image));
         }
         Ok(slot)
     }

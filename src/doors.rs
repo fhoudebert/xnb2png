@@ -41,6 +41,8 @@ pub enum Leads {
 
 /// Porte que l'on emprunte avec la touche d'action.
 pub struct Portal {
+    /// Identifiant de l'entité.
+    pub id: i32,
     pub leads: Leads,
     pub door_id: String,
     /// Centre en pixels, taille en unités du monde.
@@ -74,7 +76,7 @@ mod tests {
     use super::*;
 
     fn portal(to: &str, door_id: &str, x: f32) -> Portal {
-        Portal { leads: Leads::Level(to.into()), door_id: door_id.into(), position: (x, 0.0), size: (5.0, 8.0), locked: false, sealed: false }
+        Portal { id: 1, leads: Leads::Level(to.into()), door_id: door_id.into(), position: (x, 0.0), size: (5.0, 8.0), locked: false, sealed: false }
     }
 
     #[test]

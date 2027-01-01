@@ -1,7 +1,7 @@
 //! Personnages d'un niveau (apparence, équipement, pose) et formes de collision.
 use crate::anim::{self, Animation};
 use crate::combat::{Moves, Stance};
-use crate::equipment::Equipment;
+use crate::equipment::{Equipment, Gear, Slot};
 use crate::scene::{self, Frame};
 use crate::character::{self, find, player_color, Traits};
 use crate::level::UNIT;
@@ -34,6 +34,8 @@ pub struct Placed {
     pub state: String,
     /// Largeur et hauteur du corps, en unités du monde.
     pub size: (f32, f32),
+    /// StartingObjects : ce que le niveau lui donne.
+    pub items: Vec<String>,
 }
 
 /// Couleur verte d'origine des textures : la remplacer par elle-même ne change rien.
@@ -93,7 +95,10 @@ fn look(content: &Path, assets: &Human, actor: &Placed, colors_xml: &str) -> Res
         .map(|xml| skin::human(&skin::parse(&xml), &assets.straight, &assets.dict))
         .unwrap_or_default();
     let [r, g, b] = player_color(colors_xml, &sheet.color).map_or(ART_GREEN, |c| c.map(|v| f32::from(v) / 255.0));
-    Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale, items: sheet.items, traits: sheet.traits })
+    // Ce que donne le niveau passe d'abord ; les tirages aussi dépendent de l'identifiant.
+    let drawn = sheet.choices.iter().enumerate().map(|(i, list)| list[dotnet_random(actor.id.wrapping_add(i as i32 + 1), list.len())].clone());
+    let items = actor.items.iter().cloned().chain(sheet.items).chain(drawn).filter(|n| !n.is_empty()).collect();
+    Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale, items, traits: sheet.traits })
 }
 
 /// Dessine une pose (et le haut du corps superposé) avec l'équipement, comme DrawBone.
@@ -151,6 +156,17 @@ pub fn draw(assets: &Human, look: &Look, gear: &Equipment, stance: &Stance, posi
     out
 }
 
+/// Une image d'objet (centrée, tournée) à dessiner hors des mains.
+pub fn sprite(gear: Gear, position: (f32, f32), rotation: f32, color: [f32; 4]) -> Fixed {
+    let (w, h) = gear.size;
+    let (s, c) = rotation.sin_cos();
+    let corner = |cx: f32, cy: f32| {
+        let (x, y) = ((cx - 0.5) * w, (cy - 0.5) * h);
+        ((position.0 + x * c - y * s, position.1 + x * s + y * c), (cx, cy))
+    };
+    Fixed { image: gear.image, corners: [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)], color, mode: Mode::Object }
+}
+
 /// Un os placé dans le monde (unités du monde), pour savoir qui touche quoi.
 #[derive(Clone, Copy)]
 pub struct Limb<'a> {
@@ -184,11 +200,16 @@ pub fn limbs<'a>(assets: &Human, look: &Look, stance: &Stance<'a>, position: (f3
 }
 
 /// Animations du joueur et des personnages ; celles qui manquent sont ignorées.
-const ANIMATIONS: [&str; 34] = [
+const ANIMATIONS: [&str; 56] = [
     "base-stand", "walk", "run", "jump-up", "jump-down", "climb", "climb-idle", "crouch-idle", "crouch-walk",
     "idle", "idle-spear", "walk-spear", "torso-shield-block", "torso-shield-bash", "torso-meleethrust-charge",
     "torso-meleethrust-release", "torso-meleethrust-release-spear", "torso-meleethrust-charge-spear", "sprint",
     "onchair_idle", "sitting_idle", "prone-back-idle",
+    "torso-throw-charge", "torso-throw-release", "torso-throw-charge-bow", "torso-throw-release-bow",
+    "torso-throw-charge-spear", "torso-throw-release-spear", "torso-throw-charge-javelin", "torso-throw-release-javelin",
+    "torso-throw-charge-knife", "torso-throw-release-knife", "torso-throw-charge-sling", "torso-throw-release-sling",
+    "idle-bow", "walk-bow", "run-bow", "sprint-bow", "crouch-idle-bow", "crouch-walk-bow", "jump-up-bow", "jump-down-bow",
+    "idle-sling", "walk-sling",
     "torso-blockstun", "torso-item-drink", "death-quick01", "death-quick02",
     "torso-meleeup-charge", "torso-meleeup-release", "torso-meleeup-charge-hands", "torso-meleeup-release-hands",
     "torso-meleedown-charge", "torso-meleedown-release", "torso-meleedown-charge-hands", "torso-meleedown-release-hands",
@@ -199,10 +220,16 @@ pub struct Npc {
     pub spawn: Placed,
     pub look: Look,
     pub gear: Equipment,
+    /// Arme de jet, sortie quand le joueur est loin.
+    pub far: Option<Equipment>,
     pub traits: Traits,
 }
 
 impl Npc {
+    pub fn color(&self) -> [f32; 4] {
+        self.look.color
+    }
+
     /// Animation de repos selon la posture, dans l'ordre de préférence.
     pub fn rest(&self) -> [String; 3] {
         let pose = match self.spawn.state.as_str() {
@@ -238,6 +265,10 @@ impl Hero {
 
     pub fn assets(&self) -> &Human {
         &self.assets
+    }
+
+    pub fn color(&self) -> [f32; 4] {
+        self.look.color
     }
 
     pub fn traits(&self) -> &Traits {
@@ -277,35 +308,42 @@ pub fn humans(
     let found = placed.iter().position(|p| p.class == "Player").map(|i| placed.remove(i));
     let in_level = found.is_some();
     let player = found.or_else(|| {
-        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (3.5, 7.25) })
+        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (3.5, 7.25), items: vec![] })
     });
     let mut npcs = Vec::new();
     for spawn in placed {
         match look(content, &assets, &spawn, colors_xml) {
             Ok(look) => {
-                // La première arme et le premier bouclier de la fiche.
-                let mut gear = Equipment::default();
+                // La première arme de chaque sorte et le premier bouclier.
+                let (mut gear, mut far) = (Equipment::default(), None);
                 for item in &look.items {
-                    let taken = gear.weapon.is_some() && gear.shield.is_some();
                     let mut one = Equipment::default();
-                    match (!taken).then(|| one.equip(content, item, textures)) {
-                        Some(Ok(_)) => {
-                            if gear.weapon.is_none() {
-                                gear.style = one.style;
-                                gear.weapon = one.weapon;
-                                gear.arms = one.arms;
-                            }
-                            if gear.shield.is_none() {
-                                gear.shield = one.shield;
-                                gear.shield_side = one.shield_side;
-                                gear.guard = one.guard;
-                            }
+                    // Un objet qui ne se porte pas (cor, clé...) est ignoré.
+                    match one.equip(content, item, textures) {
+                        Ok(Slot::Shield) if gear.shield.is_none() => (gear.shield, gear.shield_side, gear.guard) = (one.shield, one.shield_side, one.guard),
+                        Ok(Slot::Weapon) if gear.weapon.is_none() => {
+                            (gear.weapon, gear.style, gear.arms, gear.missile) = (one.weapon, one.style, one.arms, one.missile);
                         }
+                        Ok(Slot::Ranged) if far.is_none() => far = Some(one),
                         _ => {}
                     }
                 }
+                if gear.weapon.is_none() && far.is_some() {
+                    // Rien d'autre qu'un arc : il le garde en main.
+                    let (shield, side, guard) = (gear.shield, gear.shield_side, gear.guard);
+                    gear = far.take().unwrap_or_default();
+                    if gear.shield.is_none() {
+                        (gear.shield, gear.shield_side, gear.guard) = (shield, side, guard);
+                    }
+                }
+                if let Some(far) = &mut far {
+                    // Un javelot laisse une main au bouclier, pas un arc.
+                    if far.shield.is_none() {
+                        (far.shield, far.shield_side, far.guard) = (gear.shield, gear.shield_side, gear.guard);
+                    }
+                }
                 let traits = look.traits.clone();
-                npcs.push(Npc { spawn, look, gear, traits });
+                npcs.push(Npc { spawn, look, gear, far, traits });
             }
             Err(why) => skipped(why),
         }

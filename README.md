@@ -34,7 +34,9 @@ Avec `--play`, le joueur tombe et se déplace : flèches pour courir, Maj pour m
 Espace pour sauter, Bas pour s’accroupir, Haut et Bas pour escalader, Bas + Espace pour
 descendre d’une plateforme, E pour ouvrir une porte, changer de niveau ou ramasser un objet, J pour frapper
 (le coup part dès qu’il est chargé ; Haut ou Bas l’orientent), K pour lever le bouclier, 1 pour changer d’arme,
-Q de bouclier, F pour boire un nectar. `--weapon Weapons/doru --shield Shields/Hoplon` équipe le joueur au départ,
+Q de bouclier, F pour boire un nectar. 2 prend les flèches et javelots, 3 les bombes : tenir J pour viser (Haut et Bas
+règlent l’angle, un pointillé montre le trajet), relâcher pour tirer. I lance l’arme de corps à corps tenue ; E la reprend. `--weapon Weapons/doru --shield Shields/Hoplon` équipe le joueur au départ,
+`--item Weapons/bomb:3` (répétable) ajoute des objets à l’inventaire,
 `--at 669,-287` le place ailleurs, `--hostile` rend agressifs tous les personnages armés. La physique (src/physics.rs) reprend la partie de Farseer utile à un
 corps sans rotation sur un décor statique ; pas d’objets mobiles.
 Il faut Content/Levels, Content/Settings/Colors.xml, Content/packed_brushes_dict.xnb
@@ -51,11 +53,20 @@ répliquent seulement. src/inventory.rs et src/hud.rs : ramassage, piles, barres
 À la mort du joueur, le niveau reprend au bout de trois secondes avec l’inventaire de l’entrée.
 
 Simplifié ou absent : chute par animation (death-quick) au lieu du corps articulé, pas de mise à terre, d’armure, de
-coup de bouclier, de lancer ni de tir (flèches et potions se ramassent mais ne se prennent pas en main), pas de
+coup de bouclier (les potions autres que le nectar se ramassent mais ne servent pas), pas de
 butin, de particules ni de sons.
 
+## Armes de jet
+src/shots.rs reprend CreateProjectile, CharacterObjectDamage et CauseExplosion : arcs, javelots, frondes, armes
+lancées et bombes. Les dégâts dépendent de la vitesse ; un trait se plante dans le décor ou dans un corps, s’use à chaque
+choc et se ramasse. Les adversaires reçoivent les objets que leur donnent le niveau et la fiche (RandomItems) ;
+ceux qui ont un arc ou un javelot tirent de loin et changent d’arme de près.
+Les murs craquelés ne cèdent qu’aux explosions, les lianes aussi aux coups. Aucun niveau ne contient de bombe à ramasser :
+elles viennent des boutiques et de la fabrication, pas encore portées, d’où `--item`.
+Simplifié : le joueur vise aux flèches et non à la souris ; ni feu, ni huile, ni pièges, ni flèches à tête chercheuse.
+
 ## Reste à faire
-Animaux, armes de jet, reste de l’IA, objets cassés, cordes, crochetage et portes scellées, état des portes conservé d’un niveau à l’autre, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Animaux, boutiques et fabrication, reste de l’IA, objets cassés, cordes, crochetage et portes scellées, état des portes conservé d’un niveau à l’autre, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,

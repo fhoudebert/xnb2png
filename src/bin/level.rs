@@ -3,7 +3,8 @@
 //! --play : flèches pour courir, Maj pour marcher, Espace pour sauter, Bas pour s'accroupir,
 //! Haut et Bas pour escalader, Bas + Espace pour descendre d'une plateforme, E pour les portes et
 //! pour ramasser, J pour frapper (Haut ou Bas orientent le coup), K pour lever le bouclier,
-//! 1 pour changer d'arme, Q de bouclier, F pour boire un nectar. L : éclairage.
+//! tenir J avec un arc, un javelot ou une bombe pour viser (Haut, Bas) et relâcher pour tirer,
+//! I pour lancer l'arme en main, 1 armes, 2 flèches, 3 bombes, Q pour changer de bouclier, F pour boire un nectar. L : éclairage.
 #[path = "../gpu.rs"]
 #[allow(dead_code)]
 mod gpu;
@@ -29,6 +30,7 @@ use xnb2png::inventory::{Inventory, Tab, Ware};
 use xnb2png::level::{self, Camera, Level};
 use xnb2png::physics::STEP;
 use xnb2png::scene::{Mode, Vertex};
+use xnb2png::shots::Shots;
 use xnb2png::xnb;
 
 const CAPTURE: (u32, u32) = (1600, 900);
@@ -46,6 +48,8 @@ struct Keep {
 struct Scene {
     name: String,
     level: Level,
+    /// Flèches, armes lancées et bombes.
+    shots: Shots,
     hero: Option<Hero>,
     gear: Equipment,
     /// Police des info-bulles et indice de sa texture.
@@ -92,7 +96,7 @@ impl Scene {
                 None
             }
         });
-        let mut scene = Scene { name: name.to_string(), level, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors };
         scene.equip(content, bag);
         Ok(scene)
     }
@@ -123,7 +127,10 @@ impl Scene {
         };
         let shield = wear(&bag.shield().ware.classfile);
         self.gear = wear(&bag.weapon().ware.classfile);
-        (self.gear.shield, self.gear.shield_side, self.gear.guard) = (shield.shield, shield.shield_side, shield.guard);
+        // Un arc occupe les deux mains.
+        if self.gear.shield.is_none() {
+            (self.gear.shield, self.gear.shield_side, self.gear.guard) = (shield.shield, shield.shield_side, shield.guard);
+        }
         if let Some(guard) = &mut self.gear.guard {
             guard.strength = bag.shield().strengths[0];
         }
@@ -137,6 +144,7 @@ impl Scene {
         shields.extend(play.gear.guard.filter(|_| play.fighter.shield_up).map(|g| (play.position(), play.facing_left(), g)));
         let bars = crowd.map_or_else(Vec::new, Crowd::bars);
         let mut quads = hud.world(&bars, &shields, &self.colors, camera, screen);
+        quads.extend(hud.trajectory(&play.trajectory(&self.level.solids), camera, screen));
         quads.extend(hud.draw(&play.fighter, bag, fades, screen));
         quads
     }
@@ -184,6 +192,9 @@ fn hint(scene: &Scene, position: (f32, f32), size: (f32, f32), bag: &Inventory) 
         let above = (item.position.0, item.position.1 - item.size.1 / 2.0 * level::UNIT);
         return Some((format!("E  Take {}", item.name), above));
     }
+    if let Some((name, above)) = scene.shots.within(units(position), size, |w| bag.accepts(w)) {
+        return Some((format!("E  Take {name}"), above));
+    }
     let portal = level.portals.iter().find(|p| doors::overlaps(position, size, p.position, p.size))?;
     // Textes du jeu (ApotheonGame).
     let text = if portal.sealed {
@@ -226,10 +237,20 @@ fn add_bubble(quads: &mut Vec<(usize, [Vertex; 6])>, scene: &Scene, hint: Option
     quads.extend(font::bubble(font, &text, anchor, screen, scale, *image, scene.level.white));
 }
 
-/// Ramasse l'objet que touche le joueur, s'il a la place.
+fn units((x, y): (f32, f32)) -> (f32, f32) {
+    (x / level::UNIT, y / level::UNIT)
+}
+
+/// Ramasse l'objet ou le trait que touche le joueur, s'il a la place.
 fn pick_up(scene: &mut Scene, position: (f32, f32), size: (f32, f32), bag: &mut Inventory) -> Option<Action> {
     let wares = &scene.wares;
-    let item = scene.level.take_item(position, size, |i| wares.get(&i.classfile).is_some_and(|(ware, _)| bag.accepts(ware)))?;
+    let item = scene.level.take_item(position, size, |i| wares.get(&i.classfile).is_some_and(|(ware, _)| bag.accepts(ware)));
+    let Some(item) = item else {
+        let (ware, strength) = scene.shots.take(units(position), size, |w| bag.accepts(w))?;
+        let (name, tab) = (ware.name.clone(), ware.tab);
+        bag.take_back(ware, strength);
+        return Some(Action::Taken(name, tab));
+    };
     let (ware, count) = wares.get(&item.classfile)?.clone();
     let tab = ware.tab;
     bag.add(ware, count);
@@ -237,11 +258,13 @@ fn pick_up(scene: &mut Scene, position: (f32, f32), size: (f32, f32), bag: &mut 
 }
 
 /// Un pas de jeu : le joueur, les autres, les portes, et l'usure. Vrai si les textures ont changé.
-fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, crowd: Option<&mut Crowd<'a>>, keep: &mut Keep, fades: &mut Fades, input: Input) -> bool {
+fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd: Option<&mut Crowd<'a>>, keep: &mut Keep, fades: &mut Fades, input: Input) -> bool {
     play.update(&scene.level.solids, input);
-    if let Some(crowd) = crowd {
+    play.fighter.batter(&play.gear.arms, |zones, force| scene.level.batter(zones, force));
+    if let Some(crowd) = crowd.as_deref_mut() {
         crowd.update(&scene.level.solids, Some(play));
     }
+    scene.shots.update(&mut scene.level, Some(play), crowd);
     scene.level.animate(STEP);
     fades.update();
     keep.health = Some(play.fighter.health);
@@ -251,6 +274,15 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, crowd: Op
         (fades.weapons, fades.shields) = (if blunted { 1.0 } else { fades.weapons }, if broken { 1.0 } else { fades.shields });
         return dress(content, scene, play, &keep.bag);
     }
+    if play.spent {
+        // L'objet lancé quitte l'inventaire ; le suivant arrive en main à la fin du geste.
+        if play.held.take().is_some() {
+            keep.bag.throw_weapon();
+        }
+        if !play.fighter.busy() {
+            return dress(content, scene, play, &keep.bag);
+        }
+    }
     false
 }
 
@@ -258,6 +290,7 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, crowd: Op
 fn dress(content: &Path, scene: &mut Scene, play: &mut Play, bag: &Inventory) -> bool {
     let changed = scene.equip(content, bag);
     play.gear = scene.gear.clone();
+    (play.held, play.spent) = (bag.held(), false);
     changed
 }
 
@@ -316,7 +349,7 @@ struct Options {
     playing: bool,
     /// « --script right:1,use:0.1 » : rejoué avant la capture, pour les vérifications.
     script: Option<String>,
-    /// --weapon, --shield : classes de GameObjects portées au départ.
+    /// --weapon, --shield : classes de GameObjects portées au départ ; --item classe:nombre : en plus.
     keep: Keep,
     /// --hostile : tous les personnages armés attaquent à vue.
     hostile: bool,
@@ -334,13 +367,17 @@ fn options() -> Result<Options, Box<dyn Error>> {
     let (capture, script) = (value("--capture").map(PathBuf::from), value("--script"));
     let at = value("--at").and_then(|v| v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))));
     let carried: Vec<String> = [value("--weapon"), value("--shield")].into_iter().flatten().collect();
+    let mut items = Vec::new();
+    while let Some(item) = value("--item") {
+        items.push(item);
+    }
     let mut take = |flag: &str| args.iter().position(|a| a == flag).map(|i| args.remove(i)).is_some();
     let (collisions, playing) = (take("--collisions"), take("--play"));
     let lights = !take("--no-light");
     let at_player = take("--player") || playing;
     let hostile = take("--hostile");
     let [content, name] = &args[..] else {
-        return Err("usage : level <Content> <niveau> [--play] [--player] [--collisions] [--hostile] [--at <x>,<y>] [--weapon <classe>] [--shield <classe>] [--capture <sortie.png>]".into());
+        return Err("usage : level <Content> <niveau> [--play] [--player] [--collisions] [--hostile] [--at <x>,<y>] [--weapon <classe>] [--shield <classe>] [--item <classe>[:<nombre>]] [--capture <sortie.png>]".into());
     };
     let content = PathBuf::from(content);
     let mut keep = Keep::default();
@@ -348,6 +385,13 @@ fn options() -> Result<Options, Box<dyn Error>> {
         match Ware::load(&content, classfile) {
             Some((ware, count)) => keep.bag.add(ware, count),
             None => eprintln!("{classfile} ne se porte pas"),
+        }
+    }
+    for item in &items {
+        let (classfile, number) = item.split_once(':').unwrap_or((item, "1"));
+        match (Ware::load(&content, classfile), number.parse::<usize>()) {
+            (Some((ware, _)), Ok(number)) => keep.bag.add(ware, number),
+            _ => eprintln!("{item} ne se porte pas"),
         }
     }
     Ok(Options { content, name: name.clone(), capture, collisions, at_player, playing, script, keep, hostile, at, lights })
@@ -361,6 +405,7 @@ fn body_size(scene: &Scene) -> (f32, f32) {
 fn enter<'a>(hero: &'a Hero, scene: &Scene, keep: &Keep) -> Option<Play<'a>> {
     let mut play = Play::new(hero)?;
     play.gear = scene.gear.clone();
+    play.held = keep.bag.held();
     if let Some(health) = keep.health {
         play.fighter.health = health;
     }
@@ -376,8 +421,9 @@ struct Shot {
     bag: Inventory,
 }
 
-/// Rejoue « action:durée,... » (left, right, up, down, walk, jump, use, shield, attack, weapon,
-/// guard, drink, wait).
+/// Rejoue « action:durée,... » (left, right, up, down, walk, jump, use, shield, attack, throw, hold,
+/// weapon, arrows, bombs, guard, drink, wait). « throw » tient la touche de lancer, « attack+hold »
+/// celle d'attaque.
 fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error>> {
     let script = options.script.as_deref().unwrap_or("wait:1");
     let mut parts = script.split(',').peekable();
@@ -408,11 +454,15 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                     jump_held: action.contains("jump"),
                     shield: action.contains("shield"),
                     attack: action.contains("attack") && i == 0,
+                    throw: action.contains("throw") && i == 0,
+                    hold: action.contains("throw") || action.contains("hold"),
                 };
                 advance(content, &mut scene, &mut play, crowd.as_mut(), &mut keep, &mut fades, input);
                 if i == 0 {
                     match action {
                         "weapon" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Weapon),
+                        "arrows" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Arrows),
+                        "bombs" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Bombs),
                         "guard" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Shield),
                         "drink" => drink(&mut play, &mut keep.bag),
                         _ => {}
@@ -455,6 +505,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
             drawn = crowd.draw();
         }
         drawn.extend(play.draw());
+        drawn.extend(scene.shots.draw());
         if options.collisions {
             drawn.extend(play.outline(scene.level.white));
         }
@@ -548,7 +599,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile));
         let mut fades = Fades::default();
         let mut camera: Option<Camera> = None;
-        let (mut accumulator, mut jump, mut action, mut attack) = (0.0_f32, false, false, false);
+        let (mut accumulator, mut jump, mut action, mut attack, mut throw) = (0.0_f32, false, false, false, false);
         let (mut switch, mut thirsty) = (None, false);
         let mut last = Instant::now();
         // Où aller ensuite ; None : reprendre ce niveau.
@@ -558,7 +609,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                     Event::KeyDown { scancode: Some(Scancode::Space), repeat: false, .. } => jump = true,
                     Event::KeyDown { scancode: Some(Scancode::E), repeat: false, .. } => action = true,
                     Event::KeyDown { scancode: Some(Scancode::J), repeat: false, .. } => attack = true,
+                    Event::KeyDown { scancode: Some(Scancode::I), repeat: false, .. } => throw = true,
                     Event::KeyDown { scancode: Some(Scancode::_1), repeat: false, .. } => switch = Some(Tab::Weapon),
+                    Event::KeyDown { scancode: Some(Scancode::_2), repeat: false, .. } => switch = Some(Tab::Arrows),
+                    Event::KeyDown { scancode: Some(Scancode::_3), repeat: false, .. } => switch = Some(Tab::Bombs),
                     Event::KeyDown { keycode: Some(Keycode::Q), repeat: false, .. } => switch = Some(Tab::Shield),
                     Event::KeyDown { scancode: Some(Scancode::F), repeat: false, .. } => thirsty = true,
                     Event::Quit { .. } | Event::KeyDown { scancode: Some(Scancode::Escape), .. } => break 'level,
@@ -600,6 +654,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                         shield: held(Scancode::K),
                         // Un appui bref entre deux pas compte aussi.
                         attack: std::mem::take(&mut attack),
+                        throw: std::mem::take(&mut throw),
+                        hold: held(Scancode::J) || held(Scancode::I),
                     };
                     reload |= advance(content, &mut scene, play, crowd.as_mut(), &mut keep, &mut fades, input);
                 }
@@ -613,7 +669,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     match interact(&mut scene, play, size, &mut keep.bag) {
                         Action::Taken(_, tab) => {
                             match tab {
-                                Tab::Weapon => fades.weapons = 2.0,
+                                Tab::Weapon | Tab::Arrows | Tab::Bombs if keep.bag.current() == tab => fades.weapons = 2.0,
                                 Tab::Shield => fades.shields = 2.0,
                                 _ => {}
                             }
@@ -635,6 +691,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 view.center = play.position();
                 dynamic = play.draw();
+                dynamic.extend(scene.shots.draw());
                 if collisions {
                     dynamic.extend(play.outline(scene.level.white));
                 }
@@ -654,6 +711,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     while accumulator >= STEP {
                         accumulator -= STEP;
                         crowd.update(&scene.level.solids, None);
+                        scene.shots.update(&mut scene.level, None, Some(crowd));
                     }
                 }
                 let mut all = crowd.draw();

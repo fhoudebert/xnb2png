@@ -1,11 +1,13 @@
 //! Le joueur en mouvement : CFunc.Movement (course, marche, saut) sur la physique portée.
 use crate::actors::{Fixed, Hero, Limb, Outline};
 use crate::character::Traits;
-use crate::combat::{Fighter, Guard, Stance, Wants};
+use crate::combat::{self, Fighter, Guard, Outcome, Stance, Target, Wants};
 use crate::equipment::Equipment;
 use crate::scene::Frame;
 use crate::level::UNIT;
-use crate::physics::{Body, Intent, Kind, Solid, Touch, STEP};
+use crate::inventory::Ware;
+use crate::physics::{Body, Intent, Kind, Solid, Touch, Vec2, STEP};
+use crate::shots::{Ammo, Explosion, Launch, Owner};
 use crate::player::Player;
 
 // Valeurs par défaut de CharacterClass, que Player.xml ne change pas.
@@ -51,6 +53,10 @@ pub struct Input {
     pub shield: bool,
     /// Un appui arme le coup, qui part dès qu'il est chargé. Haut et Bas l'orientent.
     pub attack: bool,
+    /// Lancer l'arme en main (ou tirer) : vrai au pas de l'appui.
+    pub throw: bool,
+    /// La touche d'attaque ou de lancer est tenue.
+    pub hold: bool,
 }
 
 pub struct Play<'a> {
@@ -83,6 +89,11 @@ pub struct Play<'a> {
     /// Pose du dernier pas.
     stance: Stance<'a>,
     attack_held: bool,
+    /// Objet en main et sa solidité, à rendre au trait lancé.
+    pub held: Option<(Ware, f32)>,
+    /// L'objet en main vient d'être lancé.
+    pub spent: bool,
+    outbox: Vec<Launch>,
     /// Ce que le joueur porte.
     pub gear: Equipment,
     /// Usure de l'arme depuis la dernière lecture.
@@ -124,6 +135,9 @@ impl<'a> Play<'a> {
             fighter: Fighter::new(hero.moves(), hero.traits()),
             stance,
             attack_held: false,
+            held: None,
+            spent: false,
+            outbox: vec![],
             gear: Equipment::default(),
             wear: 0.0,
             push: (0.0, 0.0),
@@ -182,6 +196,7 @@ impl<'a> Play<'a> {
         let crouching = self.on_ground && (input.down || forced);
         let v = self.body.velocity;
         let mut force = (0.0_f32, 0.0_f32);
+        let mut sprinting = false;
         for (held, dir) in [(input.left, -1.0_f32), (input.right, 1.0)] {
             if !held {
                 continue;
@@ -201,6 +216,7 @@ impl<'a> Play<'a> {
                 limited(MAX_WALK)
             } else if along > 0.0 && v.0.hypot(v.1) > MAX_RUN {
                 // Sprint : toujours actif au clavier, il accélère tant qu'on insiste.
+                sprinting = true;
                 if v.0.hypot(v.1) < MAX_SPRINT { FORCE * SPRINT } else { 0.0 }
             } else if along < -8.0 {
                 FORCE * TURN
@@ -241,7 +257,12 @@ impl<'a> Play<'a> {
             // La force suit la pente.
             let size = force.0.hypot(force.1) * if force.0 > 0.0 { 1.0 } else { -1.0 };
             force = (size * self.tangent.0, size * self.tangent.1);
-            if force.1 < 0.0 {
+            if force.1 < 0.0 && sprinting {
+                // Le jeu multiplie force.1 par 1,65 : trop peu dès 10°. On annule la pesanteur le long
+                // de la pente, et le sprint y accélère comme sur le plat.
+                let pull = self.body.weight() * self.tangent.1.abs() * size.signum();
+                force = (force.0 + pull * self.tangent.0, force.1 + pull * self.tangent.1);
+            } else if force.1 < 0.0 {
                 force.1 *= 0.5;
             }
             if force.0 == 0.0 {
@@ -271,6 +292,11 @@ impl<'a> Play<'a> {
         // Mort, il ne répond plus ; en garde ou en frappant, il marche.
         let mut input = if self.fighter.alive() { input } else { Input::default() };
         input.walk |= self.fighter.busy();
+        // Pendant un lancer, Haut et Bas visent.
+        let tilt = (input.up, input.down);
+        if self.fighter.aiming().is_some() {
+            (input.up, input.down) = (false, false);
+        }
         self.movement(solids, input);
         let push = std::mem::take(&mut self.push);
         self.body.force = (self.body.force.0 + push.0, self.body.force.1 + push.1);
@@ -340,6 +366,9 @@ impl<'a> Play<'a> {
         let named = match wanted {
             STAND if !self.gear.arms.hands => self.gear.idle(self.hero.moves()),
             WALK if !self.gear.arms.hands => self.hero.moves().styled("walk", &self.gear.style),
+            RUN if !self.gear.arms.hands => self.hero.moves().styled("run", &self.gear.style),
+            RISE if !self.gear.arms.hands => self.hero.moves().styled("jump-up", &self.gear.style),
+            FALL if !self.gear.arms.hands => self.hero.moves().styled("jump-down", &self.gear.style),
             _ => None,
         };
         let mut next = named.unwrap_or(wanted);
@@ -363,12 +392,19 @@ impl<'a> Play<'a> {
             (next, self.pace) = (fall, 1.0);
         }
         self.animation.transition_to(next, 0.1);
+        (input.up, input.down) = tilt;
         self.upper_body(solids, input);
     }
 
     fn upper_body(&mut self, solids: &[Solid], input: Input) {
+        let pressed = input.attack && !self.attack_held;
+        let ranged = self.gear.arms.ranged;
         let wants = Wants {
-            attack: input.attack && !self.attack_held,
+            // Un arc ou une bombe ne frappent pas : attaquer, c'est tirer.
+            attack: pressed && !ranged,
+            throw: (input.throw || (pressed && ranged)) && self.held.is_some(),
+            hold: input.hold,
+            aim: None,
             shield: input.shield,
             up: input.up,
             down: input.down,
@@ -379,10 +415,76 @@ impl<'a> Play<'a> {
         self.fighter.act(wants, &self.gear.arms, self.gear.moveset(), guarded, &self.animation);
         self.stance = self.fighter.advance(&mut self.animation, self.pace, &self.gear.arms);
         let limbs = self.limbs();
+        if let Some(charge) = self.fighter.loosed.take() {
+            self.loose(&limbs, charge);
+        }
         self.fighter.aim(&limbs, &self.gear.arms, self.body.position, solids);
         if self.fighter.hits_wall(&self.gear.arms, solids) {
             self.wear += 0.5;
         }
+    }
+
+    /// D'où et à quelle vitesse partirait un trait.
+    fn throw_from(&self, limbs: &[Limb], charge: f32, spread: f32) -> Option<(Vec2, Vec2)> {
+        let (ammo, _) = self.gear.missile.as_ref()?;
+        let from = limbs.iter().find(|l| l.name == "weapon").map_or(self.body.position, |l| l.center);
+        let (s, c) = (self.fighter.angle() + spread).sin_cos();
+        let way = if self.facing_left { -1.0 } else { 1.0 };
+        let v = self.body.velocity;
+        Some((from, (v.0 + way * c * ammo.speed * charge, v.1 - s * ammo.speed * charge)))
+    }
+
+    fn loose(&mut self, limbs: &[Limb], charge: f32) {
+        let Some((ammo, image)) = self.gear.missile.clone() else { return };
+        for i in 0..ammo.number.max(1) {
+            // Les flèches multiples partent en éventail (HydraSpread).
+            let spread = (i as f32 - (ammo.number.max(1) - 1) as f32 / 2.0) * 0.1;
+            let Some((from, velocity)) = self.throw_from(limbs, charge, spread) else { continue };
+            self.outbox.push(Launch {
+                owner: Owner::Player,
+                ammo: ammo.clone(),
+                image,
+                color: self.hero.color(),
+                from,
+                center: self.body.position,
+                velocity,
+                ware: self.held.clone().filter(|_| i == 0),
+            });
+        }
+        self.spent = true;
+    }
+
+    /// Traits lâchés depuis la dernière lecture.
+    pub fn launches(&mut self) -> Vec<Launch> {
+        std::mem::take(&mut self.outbox)
+    }
+
+    /// Trajet prévu, tant que le lancer se prépare (pixels).
+    pub fn trajectory(&self, solids: &[Solid]) -> Vec<(f32, f32)> {
+        let Some((ammo, _)) = self.gear.missile.as_ref().filter(|_| self.fighter.aiming().is_some()) else { return vec![] };
+        let Some((from, velocity)) = self.throw_from(&self.limbs(), self.fighter.charge.max(0.75), 0.0) else { return vec![] };
+        ammo.path(from, velocity, solids).into_iter().map(|(x, y)| (x * UNIT, y * UNIT)).collect()
+    }
+
+    /// Un trait adverse, de `from` à `to`, avant la fraction `limit` du trajet.
+    pub fn shot(&mut self, from: Vec2, to: Vec2, limit: f32, harm: f32, ammo: &Ammo) -> Option<(f32, Outcome)> {
+        if !self.fighter.alive() {
+            return None;
+        }
+        let limbs = self.limbs();
+        let (t, limb) = combat::pierced(&limbs, from, to).filter(|(t, _)| *t <= limit)?;
+        let blow = ammo.blow(harm, from, to, t, limb.name == "head");
+        let (center, facing_left) = (self.body.position, self.facing_left);
+        let (traits, fighter, guard) = self.target();
+        Some((t, combat::land(Target { id: 0, fighter, guard, traits, limbs: &limbs, center, facing_left, player: true }, &blow)))
+    }
+
+    pub fn blast(&mut self, blast: Explosion, at: Vec2, solids: &[Solid]) {
+        let (center, facing_left) = (self.body.position, self.facing_left);
+        let Some((blow, force)) = combat::blown(blast, at, center, solids).filter(|_| self.fighter.alive()) else { return };
+        let (traits, fighter, _) = self.target();
+        combat::land(Target { id: 0, fighter, guard: None, traits, limbs: &[], center, facing_left, player: true }, &blow);
+        self.push = (self.push.0 + force.0, self.push.1 + force.1);
     }
 
     pub fn limbs(&self) -> Vec<Limb<'a>> {
@@ -408,7 +510,11 @@ impl<'a> Play<'a> {
 
     /// Le joueur dans sa pose du dernier pas.
     pub fn draw(&self) -> Vec<Fixed> {
-        self.hero.draw(&self.gear, &self.stance, self.position(), self.facing_left)
+        let mut gear = self.gear.clone();
+        if self.fighter.empty_handed() {
+            gear.weapon = None;
+        }
+        self.hero.draw(&gear, &self.stance, self.position(), self.facing_left)
     }
 
     /// Contour du corps physique.

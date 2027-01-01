@@ -130,14 +130,17 @@ impl Stack {
 #[derive(Clone, Debug)]
 pub struct Inventory {
     pub stacks: Vec<Stack>,
+    /// Ce qui est en main : arme, munition ou bombe.
     weapon: usize,
     shield: usize,
+    /// Dernière arme de corps à corps tenue, à reprendre ensuite.
+    melee: String,
 }
 
 impl Default for Inventory {
     fn default() -> Self {
         let fists = |tab| Stack { ware: Ware::fists(tab), strengths: vec![0.0] };
-        Inventory { stacks: vec![fists(Tab::Weapon), fists(Tab::Shield)], weapon: 0, shield: 1 }
+        Inventory { stacks: vec![fists(Tab::Weapon), fists(Tab::Shield)], weapon: 0, shield: 1, melee: String::new() }
     }
 }
 
@@ -176,6 +179,7 @@ impl Inventory {
     /// Ajoute `count` exemplaires neufs ; au-delà du maximum, ils remplacent les plus usés.
     pub fn add(&mut self, ware: Ware, count: usize) {
         let (weapon, shield) = (self.weapon().ware.classfile.clone(), self.shield().ware.classfile.clone());
+        let held = self.current();
         let i = self.find(&ware.classfile).unwrap_or_else(|| {
             self.stacks.push(Stack { ware: ware.clone(), strengths: vec![] });
             self.stacks.len() - 1
@@ -193,8 +197,11 @@ impl Inventory {
             key(a).cmp(&key(b)).then_with(|| a.ware.name.cmp(&b.ware.name))
         });
         // À mains nues, on prend aussitôt en main ce que l'on ramasse. Un meilleur bouclier aussi.
-        let armed = !weapon.is_empty();
-        self.weapon = self.locate(if armed || ware.tab != Tab::Weapon { &weapon } else { &ware.classfile }, Tab::Weapon);
+        let takes = weapon.is_empty() && ware.tab == Tab::Weapon;
+        if takes {
+            self.melee.clone_from(&ware.classfile);
+        }
+        self.weapon = if takes { self.locate(&ware.classfile, Tab::Weapon) } else { self.locate(&weapon, held) };
         self.shield = self.locate(if ware.tab == Tab::Shield { &ware.classfile } else { &shield }, Tab::Shield);
     }
 
@@ -206,8 +213,37 @@ impl Inventory {
         self.stacks.iter().position(|s| s.ware.tab == tab && s.ware.hands).unwrap_or(0)
     }
 
-    /// Passe à l'arme ou au bouclier suivant ; faux s'il n'y a rien d'autre.
+    /// Case de l'objet en main.
+    pub fn current(&self) -> Tab {
+        self.weapon().ware.tab
+    }
+
+    /// Pile à montrer dans une case : celle en main, sinon la dernière arme ou la première pile.
+    pub fn shown(&self, tab: Tab) -> Option<&Stack> {
+        if self.current() == tab {
+            return Some(self.weapon());
+        }
+        let first = || self.stacks.iter().find(|s| s.ware.tab == tab);
+        if tab == Tab::Weapon { Some(&self.stacks[self.locate(&self.melee, tab)]) } else { first() }
+    }
+
+    /// Prend en main cette case ; si elle l'est déjà, passe à la pile suivante.
+    /// Faux s'il n'y a rien d'autre.
     pub fn cycle(&mut self, tab: Tab) -> bool {
+        if tab != Tab::Shield && self.current() != tab {
+            let wanted = self.shown(tab).map(|s| s.ware.classfile.clone());
+            let Some(wanted) = wanted else { return false };
+            self.weapon = self.locate(&wanted, tab);
+            return true;
+        }
+        let changed = self.next(tab);
+        if tab == Tab::Weapon {
+            self.melee.clone_from(&self.stacks[self.weapon].ware.classfile);
+        }
+        changed
+    }
+
+    fn next(&mut self, tab: Tab) -> bool {
         let list: Vec<usize> = (0..self.stacks.len()).filter(|&i| self.stacks[i].ware.tab == tab).collect();
         let current = if tab == Tab::Shield { &mut self.shield } else { &mut self.weapon };
         let at = list.iter().position(|i| i == current).unwrap_or(0);
@@ -244,17 +280,46 @@ impl Inventory {
             return true;
         }
         let tab = self.stacks[i].ware.tab;
+        let in_hand = i == self.weapon;
         self.stacks.remove(i);
         let shift = |at: usize| if at > i { at - 1 } else { at };
         (self.weapon, self.shield) = (shift(self.weapon), shift(self.shield));
-        // La plus lourde qui reste, à défaut les poings.
-        let best = self.stacks.iter().rposition(|s| s.ware.tab == tab).unwrap_or(0);
-        match tab {
-            Tab::Weapon => self.weapon = best,
-            Tab::Shield => self.shield = best,
-            _ => {}
+        // La plus lourde qui reste, à défaut les poings ; plus de flèches : on reprend son arme.
+        let best = |tab| self.stacks.iter().rposition(|s| s.ware.tab == tab);
+        if tab == Tab::Shield {
+            self.shield = best(tab).unwrap_or(0);
+        } else if in_hand {
+            self.weapon = match best(tab) {
+                Some(other) => other,
+                None => self.locate(&self.melee, Tab::Weapon),
+            };
         }
         true
+    }
+
+    /// L'objet en main est lancé : il quitte l'inventaire.
+    pub fn throw_weapon(&mut self) {
+        if !self.weapon().ware.hands {
+            self.lose(self.weapon);
+        }
+    }
+
+    /// Objet en main et sa solidité, None à mains nues.
+    pub fn held(&self) -> Option<(Ware, f32)> {
+        let s = self.weapon();
+        (!s.ware.hands).then(|| (s.ware.clone(), s.strengths[0]))
+    }
+
+    /// Reprend une arme lancée, avec l'usure qu'elle a gardée.
+    pub fn take_back(&mut self, ware: Ware, strength: f32) {
+        let name = ware.classfile.clone();
+        let full = ware.strength;
+        self.add(ware, 1);
+        if let Some(i) = self.find(&name) {
+            if let Some(last) = self.stacks[i].strengths.iter_mut().rev().find(|s| **s == full) {
+                *last = strength;
+            }
+        }
     }
 
     /// Le nectar de soin, s'il en reste : rang de la pile et points rendus.
@@ -300,6 +365,22 @@ mod tests {
         bag.add(arrows.clone(), 50);
         assert!(!bag.accepts(&arrows));
         assert_eq!(bag.tab(Tab::Arrows).0[0].count(), 10);
+    }
+
+    #[test]
+    fn derniere_fleche() {
+        let mut bag = Inventory::default();
+        bag.add(ware("epee", Tab::Weapon, 1, 20.0, 7), 1);
+        bag.add(ware("fleche", Tab::Arrows, 10, 1.0, 1), 2);
+        assert!(!bag.cycle(Tab::Bombs) && bag.cycle(Tab::Arrows) && bag.current() == Tab::Arrows);
+        assert_eq!(bag.shown(Tab::Weapon).unwrap().ware.name, "epee");
+        bag.throw_weapon();
+        assert_eq!(bag.weapon().count(), 1);
+        bag.throw_weapon();
+        // Plus de flèches : l'épée revient en main.
+        assert_eq!(bag.weapon().ware.name, "epee");
+        bag.take_back(ware("lance", Tab::Weapon, 5, 10.0, 8), 4.0);
+        assert!(bag.cycle(Tab::Weapon) && bag.weapon().strengths == [4.0]);
     }
 
     #[test]
