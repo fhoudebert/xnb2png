@@ -4,6 +4,7 @@ use crate::character::find;
 use crate::equipment::{self, Gear};
 use crate::inventory::{self, Inventory, Ware};
 use crate::level::UNIT;
+use crate::memory::Left;
 use crate::objects;
 use crate::physics::{support, Solid, Vec2, GRAVITY, STEP};
 use crate::trade::Offer;
@@ -176,6 +177,8 @@ struct Drop {
     rotation: f32,
     resting: bool,
     age: f32,
+    /// Solidité d'une arme déjà entamée.
+    strength: Option<f32>,
 }
 
 pub struct Loot {
@@ -219,8 +222,19 @@ impl Loot {
         }
         for name in names.iter().map(|n| inventory::path(n)).filter(|n| self.kinds.contains_key(n)) {
             let velocity = (self.dice.spread() * TOSS, self.dice.spread() * TOSS - 4.0);
-            self.drops.push(Drop { kind: name, position: spill.at, velocity, rotation: 0.0, resting: false, age: 0.0 });
+            self.drops.push(Drop { kind: name, position: spill.at, velocity, rotation: 0.0, resting: false, age: 0.0, strength: None });
         }
+    }
+
+    /// Repose ce qu'on avait laissé.
+    pub fn restore(&mut self, left: &[Left]) {
+        for l in left.iter().filter(|l| self.kinds.contains_key(&l.classfile)) {
+            self.drops.push(Drop { kind: l.classfile.clone(), position: l.position, velocity: (0.0, 0.0), rotation: l.rotation, resting: l.resting, age: SETTLE, strength: l.strength });
+        }
+    }
+
+    pub fn left(&self) -> impl Iterator<Item = Left> + '_ {
+        self.drops.iter().map(|d| Left { classfile: d.kind.clone(), position: d.position, strength: d.strength, rotation: d.rotation, resting: d.resting })
     }
 
     /// Contenu d'un coffre que le niveau laisse au hasard (LockboxInteract).
@@ -243,7 +257,7 @@ impl Loot {
             if d.resting {
                 continue;
             }
-            let half = kinds[&d.kind].height() / 2.0;
+            let half = kinds[&d.kind].thickness() / 2.0;
             d.velocity.1 += GRAVITY * STEP;
             let (dx, dy) = (d.velocity.0 * STEP, d.velocity.1 * STEP);
             let ahead = (d.position.0 + dx, d.position.1);
@@ -267,7 +281,7 @@ impl Loot {
                 d.resting = d.velocity.1 < 12.0;
                 d.velocity = (d.velocity.0 * 0.5, -d.velocity.1 * 0.3);
                 if d.resting {
-                    d.rotation = 0.0;
+                    d.rotation = if kinds[&d.kind].long() { std::f32::consts::FRAC_PI_2 } else { 0.0 };
                 }
             } else {
                 d.position.1 += dy;
@@ -301,19 +315,25 @@ impl Loot {
     pub fn within(&self, player: Vec2, size: Vec2, bag: &Inventory) -> Option<(String, (f32, f32))> {
         let d = &self.drops[self.reach(player, size, bag)?];
         let kind = &self.kinds[&d.kind];
-        Some((kind.name.clone(), (d.position.0 * UNIT, (d.position.1 - kind.height() / 2.0) * UNIT)))
+        Some((kind.name.clone(), (d.position.0 * UNIT, (d.position.1 - kind.thickness() / 2.0) * UNIT)))
     }
 
-    pub fn take(&mut self, player: Vec2, size: Vec2, bag: &Inventory) -> Option<(String, Gain)> {
+    pub fn take(&mut self, player: Vec2, size: Vec2, bag: &Inventory) -> Option<(String, Gain, Option<f32>)> {
         let d = self.drops.remove(self.reach(player, size, bag)?);
         let kind = &self.kinds[&d.kind];
-        Some((kind.name.clone(), kind.gain.clone()))
+        Some((kind.name.clone(), kind.gain.clone(), d.strength))
     }
 }
 
 impl Kind {
-    fn height(&self) -> f32 {
-        self.image.size.1 / UNIT
+    /// Lance, épée, arc : l'image est debout, l'objet se couche.
+    fn long(&self) -> bool {
+        self.image.size.1 > self.image.size.0 * 2.0
+    }
+
+    /// Hauteur une fois posé, en unités.
+    fn thickness(&self) -> f32 {
+        (if self.long() { self.image.size.0 } else { self.image.size.1 }) / UNIT
     }
 }
 

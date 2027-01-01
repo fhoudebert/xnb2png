@@ -16,6 +16,7 @@ pub mod player;
 pub mod render;
 pub mod scene;
 pub mod loot;
+pub mod memory;
 pub mod shots;
 pub mod trade;
 pub mod skin;

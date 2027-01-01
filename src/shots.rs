@@ -5,7 +5,8 @@ use crate::combat::{Blow, Outcome};
 use crate::crowd::Crowd;
 use crate::equipment::Gear;
 use crate::game::Play;
-use crate::inventory::Ware;
+use crate::inventory::{Lesson, Ware};
+use crate::memory::Left;
 use crate::level::{Level, UNIT};
 use crate::objects::Class;
 use crate::physics::{Polygon, Solid, Vec2, GRAVITY, STEP};
@@ -75,6 +76,10 @@ impl Ammo {
             explosion: explodes.then(|| Explosion { size, damage: n("ExplodeDamage", 0.0), fuse: n("RemoveInHand", FUSE) }),
             on_impact,
         }
+    }
+
+    pub fn train(&mut self, lesson: &Lesson) {
+        self.damage *= 1.0 + lesson.damage;
     }
 
     /// CharacterObjectDamage : rien sous la vitesse minimale, le double à pleine vitesse.
@@ -246,6 +251,12 @@ impl Shots {
     pub fn take(&mut self, position: Vec2, size: Vec2, accepts: impl Fn(&Ware) -> bool) -> Option<(Ware, f32)> {
         let i = self.reach(position, size, accepts)?;
         self.list.remove(i).launch.ware
+    }
+
+    /// Traits encore entiers, plantés ou posés dans le niveau.
+    pub fn left(&self) -> impl Iterator<Item = Left> + '_ {
+        let resting = self.list.iter().filter(|s| s.until == f32::MAX && matches!(s.state, State::Resting));
+        resting.filter_map(|s| s.launch.ware.as_ref().map(|(w, strength)| Left { classfile: w.classfile.clone(), position: s.position, strength: Some(*strength), rotation: s.rotation, resting: true }))
     }
 
     fn reach(&self, position: Vec2, size: Vec2, accepts: impl Fn(&Ware) -> bool) -> Option<usize> {

@@ -1,6 +1,6 @@
 //! Fiches Content/Characters et couleurs Content/Settings/Colors.xml.
 use crate::inventory::path;
-use crate::trade::Offer;
+use crate::trade::{Line, Offer};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -68,8 +68,10 @@ pub struct Character {
     pub choices: Vec<Vec<String>>,
     /// ItemBuys d'un marchand ; vide si ce n'en est pas un, ou s'il offre (FreeItemBuy : cadeaux de l'histoire).
     pub sells: Vec<Offer>,
-    /// ArmorUpgradeBuy : niveau le plus haut que vend cet armurier (ArmorUpgradeMaxLevel).
-    pub armorer: Option<u32>,
+    /// ArmorUpgradeBuy ou WeaponUpgradeBuy, et le niveau le plus haut vendu (...UpgradeMaxLevel).
+    pub teaches: Option<(Line, u32)>,
+    /// ResetOnReEnter : il reprend sa place et ses marchandises à chaque visite.
+    pub resets: bool,
     /// Name, montré au-dessus de la boutique.
     pub name: String,
     /// Geste continu (ConstantUse) du personnage au repos.
@@ -105,7 +107,7 @@ pub fn find(root: &Path, relative: &str) -> Option<PathBuf> {
     })
 }
 
-fn without_comments(xml: &str) -> String {
+pub fn without_comments(xml: &str) -> String {
     let mut parts = xml.split("<!--");
     let mut out = parts.next().unwrap_or("").to_string();
     for part in parts {
@@ -167,7 +169,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     let mut fields: Vec<(&str, Option<String>)> = TRAITS.iter().map(|&t| (t, None)).collect();
     let mut choices: [Option<Vec<String>>; 4] = Default::default();
     let (mut sells, mut display, mut habit, mut free) = (None, None, None, None);
-    let (mut armorer, mut armor_level) = (None, None);
+    let (mut teaches, mut resets) = (None, None);
     let mut attacks = None;
     for _ in 0..16 {
         let Some(current) = next.take() else { break };
@@ -181,8 +183,13 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         for (list, tag) in choices.iter_mut().zip(["RandomItems", "RandomItems2", "RandomItems3", "RandomItems4"]) {
             *list = list.take().or_else(|| string_list(&xml, tag));
         }
-        armorer = armorer.or_else(|| element(&xml, "ArmorUpgradeBuy").map(|t| t == "true"));
-        armor_level = armor_level.or_else(|| element(&xml, "ArmorUpgradeMaxLevel").and_then(|t| t.parse().ok()));
+        teaches = teaches.or_else(|| {
+            let line = |line, buy: &str, most: &str, default| {
+                (element(&xml, buy) == Some("true")).then(|| (line, element(&xml, most).and_then(|t| t.parse().ok()).unwrap_or(default)))
+            };
+            line(Line::Armor, "ArmorUpgradeBuy", "ArmorUpgradeMaxLevel", 8).or_else(|| line(Line::Skill, "WeaponUpgradeBuy", "WeaponUpgradeMaxLevel", 4))
+        });
+        resets = resets.or_else(|| element(&xml, "ResetOnReEnter").map(|t| t == "true"));
         sells = sells.or_else(|| offers(&xml));
         display = display.or_else(|| element(&xml, "Name").map(str::to_string));
         free = free.or_else(|| element(&xml, "FreeItemBuy").map(|t| t == "true"));
@@ -233,7 +240,8 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         scale: scale.unwrap_or(1.0),
         items: items.unwrap_or_default().into_iter().filter(|n| !n.is_empty()).collect(),
         sells: sells.filter(|_| free != Some(true)).unwrap_or_default(),
-        armorer: (armorer == Some(true)).then_some(armor_level.unwrap_or(8)),
+        teaches,
+        resets: resets == Some(true),
         name: display.unwrap_or_else(|| name.to_string()),
         habit,
         choices: choices.into_iter().flatten().filter(|l| !l.is_empty()).collect(),
@@ -267,7 +275,7 @@ mod tests {
         fs::write(dir.join("fils.xml"), "<C><!-- <Skinfile>non</Skinfile> --><BaseFile>zone\\Base</BaseFile><CharacterColor>Blue</CharacterColor></C>").unwrap();
         let c = load(&dir, "fils").unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(c, Character { traits: Traits::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, items: vec![], choices: vec![], sells: vec![], armorer: None, name: "fils".into(), habit: None });
+        assert_eq!(c, Character { traits: Traits::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, items: vec![], choices: vec![], sells: vec![], teaches: None, resets: false, name: "fils".into(), habit: None });
     }
 
     #[test]

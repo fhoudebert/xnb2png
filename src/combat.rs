@@ -7,7 +7,7 @@ use crate::level::UNIT;
 use crate::objects::Class;
 use crate::physics::{Kind, Polygon, Solid, Vec2, STEP};
 use crate::player::{Overlay, Player};
-use crate::inventory::Potion;
+use crate::inventory::{Lesson, Potion, Skill};
 use crate::scene::Frame;
 use crate::shots::Explosion;
 
@@ -27,6 +27,8 @@ const STAMINA_RECHARGE: f32 = 0.003;
 #[derive(Clone)]
 pub struct Weapon {
     pub damage: f32,
+    /// Famille d'armes, pour les leçons.
+    pub skill: Option<Skill>,
     push: f32,
     charge: f32,
     throw_charge: f32,
@@ -63,11 +65,20 @@ pub struct Weapon {
 }
 
 impl Weapon {
+    /// Stat_Damage et Stat_ChargeMultiply : la leçon ne change ni la poussée ni la force contre les murs.
+    pub fn train(&mut self, lesson: &Lesson) {
+        self.damage *= 1.0 + lesson.damage;
+        self.push /= 1.0 + lesson.damage;
+        self.charge *= 1.0 + lesson.charge;
+        self.throw_charge *= 1.0 + lesson.charge;
+    }
+
     pub fn read(class: &Class) -> Self {
         let n = |name, default| class.number(name).unwrap_or(default);
         let scale = n("WeaponHitScale", 1.0);
         Weapon {
             damage: n("MaxDamage", 0.0),
+            skill: Skill::read(class),
             push: n("PushMultiply", 1.0),
             charge: n("ChargeUpMultiply", 1.0),
             throw_charge: n("ChargeUpMultiplyThrow", 1.0),
@@ -105,6 +116,7 @@ impl Default for Weapon {
     fn default() -> Self {
         Weapon {
             damage: 5.0,
+            skill: None,
             push: 1.0,
             charge: 4.0,
             throw_charge: 1.0,

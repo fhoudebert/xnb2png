@@ -1,6 +1,6 @@
 //! Boutiques, vente et fabrication (UpdateItemBuy et DrawItemInfo d'ApotheonGame.cs, CraftScreen.cs).
 use crate::character::find;
-use crate::inventory::{self, Inventory, Plate, Ware};
+use crate::inventory::{self, Inventory, Plate, Skill, Ware};
 use crate::objects::{self, Class};
 use std::collections::HashMap;
 use std::fs;
@@ -40,6 +40,8 @@ pub struct Article {
     /// Texte de DrawItemInfo : description, puis une ligne par qualité.
     pub info: String,
     pub facts: Vec<String>,
+    /// Famille d'armes, dont la maîtrise s'affiche à côté des dégâts.
+    pub skill: Option<Skill>,
     pub unported: bool,
 }
 
@@ -52,14 +54,16 @@ impl Article {
         let n = |name: &str| class.number(name).unwrap_or(0.0) as i32;
         let price = match &ware.plate {
             Some(plate) if n("Price") == 0 => plate_price(plate),
+            _ if n("Price") == 0 => ware.lesson.as_ref().map_or(0, |l| lesson_price(l.level)),
             _ => n("Price"),
         };
         // Classes.cs : une recette sans prix vaut deux fois l'objet.
         let recipe_price = if n("RecipePrice") > 0 { n("RecipePrice") } else { price * 2 };
-        let resale = (price >= 3 && ware.plate.is_none() && !class.flag("NoSell") && !class.flag("NoWeapon")).then(|| if n("SellPrice") > 0 { n("SellPrice") } else { price / 2 });
+        let resale = (price >= 3 && ware.plate.is_none() && ware.lesson.is_none() && !class.flag("NoSell") && !class.flag("NoWeapon")).then(|| if n("SellPrice") > 0 { n("SellPrice") } else { price / 2 });
         let name = class.text("Displayname").unwrap_or(&classfile).to_string();
         let icon = class.text("HudTextureName").unwrap_or("").to_string();
         Some(Article {
+            skill: Skill::read(ammo.as_ref().unwrap_or(&class)).filter(|_| ware.lesson.is_none()),
             facts: facts(ammo.as_ref().unwrap_or(&class)),
             info: class.text("ItemInfo").unwrap_or("").replace("\\n", "\n"),
             plural: class.text("DisplaynamePlural").map_or_else(|| format!("{name}s"), str::to_string),
@@ -81,6 +85,10 @@ impl Article {
 fn plate_price(plate: &Plate) -> i32 {
     let level = plate.level as f32;
     (if plate.level == 1 { plate.boost } else { level * level * plate.boost * 0.6 }) as i32
+}
+
+fn lesson_price(level: u32) -> i32 {
+    [0, 75, 150, 300, 600].get(level as usize).copied().unwrap_or(600)
 }
 
 /// Qualités de DrawItemInfo, dans le même ordre.
@@ -112,10 +120,26 @@ fn facts(class: &Class) -> Vec<String> {
     out
 }
 
-/// Classes de Content/GameObjects/Armor.
-pub fn armors(content: &Path) -> Vec<String> {
-    let files = find(content, "GameObjects/Armor").and_then(|dir| fs::read_dir(dir).ok()).into_iter().flatten().flatten();
-    files.map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "xml")).filter_map(|p| Some(format!("Armor/{}", p.file_stem()?.to_str()?))).collect()
+/// Ce qui progresse par niveaux chez un marchand spécialisé.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Line {
+    Armor,
+    Skill,
+}
+
+impl Line {
+    fn folder(self) -> &'static str {
+        match self {
+            Line::Armor => "Armor",
+            Line::Skill => "WeaponUpgrades",
+        }
+    }
+}
+
+/// Classes d'un dossier de Content/GameObjects.
+pub fn classes(content: &Path, folder: &str) -> Vec<String> {
+    let files = find(content, &format!("GameObjects/{folder}")).and_then(|dir| fs::read_dir(dir).ok()).into_iter().flatten().flatten();
+    files.map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "xml")).filter_map(|p| Some(format!("{folder}/{}", p.file_stem()?.to_str()?))).collect()
 }
 
 /// Articles déjà lus. None : la classe ne se porte pas (clés, symboles...).
@@ -139,20 +163,26 @@ impl Catalog {
         self.get(&classfile).is_some()
     }
 
-    /// Lit toutes les pièces d'armure du jeu.
-    pub fn learn_armors(&mut self, content: &Path) {
-        for name in armors(content) {
+    /// Lit toutes les classes d'une progression.
+    pub fn learn_line(&mut self, content: &Path, line: Line) {
+        for name in classes(content, line.folder()) {
             self.learn(content, &name);
         }
     }
 
-    /// GetArmorList : pour chaque partie du corps, la prochaine pièce à acquérir, jusqu'au niveau `most`.
-    pub fn next_armors(&self, bag: &Inventory, most: u32) -> Vec<Offer> {
-        let plates = self.known.values().flatten().filter_map(|a| Some((a, a.ware.plate.as_ref()?)));
-        let open: Vec<(&Article, &Plate)> = plates.filter(|(_, p)| p.level > bag.armor_level(p.part) && p.level <= most).collect();
-        let mut next: Vec<&(&Article, &Plate)> = open.iter().filter(|(_, p)| !open.iter().any(|(_, q)| q.part == p.part && q.level < p.level)).collect();
-        next.sort_by_key(|(_, p)| p.part as usize);
-        next.into_iter().map(|(a, _)| Offer { classfile: a.ware.classfile.clone(), amount: Some(1), recipe: false }).collect()
+    /// GetArmorList et RefreshWeaponUpgradeBuy : pour chaque partie du corps ou famille d'armes,
+    /// la prochaine étape, jusqu'au niveau `most`.
+    pub fn next(&self, line: Line, bag: &Inventory, most: u32) -> Vec<Offer> {
+        // (article, branche, niveau, niveau déjà atteint)
+        let step = |a: &'_ Article| match line {
+            Line::Armor => a.ware.plate.as_ref().map(|p| (p.part as usize, p.level, bag.armor_level(p.part))),
+            Line::Skill => a.ware.lesson.as_ref().map(|l| (l.skill as usize, l.level, bag.lesson(l.skill).map_or(0, |o| o.level))),
+        };
+        let steps = self.known.values().flatten().filter_map(|a| Some((a, step(a)?)));
+        let open: Vec<(&Article, usize, u32)> = steps.filter(|(_, (_, level, had))| level > had && *level <= most).map(|(a, (branch, level, _))| (a, branch, level)).collect();
+        let mut next: Vec<&(&Article, usize, u32)> = open.iter().filter(|(_, b, l)| !open.iter().any(|(_, c, m)| c == b && m < l)).collect();
+        next.sort_by_key(|(_, branch, _)| *branch);
+        next.into_iter().map(|(a, ..)| Offer { classfile: a.ware.classfile.clone(), amount: Some(1), recipe: false }).collect()
     }
 
     pub fn get(&self, classfile: &str) -> Option<&Article> {
@@ -370,6 +400,7 @@ mod tests {
             needs: needs.iter().map(|(n, c)| (n.to_string(), *c)).collect(),
             info: String::new(),
             facts: vec![],
+            skill: None,
             unported: false,
         }
     }
@@ -428,7 +459,7 @@ mod tests {
         };
         let known = [plate("t1", Part::Torso, 1), plate("t2", Part::Torso, 2), plate("t5", Part::Torso, 5), plate("h1", Part::Head, 1), plate("rare", Part::Head, 0)];
         let (catalog, mut bag) = (Catalog { known: known.into_iter().collect() }, Inventory::default());
-        let names = |bag: &Inventory| catalog.next_armors(bag, 4).into_iter().map(|o| o.classfile).collect::<Vec<_>>();
+        let names = |bag: &Inventory| catalog.next(Line::Armor, bag, 4).into_iter().map(|o| o.classfile).collect::<Vec<_>>();
         assert_eq!(names(&bag), ["h1", "t1"]);
         for name in ["t1", "rare"] {
             bag.add(catalog.get(name).unwrap().ware.clone(), 1);

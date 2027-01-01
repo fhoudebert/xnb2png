@@ -77,8 +77,8 @@ fermer. On sait faire le nectar dès le départ. src/loot.rs reprend Settings/It
 adversaires tués donnent pièces, armes et ingrédients. Une caisse brisée fait tomber celles qu’elle portait.
 Fioles : vigueur (dégâts doublés), alacrité (gestes plus rapides) et égide (invulnérable).
 Grisés, car leur effet n’est pas porté : feu grégeois, pièges, mines, invocations, fioles de lumière et d’ombre.
-Absents : améliorations d’armes, marché noir, cadeaux des dieux, dialogues des marchands.
-Un coffre ou une caisse se remplit de nouveau quand on revient dans le niveau ; le crochetage est immédiat.
+Absents : marché noir, cadeaux des dieux, dialogues des marchands.
+Le crochetage est immédiat.
 
 ## Armures
 Comme dans InventoryFunc.cs, chaque pièce acquise (tête, torse, bras, jambes) ajoute ses points au total, même quand une
@@ -88,8 +88,19 @@ suivant (1 au village, 4 à l’Agora, tous à l’Acropole) ; les coffres peuve
 L’habillage vient de Content/Skins/Armor. `--item Armor/torso-bronze` en donne une au départ.
 Absents : armure des adversaires (toujours nulle dans les fiches), bonus des symboles.
 
+Maîtres d’armes (Agora, Acropole) : chaque leçon augmente dégâts et vitesse d’une famille d’armes (haches, lames, arcs,
+massues, lances), de 10 % au niveau 1 à 25 % au niveau 4. `--item WeaponUpgrades/blade-2` en donne une au départ.
+
+## Mémoire des niveaux
+src/memory.rs reprend Engine.SaveLevel : portes ouvertes, serrures crochetées, coffres, murs et caisses brisés, objets
+ramassés ou laissés par terre, morts et blessés se retrouvent en revenant. Comme dans le jeu, reviennent à leur état
+d’origine les marchands et leur stock, les gardes et objets marqués Respawn, et les salles d’Aphrodite et de Dionysos.
+À la mort du joueur, tous les niveaux reprennent l’état qu’ils avaient à l’entrée du niveau en cours.
+Cette mémoire dure le temps de la partie : rien n’est encore écrit sur le disque. Dans le jeu, les gardes reviennent
+aussi sans changer de niveau, une fois loin de la caméra ; pas ici.
+
 ## Reste à faire
-Animaux, améliorations d’armes, reste de l’IA, éclats des objets cassés, cordes, portes battantes verrouillées et portes scellées, état des portes conservé d’un niveau à l’autre, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Sauvegarde sur disque, animaux, reste de l’IA, éclats des objets cassés, cordes, portes battantes verrouillées et portes scellées, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,

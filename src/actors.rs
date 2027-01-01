@@ -6,7 +6,7 @@ use crate::scene::{self, Frame};
 use crate::character::{self, find, player_color, Traits};
 use crate::level::UNIT;
 use crate::loot::Spill;
-use crate::trade::{self, Offer};
+use crate::trade::{self, Line, Offer};
 use crate::objects::{self, dotnet_random};
 use crate::scene::Mode;
 use crate::xnb::{self, Texture};
@@ -39,6 +39,8 @@ pub struct Placed {
     pub size: (f32, f32),
     /// StartingObjects : ce que le niveau lui donne.
     pub items: Vec<String>,
+    /// Respawn : mort, il revient.
+    pub respawn: bool,
 }
 
 /// Couleur verte d'origine des textures : la remplacer par elle-même ne change rien.
@@ -80,8 +82,10 @@ pub struct Look {
     /// Boutique : nom et marchandises ; vide pour les autres.
     pub name: String,
     pub sells: Vec<Offer>,
-    /// Armurier : niveau le plus haut qu'il vend.
-    pub armorer: Option<u32>,
+    /// Armurier ou maître d'armes : ce qu'il fait progresser, et le niveau le plus haut qu'il vend.
+    pub teaches: Option<(Line, u32)>,
+    /// ResetOnReEnter.
+    resets: bool,
     habit: Option<String>,
     items: Vec<String>,
     traits: Traits,
@@ -107,7 +111,7 @@ fn look(content: &Path, assets: &Human, actor: &Placed, colors_xml: &str) -> Res
     // Ce que donne le niveau passe d'abord ; les tirages aussi dépendent de l'identifiant.
     let drawn = sheet.choices.iter().enumerate().map(|(i, list)| list[dotnet_random(actor.id.wrapping_add(i as i32 + 1), list.len())].clone());
     let items = actor.items.iter().cloned().chain(sheet.items).chain(drawn).filter(|n| !n.is_empty()).collect();
-    Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale, name: sheet.name, sells: sheet.sells, armorer: sheet.armorer, habit: sheet.habit, items, traits: sheet.traits })
+    Ok(Look { replacements, color: [r, g, b, 1.0], scale: sheet.scale, name: sheet.name, sells: sheet.sells, teaches: sheet.teaches, resets: sheet.resets, habit: sheet.habit, items, traits: sheet.traits })
 }
 
 /// Habillage de chaque pièce d'armure (ArmorSkin), par classe.
@@ -117,7 +121,7 @@ pub fn armor_skins(content: &Path, assets: &Human) -> HashMap<String, skin::Skin
         let xml = fs::read_to_string(find(content, &format!("Skins/Armor/{file}.xml"))?).ok()?;
         Some(skin::human(&skin::parse(&xml), &assets.straight, &assets.dict))
     };
-    trade::armors(content).into_iter().filter_map(|name| Some((name.clone(), skin(&name)?))).collect()
+    trade::classes(content, "Armor").into_iter().filter_map(|name| Some((name.clone(), skin(&name)?))).collect()
 }
 
 /// Dessine une pose (et le haut du corps superposé) avec l'équipement, comme DrawBone.
@@ -244,9 +248,16 @@ pub struct Npc {
     /// Arme de jet, sortie quand le joueur est loin.
     pub far: Option<Equipment>,
     pub traits: Traits,
+    /// Santé gardée d'une visite précédente.
+    pub health: Option<f32>,
 }
 
 impl Npc {
+    /// Le niveau ne retient rien de lui.
+    pub fn returns(&self) -> bool {
+        self.spawn.respawn || self.look.resets
+    }
+
     /// Ce qu'il peut lâcher en mourant, arme en main comprise.
     pub fn spill(&self) -> Spill {
         let arms = [Some(&self.gear), self.far.as_ref()].into_iter().flatten().map(|g| g.classfile.clone()).filter(|c| !c.is_empty());
@@ -335,7 +346,7 @@ pub fn humans(
     let found = placed.iter().position(|p| p.class == "Player").map(|i| placed.remove(i));
     let in_level = found.is_some();
     let player = found.or_else(|| {
-        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (3.5, 7.25), items: vec![] })
+        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (3.5, 7.25), items: vec![], respawn: false })
     });
     let mut npcs = Vec::new();
     for spawn in placed {
@@ -370,7 +381,7 @@ pub fn humans(
                     }
                 }
                 let traits = look.traits.clone();
-                npcs.push(Npc { spawn, look, gear, far, traits });
+                npcs.push(Npc { spawn, look, gear, far, traits, health: None });
             }
             Err(why) => skipped(why),
         }

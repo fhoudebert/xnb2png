@@ -480,7 +480,12 @@ impl Hud {
         let width = 440.0_f32.min(p.screen.0 - x - 25.0);
         let mut lines = vec![title, String::new()];
         lines.extend(wrap(&article.info, width, font));
-        lines.extend(article.facts.iter().cloned());
+        // « -20 damage (Blade Level 1) ».
+        let lesson = article.skill.and_then(|s| bag.lesson(s));
+        lines.extend(article.facts.iter().map(|f| match lesson.filter(|_| f.ends_with(" damage")) {
+            Some(l) => format!("{f} +{}% ({:?} Level {})", (l.damage * 100.0).round(), l.skill, l.level),
+            None => f.clone(),
+        }));
         if article.unported {
             lines.push("(effet pas encore porté)".to_string());
         }
