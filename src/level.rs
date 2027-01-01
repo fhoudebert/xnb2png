@@ -49,6 +49,7 @@ enum Shape {
     Sprite { scale: f32, origin: Origin },
 }
 
+#[derive(Clone)]
 struct Piece {
     /// Identifiant de l'entité (0 pour les brosses).
     id: i32,
@@ -62,6 +63,8 @@ struct Piece {
     color: [f32; 4],
     mode: Mode,
     shape: Shape,
+    /// Mur, sol ou angle de mur : passe devant les portes.
+    structural: bool,
 }
 
 struct Image {
@@ -80,6 +83,27 @@ pub struct Item {
     pub position: (f32, f32),
     pub size: (f32, f32),
 }
+
+/// Mur craquelé, sol fragile ou rideau de lianes : il barre le passage jusqu'à ce qu'on le brise.
+struct Wall {
+    id: i32,
+    /// Indice de son solide.
+    solid: usize,
+    /// Centre, en unités du monde.
+    center: (f32, f32),
+    /// Force de coups qui le brise (BodyTotalStength) ; None : seule une explosion y parvient.
+    toughness: Option<f32>,
+    broken: bool,
+}
+
+/// Lueur brève d'une explosion.
+struct Flash {
+    position: (f32, f32),
+    range: f32,
+    left: f32,
+}
+const FLASH_TIME: f32 = 0.35;
+const FLASH_TEXTURE: &str = "Lights/light";
 
 /// Halo de Krypton (Light2D) : texture teintée, de demi-côté `range`.
 struct Light {
@@ -104,6 +128,8 @@ pub struct Lighting {
 
 pub struct Level {
     lights: Vec<Light>,
+    flashes: Vec<Flash>,
+    walls: Vec<Wall>,
     pub items: Vec<Item>,
     /// Dans l'ordre de dessin.
     pieces: Vec<Piece>,
@@ -192,6 +218,38 @@ fn centroid(t: &Texture) -> (f32, f32) {
     ((x / n as f64) as f32, (y / n as f64) as f32)
 }
 
+/// Partie des murs à redessiner par-dessus les portes et murs craquelés qu'ils encadrent.
+fn frame_over(pieces: &[Piece], recessed: impl Fn(&Piece) -> bool) -> Vec<Piece> {
+    let holes: Vec<Polygon> = pieces.iter().filter(|p| recessed(p)).filter_map(|p| p.bounds(1.0)).collect();
+    let centers: Vec<(f32, f32)> = pieces.iter().filter(|p| recessed(p)).map(|p| (p.position.0 / UNIT, p.position.1 / UNIT)).collect();
+    let mut frames: Vec<Polygon> = Vec::new();
+    let mut out = Vec::new();
+    for piece in pieces.iter().filter(|p| p.layer == GAME - 1) {
+        let Some(shape) = piece.bounds(1.0) else { continue };
+        let touches = |list: &[Polygon]| list.iter().any(|h| h.overlaps(&shape));
+        // De proche en proche : ce qui recouvrait un mur redessiné l'est aussi, dans le même ordre,
+        // sauf un décor qui cacherait la porte elle-même.
+        let follows = touches(&frames) && (piece.structural || !centers.iter().any(|&c| shape.contains(c)));
+        if !(follows || (piece.structural && touches(&holes))) {
+            continue;
+        }
+        frames.push(shape);
+        out.push(Piece { layer: GAME, ..piece.clone() });
+    }
+    out
+}
+
+impl Piece {
+    /// Contour en unités du monde, pour les pièces de taille connue. `scale` l'élargit.
+    fn bounds(&self, scale: f32) -> Option<Polygon> {
+        let (w, h) = match &self.shape {
+            Shape::Area { size, .. } | Shape::Resized { size, .. } | Shape::Polygon { size, .. } => *size,
+            Shape::Sprite { .. } => return None,
+        };
+        Polygon::rectangle((self.position.0 / UNIT, self.position.1 / UNIT), (w / UNIT * scale, h / UNIT * scale), self.rotation)
+    }
+}
+
 struct Parser<'a> {
     content: &'a Path,
     brush_colors: HashMap<String, [f32; 4]>,
@@ -205,6 +263,7 @@ struct Parser<'a> {
     portals: Vec<Portal>,
     items: Vec<Item>,
     lights: Vec<Light>,
+    walls: Vec<Wall>,
     skipped: HashMap<String, usize>,
 }
 
@@ -282,6 +341,7 @@ impl Parser<'_> {
             color,
             // Le plan GAME passe par GameObjectShader, brosses comprises.
             mode: if layer == GAME { Mode::Object } else { Mode::Plain },
+            structural: (text(e, "Solid") == Some("true") && text(e, "Climbable") != Some("true")) || texture.contains("floor-cap"),
             shape: {
                 let size = (number(e, "Width") * UNIT, number(e, "Height") * UNIT);
                 match child(e, "PolygonPoints") {
@@ -340,6 +400,10 @@ impl Parser<'_> {
         }
         let on = |name| text(e, name) == Some("true");
         let door = matches!(class.kind(), "DOOR" | "ACHERON_DOOR") && class.flag("Solid");
+        // Seuls les pans de décor : les meubles cassables n'arrêtent pas le joueur ici.
+        let wall = class.flag("BreakableBody") && class.flag("CharacterCollide") && class.flag("Tile") && class.flag("Solid");
+        let wall_kind = if class.flag("TopOnly") { Kind::TopOnly } else { Kind::Plain };
+        let toughness = class.number("BodyTotalStength").filter(|_| class.kind() != "DESTROYABLE");
         // Objet lumineux (feu, lampe) : la couleur nommée l'emporte sur celle de la classe.
         let glows = text(e, "On") == Some("true") || class.flag("StartOn");
         let light = class.text("LightInfo.TextureName").filter(|_| glows).map(|texture| {
@@ -436,6 +500,7 @@ impl Parser<'_> {
             color,
             mode: if layer == GAME { Mode::Object } else { Mode::Plain },
             shape,
+            structural: false,
         };
         let mut pieces = Vec::new();
         match texture {
@@ -459,6 +524,14 @@ impl Parser<'_> {
                 }
             }
         }
+        if wall && layer == GAME {
+            let solid = self.solids.len();
+            self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, wall_kind, false);
+            if self.solids.len() > solid {
+                let center = (position.0 / UNIT, position.1 / UNIT);
+                self.walls.push(Wall { id, solid, center, toughness, broken: false });
+            }
+        }
         if wearable {
             // Boîte englobante : les armes de râtelier sont couchées.
             let (s, c) = rotation.sin_cos();
@@ -467,6 +540,7 @@ impl Parser<'_> {
         }
         if let Some(leads) = leads {
             self.portals.push(Portal {
+                id,
                 leads,
                 door_id: text(e, "DoorID").unwrap_or("0").to_string(),
                 position,
@@ -502,6 +576,7 @@ impl Level {
             portals: Vec::new(),
             items: Vec::new(),
             lights: Vec::new(),
+            walls: Vec::new(),
             skipped: HashMap::new(),
         };
 
@@ -528,6 +603,7 @@ impl Level {
                     position,
                     facing_left: text(e, "FacingLeft") == Some("true"),
                     size: (w, h),
+                    items: child(e, "StartingObjects").into_iter().flat_map(|o| o.children()).filter_map(|s| s.text()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect(),
                     state: text(e, "State").unwrap_or("UP").to_string(),
                     skinfile: text(e, "Skinfile").filter(|t| !t.is_empty()).map(|t| t.replace('\\', "/")),
                 });
@@ -564,7 +640,14 @@ impl Level {
         // Engine insère chaque SendToBack en tête du plan : le dernier finit derrière les autres.
         let mut ordered: Vec<Piece> = back.into_iter().rev().flatten().collect();
         ordered.append(&mut pieces);
-        ordered.sort_by_key(|p| p.layer);
+        // Portes et murs craquelés passent sous les murs du décor.
+        let recessed = |p: &Piece| {
+            p.layer == GAME && p.id != 0 && (parser.portals.iter().any(|d| d.id == p.id) || parser.doors.iter().any(|d| d.id == p.id) || parser.walls.iter().any(|w| w.id == p.id))
+        };
+        ordered.sort_by_key(|p| (p.layer, p.layer == GAME && !recessed(p)));
+        let inserted = frame_over(&ordered, recessed);
+        let at = ordered.iter().position(|p| p.layer > GAME || (p.layer == GAME && !recessed(p))).unwrap_or(ordered.len());
+        ordered.splice(at..at, inserted);
 
         // Textures : le fichier s'il est là, sinon (brosses) la découpe de l'atlas.
         let atlas = find(content, "packed_brushes_dict.xnb")
@@ -600,7 +683,8 @@ impl Level {
                 textures.push(t);
             }
         }
-        for light in &parser.lights {
+        let flash = Light { texture: FLASH_TEXTURE.to_string(), position: (0.0, 0.0), rotation: 0.0, range: 0.0, color: [0.0; 3], intensity: 1.0, additive: false };
+        for light in parser.lights.iter().chain([&flash]) {
             if images.contains_key(&light.texture) {
                 continue;
             }
@@ -625,7 +709,7 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items, lights: parser.lights })
+        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, items: parser.items, lights: parser.lights, flashes: vec![], walls: parser.walls })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -660,8 +744,49 @@ impl Level {
         })
     }
 
+    /// Porte un coup aux murs que touchent ces zones ; vrai si l'un d'eux est touché.
+    pub fn batter(&mut self, zones: &[Polygon], force: f32) -> bool {
+        let solids = &self.solids;
+        let hit = |w: &Wall| !w.broken && zones.iter().any(|z| z.overlaps(&solids[w.solid].shape));
+        let (mut fallen, mut touched) = (Vec::new(), false);
+        for (i, wall) in self.walls.iter_mut().enumerate() {
+            if let Some(left) = wall.toughness.filter(|_| hit(wall)) {
+                touched = true;
+                wall.toughness = Some(left - force);
+                if left <= force {
+                    fallen.push(i);
+                }
+            }
+        }
+        self.shatter(&fallen);
+        touched
+    }
+
+    /// CauseExplosion : brise les murs dont le centre est à moins de `size`, avec une lueur.
+    pub fn explode(&mut self, at: (f32, f32), size: f32) {
+        self.flashes.push(Flash { position: (at.0 * UNIT, at.1 * UNIT), range: size * 2.0 * UNIT, left: FLASH_TIME });
+        let near = |w: &Wall| !w.broken && (w.center.0 - at.0).hypot(w.center.1 - at.1) < size;
+        let fallen: Vec<usize> = (0..self.walls.len()).filter(|&i| near(&self.walls[i])).collect();
+        self.shatter(&fallen);
+    }
+
+    fn shatter(&mut self, fallen: &[usize]) {
+        for &i in fallen {
+            let wall = &mut self.walls[i];
+            wall.broken = true;
+            // Le solide garde son rang, connu des contacts en cours : on l'éloigne.
+            let solid = &mut self.solids[wall.solid];
+            solid.shape = solid.shape.translated((1e6, 0.0));
+            self.pieces.retain(|p| p.id != wall.id);
+        }
+    }
+
     /// Fait avancer les portes : le solide se déplace, l'image se rétracte par le bas.
     pub fn animate(&mut self, dt: f32) {
+        self.flashes.retain_mut(|f| {
+            f.left -= dt;
+            f.left > 0.0
+        });
         for door in &mut self.doors {
             let step = door.advance(dt);
             if step <= 0.0 {
@@ -752,9 +877,27 @@ impl Level {
         quads
     }
 
-    /// Plan FULLBRIGHT, dessiné après l'éclairage.
+    /// Plan FULLBRIGHT et lueurs d'explosion, dessinés après l'éclairage.
     pub fn fullbright(&self, camera: &Camera, screen: (f32, f32)) -> Vec<(usize, [Vertex; 6])> {
-        self.layers(camera, screen, FULLBRIGHT..=FULLBRIGHT)
+        let mut quads = self.layers(camera, screen, FULLBRIGHT..=FULLBRIGHT);
+        let Some(image) = self.images.get(FLASH_TEXTURE) else { return quads };
+        for f in &self.flashes {
+            let fade = f.left / FLASH_TIME;
+            let range = f.range * (1.3 - fade * 0.8);
+            let corner = |cx: f32, cy: f32| Vertex {
+                position: [
+                    (f.position.0 + (cx * 2.0 - 1.0) * range - camera.center.0) * camera.zoom * 2.0 / screen.0,
+                    -(f.position.1 + (cy * 2.0 - 1.0) * range - camera.center.1) * camera.zoom * 2.0 / screen.1,
+                ],
+                uv: [cx, cy],
+                // Alpha nul : la lueur s'ajoute à l'image.
+                color: [fade, fade * 0.75, fade * 0.35, 0.0],
+                mode: Mode::Plain as u32,
+            };
+            let q = [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0)];
+            quads.push((image.index, [q[0], q[1], q[2], q[2], q[1], q[3]]));
+        }
+        quads
     }
 
     pub fn lighting(&self, camera: &Camera, screen: (f32, f32)) -> Lighting {

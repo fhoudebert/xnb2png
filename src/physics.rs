@@ -126,20 +126,29 @@ impl Polygon {
 
     /// Vrai si le segment ab entre dans le polygone.
     pub fn crossed(&self, a: Vec2, b: Vec2) -> bool {
+        self.entry(a, b).is_some()
+    }
+
+    /// Où le segment ab entre dans le polygone (0 : en a, 1 : en b) et la normale de la face.
+    /// La normale est nulle si a est déjà dedans.
+    pub fn entry(&self, a: Vec2, b: Vec2) -> Option<(f32, Vec2)> {
         let (mut enter, mut leave) = (0.0_f32, 1.0_f32);
+        let mut face = (0.0, 0.0);
         for (&n, &v) in self.normals.iter().zip(&self.vertices) {
             let (da, db) = (dot(n, sub(a, v)), dot(n, sub(b, v)));
             if da > 0.0 && db > 0.0 {
-                return false;
+                return None;
             }
             let t = da / (da - db);
             if da > 0.0 {
-                enter = enter.max(t);
+                if t > enter {
+                    (enter, face) = (t, n);
+                }
             } else if db > 0.0 {
                 leave = leave.min(t);
             }
         }
-        enter <= leave
+        (enter <= leave).then_some((enter, face))
     }
 
     pub fn translated(&self, by: Vec2) -> Polygon {
@@ -237,6 +246,13 @@ pub struct Solid {
     pub climbable: bool,
 }
 
+impl Solid {
+    /// Vrai pour ce qui arrête une arme ou un regard : ni plateforme, ni échelle traversable.
+    pub fn opaque(&self) -> bool {
+        matches!(self.kind, Kind::Plain | Kind::Ladder)
+    }
+}
+
 /// Commandes et état du personnage que lisent les rappels de collision.
 #[derive(Clone, Copy, Default)]
 pub struct Intent {
@@ -295,6 +311,11 @@ impl Body {
             impulses: vec![],
             dropped: vec![],
         })
+    }
+
+    /// Force de la pesanteur sur le corps.
+    pub fn weight(&self) -> f32 {
+        self.mass * GRAVITY
     }
 
     /// Règle d'acceptation d'un contact qui commence.

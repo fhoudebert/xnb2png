@@ -1,5 +1,6 @@
 //! Personnages non joueurs : repos, combat contre le joueur, santé et mort.
 use crate::actors::{self, Fixed, Hero, Limb, Npc};
+use crate::shots::{Ammo, Explosion, Launch, Owner};
 use crate::combat::{self, Fighter, Outcome, Stance, Target, Wants, FOE_CHARGE};
 use crate::equipment::Equipment;
 use crate::game::Play;
@@ -24,6 +25,8 @@ struct Foe<'a> {
     animation: Player<'a>,
     fighter: Fighter<'a>,
     gear: Equipment,
+    /// L'arme qu'il n'a pas en main.
+    other: Option<Equipment>,
     /// Corps physique, créé quand il marche ou reçoit un coup : d'ici là, la position du niveau fait foi.
     body: Option<Body>,
     /// Centre, en unités du monde.
@@ -69,6 +72,7 @@ impl<'a> Crowd<'a> {
                 animation,
                 fighter,
                 gear: npc.gear.clone(),
+                other: npc.far.clone(),
                 body: None,
                 position: (npc.spawn.position.0 / UNIT, npc.spawn.position.1 / UNIT),
                 facing_left: npc.spawn.facing_left,
@@ -131,13 +135,78 @@ impl<'a> Crowd<'a> {
         }
     }
 
+    /// Traits lâchés pendant ce pas.
+    pub fn launches(&mut self) -> Vec<Launch> {
+        let mut out = Vec::new();
+        for (i, (foe, npc)) in self.foes.iter_mut().zip(self.npcs).enumerate() {
+            let Some(charge) = foe.fighter.loosed.take() else { continue };
+            let Some((ammo, image)) = foe.gear.missile.clone() else { continue };
+            let limbs = foe.limbs(npc, self.hero);
+            let from = limbs.iter().find(|l| l.name == "weapon").map_or(foe.position, |l| l.center);
+            let (s, c) = foe.fighter.angle().sin_cos();
+            let way = if foe.facing_left { -1.0 } else { 1.0 };
+            let velocity = (way * c * ammo.speed * charge, -s * ammo.speed * charge);
+            out.push(Launch { owner: Owner::Foe(i), ammo, image, color: npc.color(), from, center: foe.position, velocity, ware: None });
+        }
+        out
+    }
+
+    /// Centre d'un personnage, tant que son corps est là.
+    pub fn center(&self, who: usize) -> Option<Vec2> {
+        self.foes.get(who).filter(|f| !f.gone()).map(|f| f.position)
+    }
+
+    /// Un trait du joueur, de `from` à `to`, avant la fraction `limit` du trajet :
+    /// qui est touché, où, avec quel effet, et son centre.
+    pub fn shot(&mut self, from: Vec2, to: Vec2, limit: f32, harm: f32, ammo: &Ammo) -> Option<(usize, f32, Outcome, Vec2)> {
+        let team = self.hero.traits().team;
+        let mut best: Option<(usize, f32, bool)> = None;
+        for (i, (foe, npc)) in self.foes.iter().zip(self.npcs).enumerate() {
+            let near = (foe.position.0 - from.0).abs() < 15.0 && (foe.position.1 - from.1).abs() < 15.0;
+            if !near || !foe.fighter.alive() || npc.traits.team == team || npc.traits.untouchable {
+                continue;
+            }
+            let limbs = foe.limbs(npc, self.hero);
+            if let Some((t, limb)) = combat::pierced(&limbs, from, to).filter(|(t, _)| *t <= best.map_or(limit, |b| b.1)) {
+                best = Some((i, t, limb.name == "head"));
+            }
+        }
+        let (i, t, head) = best?;
+        let (foe, npc) = (&mut self.foes[i], &self.npcs[i]);
+        let blow = ammo.blow(harm, from, to, t, head);
+        let outcome = combat::land(foe.target(i, npc), &blow);
+        foe.struck(npc, (blow.way.0 * 2000.0, 0.0));
+        Some((i, t, outcome, foe.position))
+    }
+
+    /// Une explosion : elle n'épargne que les compagnons de celui qui l'a lancée.
+    pub fn blast(&mut self, blast: Explosion, at: Vec2, owner: Owner, solids: &[Solid]) {
+        let team = match owner {
+            Owner::Player => self.hero.traits().team,
+            Owner::Foe(i) => self.npcs[i].traits.team,
+        };
+        for (i, (foe, npc)) in self.foes.iter_mut().zip(self.npcs).enumerate() {
+            if !foe.fighter.alive() || npc.traits.team == team || npc.traits.untouchable {
+                continue;
+            }
+            if let Some((blow, force)) = combat::blown(blast, at, foe.position, solids) {
+                combat::land(foe.target(i, npc), &blow);
+                foe.struck(npc, force);
+            }
+        }
+    }
+
     pub fn draw(&self) -> Vec<Fixed> {
         let mut out = Vec::new();
         for (foe, npc) in self.foes.iter().zip(self.npcs) {
             let alpha = foe.fighter.death.as_ref().map_or(1.0, |d| ((d.at + BODY_TIME - foe.fighter.time) / FADE).clamp(0.0, 1.0));
             if alpha > 0.0 {
                 let position = (foe.position.0 * UNIT, foe.position.1 * UNIT);
-                out.extend(actors::draw(self.hero.assets(), &npc.look, &foe.gear, &foe.stance, position, foe.facing_left, alpha));
+                let mut gear = foe.gear.clone();
+                if foe.fighter.empty_handed() {
+                    gear.weapon = None;
+                }
+                out.extend(actors::draw(self.hero.assets(), &npc.look, &gear, &foe.stance, position, foe.facing_left, alpha));
             }
         }
         out
@@ -170,6 +239,12 @@ impl<'a> Crowd<'a> {
 }
 
 impl<'a> Foe<'a> {
+    /// De quoi lui porter un coup qui ne vise pas d'os précis.
+    fn target<'t>(&'t mut self, i: usize, npc: &'t Npc) -> Target<'t, 'a> {
+        let (center, facing_left) = (self.position, self.facing_left);
+        Target { id: i + 1, fighter: &mut self.fighter, guard: self.gear.guard.as_mut(), traits: &npc.traits, limbs: &[], center, facing_left, player: false }
+    }
+
     fn gone(&self) -> bool {
         self.fighter.death.as_ref().is_some_and(|d| self.fighter.time > d.at + BODY_TIME)
     }
@@ -178,8 +253,7 @@ impl<'a> Foe<'a> {
     /// Sauts, échelles, fuite et appels à l'aide d'AI.cs ne sont pas portés.
     fn decide(&mut self, npc: &Npc, play: &Play, solids: &[Solid], hostile: bool, index: usize) -> Wants {
         self.heading = 0.0;
-        let arms = &self.gear.arms;
-        if arms.hands || npc.traits.team == play.team() || !self.fighter.alive() || !play.fighter.alive() {
+        if self.gear.arms.hands || npc.traits.team == play.team() || !self.fighter.alive() || !play.fighter.alive() {
             return Wants::default();
         }
         let to = play.body.position;
@@ -197,9 +271,29 @@ impl<'a> Foe<'a> {
         if dx.abs() > 0.5 && !self.fighter.busy() {
             self.facing_left = dx < 0.0;
         }
+        // Arc ou javelot de loin, l'autre arme de près (AIRangeThrowMin, avec un peu de marge).
+        let swap = self.other.as_ref().is_some_and(|other| if other.arms.ranged { distance > 18.0 && distance < other.arms.throw_reach } else { distance < 13.0 });
+        if let Some(other) = self.other.as_mut().filter(|_| swap && !self.fighter.busy()) {
+            if let (Some(new), Some(old)) = (&mut other.guard, self.gear.guard) {
+                new.strength = old.strength;
+            }
+            std::mem::swap(&mut self.gear, other);
+            self.next_attack = self.next_attack.max(self.fighter.time + 0.5);
+        }
+        let arms = &self.gear.arms;
         let near = dx.abs() < arms.reach && dy.abs() < npc.spawn.size.1 * 0.75;
         // Trop loin il avance, trop près il recule : collé au joueur, son arme passerait derrière.
         let (far, close) = (dx.abs() > arms.reach * 0.85, dx.abs() < arms.near * 0.95 && !self.fighter.busy());
+        if let Some((ammo, _)) = self.gear.missile.as_ref().filter(|_| arms.ranged) {
+            // Archer : il tire de loin dès que la vue est dégagée, sans se rapprocher.
+            let wall = |s: &Solid| s.opaque() && s.shape.crossed(self.position, to);
+            let clear = distance < arms.throw_reach && !solids.iter().any(wall);
+            let throw = clear && self.next_attack < self.fighter.time && self.fighter.charge == 0.0;
+            if throw {
+                self.next_attack = self.fighter.time + 3.0 + (index % 4) as f32 * 0.4;
+            }
+            return Wants { throw, aim: Some(ammo.aim(self.position, to)), hold: self.fighter.charge < 1.0, ..Wants::default() };
+        }
         if distance < LOST && dy.abs() < 15.0 && (far || close) {
             let way = if (dx < 0.0) == far { -1.0 } else { 1.0 };
             // Ni mur devant, ni vide.

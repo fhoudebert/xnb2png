@@ -262,15 +262,19 @@ impl Hud {
         let shield_x = (MARGIN + 120.0 * scale).floor();
         // Serré sur un petit écran, comme dans le jeu : une case tous les 80 pixels.
         let weapon_x = (screen.0 - MARGIN - 300.0 - 100.0 * scale).floor();
-        p.slot("ui-swordblock", "1", weapon_x, row, 0.0, bag.weapon(), WHITE);
-        for (i, (tab, block, key)) in [(Tab::Arrows, "ui-bowblock", "2"), (Tab::Bombs, "ui-trapblock", "3"), (Tab::Item, "ui-potionblock", "4")].into_iter().enumerate() {
-            // Ces cases se remplissent, mais leurs objets ne se prennent pas encore en main.
-            if let Some(stack) = bag.tab(tab).0.first() {
-                p.slot(block, key, weapon_x + 80.0 * (i + 1) as f32, row, 0.0, stack, DIM);
+        for (i, (tab, block, key)) in [(Tab::Weapon, "ui-swordblock", "1"), (Tab::Arrows, "ui-bowblock", "2"), (Tab::Bombs, "ui-trapblock", "3"), (Tab::Item, "ui-potionblock", "4")].into_iter().enumerate() {
+            if let Some(stack) = bag.shown(tab) {
+                let color = if tab == bag.current() { WHITE } else { DIM };
+                p.slot(block, key, weapon_x + 80.0 * i as f32, row, 0.0, stack, color);
             }
         }
         if fades.weapons > 0.0 {
-            p.list("ui-swordbox", weapon_x - 10.0, row - 400.0, bag.tab(Tab::Weapon), fades.weapons.min(1.0));
+            let (head, column) = match bag.current() {
+                Tab::Arrows => ("ui-bowbox", 1.0),
+                Tab::Bombs => ("ui-trapbox", 2.0),
+                _ => ("ui-swordbox", 0.0),
+            };
+            p.list(head, weapon_x - 10.0 + 80.0 * column, row - 400.0, bag.tab(bag.current()), fades.weapons.min(1.0));
         }
         p.slot("ui-shieldblock", "Q", shield_x, row, 37.0, bag.shield(), WHITE);
         if fades.shields > 0.0 {
@@ -298,6 +302,17 @@ impl Hud {
             let name = if n >= 5 { "ui-hppotion-double" } else { "ui-hppotion" };
             p.sprite(name, start + (n % 5) as f32 * step, top + 5.0, WHITE);
         }
+    }
+
+    /// Trajet prévu d'un trait, en pointillé qui s'efface. Le jeu montre la visée à la souris.
+    pub fn trajectory(&self, points: &[(f32, f32)], camera: &Camera, screen: (f32, f32)) -> Vec<Quad> {
+        let mut p = Painter { hud: self, screen, quads: vec![] };
+        let side = (5.0 * camera.zoom).max(3.0);
+        for (i, (x, y)) in points.iter().enumerate() {
+            let (x, y) = ((x - camera.center.0) * camera.zoom + screen.0 / 2.0, (y - camera.center.1) * camera.zoom + screen.1 / 2.0);
+            p.stretched("ui-strengthbar", [x - side / 2.0, y - side / 2.0, side, side], alpha(0.8 * (1.0 - i as f32 / points.len() as f32)));
+        }
+        p.quads
     }
 
     /// Ce qui suit les personnages : barres de vie des adversaires et boucliers levés.

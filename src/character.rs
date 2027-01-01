@@ -54,6 +54,8 @@ pub struct Character {
     pub scale: f32,
     /// DefaultItems : classes d'objets portés.
     pub items: Vec<String>,
+    /// RandomItems à RandomItems4 : le jeu tire un objet dans chaque liste. Un nom vide : rien.
+    pub choices: Vec<Vec<String>>,
 }
 
 fn invalid(message: String) -> io::Error {
@@ -104,7 +106,7 @@ fn element<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
 fn string_list(xml: &str, tag: &str) -> Option<Vec<String>> {
     let list = xml.split_once(&format!("<{tag}>"))?.1.split_once(&format!("</{tag}>"))?.0;
     let names = list.split("<string>").skip(1).filter_map(|s| s.split_once('<'));
-    Some(names.map(|(name, _)| name.trim().replace('\\', "/")).filter(|n| !n.is_empty()).collect())
+    Some(names.map(|(name, _)| name.trim().replace('\\', "/")).collect())
 }
 
 /// Distance d'attaque à vue d'une liste de CharacterAction. Les actions soumises à une condition
@@ -126,6 +128,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     let (mut skinfile, mut color, mut next) = (None, None, Some(name.to_string()));
     let (mut random, mut kind, mut scale, mut items) = (None, None, None, None);
     let mut fields: Vec<(&str, Option<String>)> = TRAITS.iter().map(|&t| (t, None)).collect();
+    let mut choices: [Option<Vec<String>>; 4] = Default::default();
     let mut attacks = None;
     for _ in 0..16 {
         let Some(current) = next.take() else { break };
@@ -136,6 +139,9 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         color = color.or_else(|| element(&xml, "CharacterColor").map(str::to_string));
         random = random.or_else(|| string_list(&xml, "RandomSkins"));
         items = items.or_else(|| string_list(&xml, "DefaultItems"));
+        for (list, tag) in choices.iter_mut().zip(["RandomItems", "RandomItems2", "RandomItems3", "RandomItems4"]) {
+            *list = list.take().or_else(|| string_list(&xml, tag));
+        }
         kind = kind.or_else(|| element(&xml, "Type").map(str::to_string));
         scale = scale.or_else(|| element(&xml, "AnimationScale").and_then(|s| s.parse().ok()));
         for (tag, value) in fields.iter_mut().filter(|f| f.1.is_none()) {
@@ -152,7 +158,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     }
     // CFunc : "Green" quand aucune fiche ne précise la couleur.
     let skins = match random {
-        Some(list) if !list.is_empty() => list,
+        Some(list) if list.iter().any(|n| !n.is_empty()) => list.into_iter().filter(|n| !n.is_empty()).collect(),
         _ => skinfile.into_iter().collect(),
     };
     let field = |tag: &str| fields.iter().find(|f| f.0 == tag).and_then(|f| f.1.as_deref());
@@ -177,7 +183,8 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         skins,
         color: color.unwrap_or_else(|| "Green".to_string()),
         scale: scale.unwrap_or(1.0),
-        items: items.unwrap_or_default(),
+        items: items.unwrap_or_default().into_iter().filter(|n| !n.is_empty()).collect(),
+        choices: choices.into_iter().flatten().filter(|l| !l.is_empty()).collect(),
     })
 }
 
@@ -208,7 +215,7 @@ mod tests {
         fs::write(dir.join("fils.xml"), "<C><!-- <Skinfile>non</Skinfile> --><BaseFile>zone\\Base</BaseFile><CharacterColor>Blue</CharacterColor></C>").unwrap();
         let c = load(&dir, "fils").unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(c, Character { traits: Traits::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, items: vec![] });
+        assert_eq!(c, Character { traits: Traits::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, items: vec![], choices: vec![] });
     }
 
     #[test]
