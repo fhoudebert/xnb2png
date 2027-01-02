@@ -392,6 +392,7 @@ const ANIMATIONS: &[&str] = &[
     "torso-throw-charge-knife", "torso-throw-release-knife", "torso-throw-charge-sling", "torso-throw-release-sling",
     "idle-bow", "walk-bow", "run-bow", "sprint-bow", "crouch-idle-bow", "crouch-walk-bow", "jump-up-bow", "jump-down-bow",
     "idle-sling", "walk-sling",
+    "roll", "rollback", "flying-dash", "flying-dashback",
     "walkback", "runback", "runback-bow", "runback-hands", "jumpback-up", "jumpback-down", "walkback-combat",
     "merchant-idle-apothecary", "merchant-idle-hammer", "merchant-idle-weaponpose", "merchant-idle-weaponsharpen",
     "torso-blockstun", "torso-item-drink", "torso-item-repair", "torso-onfire", "place-trap", "death-quick01", "death-quick02",

@@ -8,10 +8,10 @@ use crate::loot::{Dice, Spill};
 use crate::spawners::{Spawner, VIEW};
 use crate::memory::{Memory, Person};
 use crate::shots::{Ammo, Explosion, Launch, Owner, SNARE_TIME};
-use crate::character::Traits;
-use crate::combat::{self, Blow, Fighter, Moves, Outcome, Stance, Target, Wants, FOE_CHARGE};
+use crate::character::{Skin, Traits};
+use crate::combat::{self, Blow, Fighter, Moves, Outcome, Stance, Target, Wants, difficulty};
 use crate::equipment::Equipment;
-use crate::game::Play;
+use crate::game::{Play, MAX_TUMBLE, TUMBLE_FORCE};
 use crate::level::{UNIT, WATCHMAN};
 use crate::noise::{self, Bank, Noise, Throat};
 use crate::physics::{support, underfoot, Body, Kind, Polygon, Solid, Vec2, STEP};
@@ -148,6 +148,9 @@ struct Foe<'a> {
     /// Il va frapper le sol à cet instant ; et quand il recommencera.
     pounds: Option<f32>,
     next_pound: f32,
+    /// Roulade en cours : son terme et son sens ; et quand il songera à la prochaine (NextAIRollCheck).
+    tumble: Option<(f32, f32)>,
+    next_tumble: f32,
     /// Sa monture, et où elle le porte.
     mount: Option<usize>,
     seat: Option<(Vec2, bool)>,
@@ -181,6 +184,8 @@ struct Rival {
     at: Vec2,
     /// Il arme ou porte un coup.
     threat: bool,
+    /// Son arme mérite qu'on l'esquive (AIThreatLevel).
+    armed: bool,
     alive: bool,
 }
 
@@ -379,7 +384,7 @@ impl<'a> Crowd<'a> {
             self.track(play, solids);
         }
         // Où sont les cibles, et si elles menacent.
-        let rivals: Vec<Rival> = self.foes.iter().map(|f| Rival { at: f.position, threat: f.fighter.charge > 0.05 || f.fighter.striking, alive: f.fighter.alive() }).collect();
+        let rivals: Vec<Rival> = self.foes.iter().map(|f| Rival { at: f.position, threat: f.fighter.charge > 0.05 || f.fighter.striking, armed: f.gear.arms.damage >= THREAT, alive: f.fighter.alive() }).collect();
         // Où chaque monture porte son cavalier ; morte, elle le laisse à pied.
         for i in 0..self.foes.len() {
             if self.foes[i].mount.is_some_and(|j| !self.foes[j].fighter.alive() || self.foes[j].absent) {
@@ -441,7 +446,7 @@ impl<'a> Crowd<'a> {
             let wants = match &play {
                 _ if foe.exile.is_some() || foe.errand.is_some() || foe.following || foe.scared.is_some() => Wants::default(),
                 Some(play) if !truce => {
-                    let player = Rival { at: play.body.position, threat: play.fighter.charge > 0.05 || play.fighter.striking, alive: play.fighter.alive() && (wet || !npc.traits.aquatic) };
+                    let player = Rival { at: play.body.position, threat: play.fighter.charge > 0.05 || play.fighter.striking, armed: play.gear.arms.damage >= THREAT, alive: play.fighter.alive() && (wet || !npc.traits.aquatic) };
                     let prey = foe.prey.map(|(j, _)| rivals[j]);
                     foe.decide(npc, self.hero.moves_of(npc), prey.unwrap_or(player), prey.is_some(), npc.traits.team == play.team(), &self.paths, solids, self.hostile, i)
                 }
@@ -1815,13 +1820,12 @@ impl<'a> Foe<'a> {
         let duration = moves.anims[start].duration();
         let (anim, k, local) = animation.update(if duration > 0.0 { (i as f32 * 0.37) % duration } else { 0.0 });
         let mut fighter = Fighter::new(moves, &npc.traits);
-        fighter.charge_speed = FOE_CHARGE;
         fighter.health = npc.health.unwrap_or(fighter.health);
         let facing_left = npc.spawn.facing_left;
         let mut stance = Stance { main: Frame { anim, k, poses: anim.world(k, &local) }, blend: None };
         let turret = (npc.look.kind == Nature::Sentry).then(|| {
             let (arms, ally) = (&npc.gear.arms, npc.summoned());
-            let model = Model { rotation: npc.spawn.rotation, sight: npc.traits.sight, reach: arms.reach, pace: arms.throw_pace() * if ally { 1.0 } else { FOE_CHARGE }, nerve: npc.traits.nerve };
+            let model = Model { rotation: npc.spawn.rotation, sight: npc.traits.sight, reach: arms.reach, pace: arms.throw_pace() * if ally { 1.0 } else { difficulty().foe_charge() }, nerve: npc.traits.nerve };
             let turret = Turret::new(model, npc.spawn.id);
             stance = turret.stance(&mut animation, moves, facing_left);
             turret
@@ -1870,6 +1874,8 @@ impl<'a> Foe<'a> {
             stone,
             pounds: None,
             next_pound: 4.0,
+            tumble: None,
+            next_tumble: 2.0,
             mount: None,
             seat: None,
             wings: None,
@@ -2186,7 +2192,7 @@ impl<'a> Foe<'a> {
         }
         let (time, moves) = (self.fighter.time, hero.moves_of(npc));
         self.fighter = Fighter::new(moves, &npc.traits);
-        (self.fighter.charge_speed, self.fighter.time) = (FOE_CHARGE, time);
+        self.fighter.time = time;
         (self.angry, self.up, self.strayed) = (false, true, false);
         noise::cue("Creature_Skeleton_Reform", self.position);
         false
@@ -2348,6 +2354,18 @@ impl<'a> Foe<'a> {
         if npc.traits.colossal {
             return self.duel(near, distance, dx, dy);
         }
+        // CombatState.ROLLPASS : il roule sous la garde de l'autre et se retrouve dans son dos.
+        if npc.traits.rolls > 0.0 && rival.armed && self.next_tumble < self.fighter.time && dx.abs() < arms.reach + 4.0 && dy.abs() < tall && self.grounded() && self.fighter.nimble() && self.fighter.charge == 0.0 {
+            self.next_tumble = self.fighter.time + 2.0;
+            if self.legs.roll() < npc.traits.rolls && self.open_way(npc, dx.signum(), solids) {
+                self.tumble = Some((self.fighter.time + 0.6, dx.signum()));
+                self.fighter.drop_guard();
+                self.fighter.douse();
+                let hard = npc.traits.timbre.skin == Skin::Hard;
+                noise::cue(if hard { "Creature_Skeleton_Roll" } else { "Movement_Roll" }, self.position);
+                return Wants::default();
+            }
+        }
         // Human.cs : il pare quand l'autre charge ou frappe.
         let shield = near && self.gear.guard.is_some() && rival.threat;
         let attack = near && !shield && !arms.ranged && self.next_attack < self.fighter.time;
@@ -2459,6 +2477,13 @@ impl<'a> Foe<'a> {
             return;
         }
         let moves = hero.moves_of(npc);
+        self.fighter.charge_speed = if npc.traits.colossal { 1.0 } else { difficulty().foe_charge() };
+        self.tumble = self.tumble.filter(|t| t.0 > self.fighter.time && self.fighter.alive() && self.seat.is_none() && self.wings.is_none());
+        let wants = if self.tumble.is_some() { Wants::default() } else { wants };
+        if self.tumble.is_some() {
+            self.wake(npc);
+            (self.heading, self.stride) = (0.0, Stride::Stay);
+        }
         let root = (npc.traits.rooted && self.fighter.alive()).then_some(self.position);
         if self.seat.is_some() || self.wings.is_some() || root.is_some() {
             (self.heading, self.stride, self.rope) = (0.0, Stride::Stay, None);
@@ -2533,6 +2558,10 @@ impl<'a> Foe<'a> {
         if let Some(body) = self.body.as_mut().filter(|_| !climbs) {
             body.intent.airborne = self.sailing;
             body.intent.jumping_down = self.drops > self.fighter.time;
+            body.crouched = self.tumble.is_some();
+            if let Some((_, way)) = self.tumble.filter(|t| body.velocity.0 * t.1 < MAX_TUMBLE && self.ground.is_some()) {
+                body.force.0 += way * npc.traits.wild.force.max(FORCE) * TUMBLE_FORCE;
+            }
             let backing = (self.heading < 0.0) != self.facing_left;
             let limit = if npc.traits.colossal { 15.0 } else if self.fighter.busy() || self.fighter.snared() || backing || !self.brisk || npc.traits.walks { WALK } else if npc.look.kind == Nature::Giant { npc.traits.wild.run.clamp(RUN, 30.0) * 0.8 } else { RUN * 0.8 };
             if let Some((tx, ty)) = self.ground.filter(|_| self.heading != 0.0 && body.velocity.0 * self.heading < limit) {
@@ -2567,6 +2596,11 @@ impl<'a> Foe<'a> {
                     pace /= npc.look.size();
                 }
             }
+        }
+        if let Some((_, way)) = self.tumble {
+            let back = (way < 0.0) != self.facing_left;
+            gait = moves.styled(if back { "rollback" } else { "roll" }, &self.gear.style).or(gait);
+            (pace, self.up) = (1.0, true);
         }
         if let Some(fall) = self.fighter.choose_fall(self.position, self.facing_left, solids) {
             let fall = match fall {

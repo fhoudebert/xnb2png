@@ -1,5 +1,6 @@
 //! Écran d'accueil et menu de pause (MenuScreen.cs, MenuEntry.cs et Start.MainMenu).
 use crate::font::{quad, Font};
+use crate::combat::Difficulty;
 use crate::hud::load_font;
 use crate::keys::{self, Grip, Keys, Section, Verb};
 use crate::noise;
@@ -61,11 +62,23 @@ pub struct Words {
     size: &'static str,
     full: &'static str,
     apply: &'static str,
+    sync: &'static str,
+    hardness: &'static str,
+    /// DifficultyToString, et ce que chacune change.
+    grades: [&'static str; 3],
+    notes: [&'static [&'static str]; 3],
     on: &'static str,
     off: &'static str,
     pub loading: &'static str,
     pub skip_intro: &'static str,
     pub skip_credits: &'static str,
+    /// Le jeu est introuvable : ce qu'on demande, les deux boutons, et ce qu'on répond à un mauvais dossier.
+    pub lost: &'static str,
+    pub choose: &'static str,
+    pub leave: &'static str,
+    pub wrong: &'static str,
+    /// Aucun sélecteur de dossier sur ce bureau.
+    pub by_hand: &'static str,
     moments: [&'static str; 4],
     team: &'static [&'static str],
 }
@@ -104,18 +117,31 @@ pub const ENGLISH: Words = Words {
     aims: ["Positional", "Directional"],
     reset: "Reset All",
     verbs: [
-        "Attack", "Shield", "Throw", "Interact", "Look Around", "Walk", "Craft", "Armor", "Journal", "Quick Save", "Quick Load", "Up", "Down", "Left", "Right", "Jump",
+        "Attack", "Shield", "Throw", "Interact", "Look Around", "Walk", "Craft", "Armor", "Journal", "Quick Save", "Quick Load", "Up", "Down", "Left", "Right", "Jump", "Roll",
         "Use Nectar", "Up Item", "Down Item", "Next Inventory", "Prev Inventory", "Select Melee", "Select Projectile", "Select Bomb/Trap", "Select Item", "Switch Offhand",
     ],
     unbound: "None",
     size: "Resolution",
     full: "FullScreen",
     apply: "Apply",
+    sync: "VSync",
+    hardness: "Difficulty",
+    grades: ["Warrior", "Champion", "Olympian"],
+    notes: [
+        &["Enemies are slower to strike and hit softer.", "Their blows do not break your attacks."],
+        &["Enemies strike faster and hit harder.", "Their blows break your attacks."],
+        &["As Champion, but wounds do not close by themselves", "and no last breath saves you.", "It cannot be changed once the game has begun."],
+    ],
     on: "On",
     off: "Off",
     loading: "Loading...",
     skip_intro: "Skip intro?",
     skip_credits: "Skip credits?",
+    lost: "This port needs the files of your own copy of Apotheon.\n\nNo copy was found next to this program, nor where Steam or GOG install games.\nPlease choose the folder of the game, or its Content folder.",
+    choose: "Choose folder",
+    leave: "Quit",
+    wrong: "The files of the game are not in this folder:",
+    by_hand: "Your desktop offers no way to choose a folder. Put this program next to the Content folder of the game, or set APOTHEON_CONTENT to its path.",
     moments: ["Just now", "minutes ago", "hours ago", "days ago"],
     team: &["APOTHEON", "A game by Alientrap", "", "Private port to Rust and Linux,", "written to learn.", "", "The original credits are a video", "missing from Content/Videos."],
 };
@@ -132,12 +158,17 @@ pub struct Settings {
     pub size: (u32, u32),
     /// MouseControl.Directional : la souris tourne autour du joueur au lieu de désigner un point.
     pub circling: bool,
+    pub vsync: bool,
+    /// Profile1Difficulty et suivants : celle de chaque emplacement.
+    pub hardness: [Difficulty; SLOTS as usize],
+    /// GameCompleted : l'histoire a été menée à son terme, et « Olympian » s'ouvre.
+    pub finished: bool,
     pub keys: Keys,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volumes: [100; 3], subtitles: false, full: false, size: (1280, 720), circling: false, keys: Keys::default() }
+        Settings { volumes: [100; 3], subtitles: false, full: false, size: (1280, 720), circling: false, vsync: true, hardness: [Difficulty::Medium; 3], finished: false, keys: Keys::default() }
     }
 }
 
@@ -145,7 +176,9 @@ impl Settings {
     pub fn write(&self) -> String {
         let [a, b, c] = self.volumes;
         let (w, h) = self.size;
-        format!("bruits {a}\nmusique {b}\nvoix {c}\nsous-titres {}\nplein-ecran {}\nfenetre {w}x{h}\nsouris-autour {}\n{}", self.subtitles, self.full, self.circling, self.keys.write())
+        let [d, e, f] = self.hardness.map(|d| d as u8 + 1);
+        let more = format!("synchro {}\nhistoire-finie {}\ndifficultes {d}{e}{f}\n", self.vsync, self.finished);
+        format!("{more}bruits {a}\nmusique {b}\nvoix {c}\nsous-titres {}\nplein-ecran {}\nfenetre {w}x{h}\nsouris-autour {}\n{}", self.subtitles, self.full, self.circling, self.keys.write())
     }
 
     /// Une ligne illisible ou inconnue laisse la valeur d'origine.
@@ -159,6 +192,17 @@ impl Settings {
                 "voix" => s.volumes[2] = volume.unwrap_or(s.volumes[2]),
                 "sous-titres" => s.subtitles = flag.unwrap_or(s.subtitles),
                 "plein-ecran" => s.full = flag.unwrap_or(s.full),
+                "synchro" => s.vsync = flag.unwrap_or(s.vsync),
+                "histoire-finie" => s.finished = flag.unwrap_or(s.finished),
+                "difficultes" => {
+                    for (d, c) in s.hardness.iter_mut().zip(value.chars()) {
+                        *d = match c {
+                            '1' => Difficulty::Easy,
+                            '3' => Difficulty::Hard,
+                            _ => Difficulty::Medium,
+                        };
+                    }
+                }
                 "souris-autour" => s.circling = flag.unwrap_or(s.circling),
                 "fenetre" => {
                     let size = value.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
@@ -230,6 +274,10 @@ enum What {
     Aim,
     Reset,
     Bind(Verb),
+    Sync,
+    /// Celle de la partie en cours, ou de la prochaine.
+    Hardness,
+    Fresh,
 }
 
 struct Entry {
@@ -266,6 +314,10 @@ pub struct Menu {
     pub sizes: Vec<(u32, u32)>,
     /// On tient la manette : elle a ses propres réglages.
     pad: bool,
+    /// PregameDifficulty.
+    fresh: Difficulty,
+    /// Taille de l'image de la partie choisie, quand elle en a une (SavedGameTextures).
+    pub sight: Option<(u32, u32)>,
     /// SettingKey : la prochaine touche sera celle de la ligne choisie.
     waiting: bool,
     /// MenuBackgroundOffset et LightPosition, pour 1920 pixels de large.
@@ -287,7 +339,7 @@ const SLATE: [f32; 4] = [47.0 / 255.0, 79.0 / 255.0, 79.0 / 255.0, 1.0];
 
 impl Menu {
     pub fn new(shelf: Option<Shelf>, slot: u32, popup: bool, names: HashMap<String, String>, settings: Settings) -> Menu {
-        let mut menu = Menu { sheets: vec![], popup, shelf, slot, names, settings, words: &ENGLISH, reel: false, sizes: vec![], pad: false, waiting: false, drift: 0.0, light: (960.0, 540.0), aim: None };
+        let mut menu = Menu { sheets: vec![], popup, shelf, slot, names, settings, words: &ENGLISH, reel: false, sizes: vec![], pad: false, fresh: Difficulty::Medium, sight: None, waiting: false, drift: 0.0, light: (960.0, 540.0), aim: None };
         let first = menu.sheet(Page::Main);
         menu.sheets.push(first);
         menu
@@ -334,6 +386,7 @@ impl Menu {
             Page::NewSlot => {
                 (title, wide) = (Some(w.select.to_string()), 1.25);
                 let (used, free): (Vec<u32>, Vec<u32>) = (1..=SLOTS).partition(|n| !self.saves(*n).is_empty());
+                list.extend([entry("", false, What::Fresh), bar()]);
                 list.extend(free.first().map(|n| entry(w.fresh, false, What::Do(Act::New(*n)))));
                 list.extend(used.iter().map(|n| entry(&format!("{} {n}", w.reuse), false, What::Do(Act::New(*n)))));
                 list.extend([bar(), back(false)]);
@@ -362,9 +415,11 @@ impl Menu {
             Page::Options => {
                 // 1.1 dans le jeu, où les flèches mordent sur le cadre.
                 (title, wide) = (Some(w.options.to_uppercase()), 1.25);
-                list.extend([entry(w.controls, false, What::Go(Page::Controls)), bar()]);
+                list.push(entry(w.controls, false, What::Go(Page::Controls)));
+                list.extend(self.popup.then(|| entry("", false, What::Hardness)));
+                list.push(bar());
                 list.extend((0..3).map(|i| entry("", false, What::Volume(i))));
-                list.extend([entry("", false, What::Subtitles), bar(), entry("", false, What::Size), entry("", false, What::Full), entry(w.apply, false, What::Do(Act::Apply)), bar(), back(false)]);
+                list.extend([entry("", false, What::Subtitles), bar(), entry("", false, What::Size), entry("", false, What::Full), entry("", false, What::Sync), entry(w.apply, false, What::Do(Act::Apply)), bar(), back(false)]);
             }
             Page::Controls => {
                 (title, wide) = (Some(w.controls.to_string()), 1.3);
@@ -390,6 +445,16 @@ impl Menu {
         sheet
     }
 
+    fn grade(&self) -> Difficulty {
+        self.settings.hardness[(self.slot as usize - 1).min(2)]
+    }
+
+    /// L'image de la partie choisie, si elle existe.
+    pub fn glimpse(&self) -> Option<PathBuf> {
+        let sheet = self.sheets.last()?;
+        Some(sheet.entries[sheet.chosen?].saved.as_ref()?.path.with_extension("png"))
+    }
+
     fn kind(&self, name: &str) -> String {
         let digits = name.trim_start_matches(|c: char| !c.is_ascii_digit());
         match name.trim_end_matches(|c: char| c.is_ascii_digit()) {
@@ -406,6 +471,9 @@ impl Menu {
         let flag = |on| if on { w.on } else { w.off };
         for (i, e) in sheet.entries.iter_mut().enumerate() {
             match e.what {
+                What::Sync => e.text = format!("{}: {}", w.sync, flag(s.vsync)),
+                What::Hardness => e.text = format!("{}: {}", w.hardness, w.grades[self.grade() as usize]),
+                What::Fresh => e.text = format!("{}: {}", w.hardness, w.grades[self.fresh as usize]),
                 What::Size => e.text = format!("{}: {}x{}", w.size, s.size.0, s.size.1),
                 What::Aim => e.text = format!("{}: {}", w.mouse, w.aims[usize::from(s.circling)]),
                 What::Bind(verb) => {
@@ -467,7 +535,7 @@ impl Menu {
                 let sheet = self.top();
                 let left = x < screen.0 / 1920.0 * WIDTH * 0.54 * sheet.wide;
                 match sheet.chosen.map(|c| &sheet.entries[c].what) {
-                    Some(What::Volume(_) | What::Size) => self.press(Press::Side(if left { -1 } else { 1 }), art, screen),
+                    Some(What::Volume(_) | What::Size | What::Fresh) => self.press(Press::Side(if left { -1 } else { 1 }), art, screen),
                     Some(_) => self.press(Press::Confirm, art, screen),
                     None => None,
                 }
@@ -481,7 +549,11 @@ impl Menu {
                         let (at, count) = (self.sizes.iter().position(|s| *s == self.settings.size), self.sizes.len() as i32);
                         self.settings.size = self.sizes[at.map_or(0, |i| (i as i32 + by.signum()).rem_euclid(count)) as usize];
                     }
-                    Some(What::Subtitles | What::Full | What::Aim) => return self.press(Press::Confirm, art, screen),
+                    Some(What::Fresh) => {
+                        let count = if self.settings.finished { 3 } else { 2 };
+                        self.fresh = [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard][(self.fresh as i32 + by.signum()).rem_euclid(count) as usize];
+                    }
+                    Some(What::Subtitles | What::Full | What::Aim | What::Sync | What::Hardness) => return self.press(Press::Confirm, art, screen),
                     _ => return None,
                 }
                 self.changed();
@@ -503,7 +575,7 @@ impl Menu {
                 let sheet = self.top();
                 match sheet.chosen.map(|c| sheet.entries[c].what.clone())? {
                     What::Bar | What::Volume(_) => None,
-                    What::Size => self.press(Press::Side(1), art, screen),
+                    What::Size | What::Fresh => self.press(Press::Side(1), art, screen),
                     What::Back => self.press(Press::Back, art, screen),
                     What::Go(page) => {
                         noise::flat("UI_Menu_Click");
@@ -514,6 +586,9 @@ impl Menu {
                         None
                     }
                     What::Do(act) => {
+                        if let Act::New(slot) = act {
+                            self.settings.hardness[(slot as usize - 1).min(2)] = self.fresh;
+                        }
                         noise::flat(if matches!(act, Act::New(_) | Act::Open(..)) { "UI_Menu_StartGame" } else { "UI_Menu_Click" });
                         Some(act)
                     }
@@ -524,6 +599,21 @@ impl Menu {
                     }
                     What::Full => {
                         self.settings.full = !self.settings.full;
+                        self.changed();
+                        None
+                    }
+                    What::Sync => {
+                        self.settings.vsync = !self.settings.vsync;
+                        self.changed();
+                        None
+                    }
+                    What::Hardness => {
+                        // « Olympian » ne se quitte pas.
+                        self.settings.hardness[(self.slot as usize - 1).min(2)] = match self.grade() {
+                            Difficulty::Hard => return None,
+                            Difficulty::Easy => Difficulty::Medium,
+                            Difficulty::Medium => Difficulty::Easy,
+                        };
                         self.changed();
                         None
                     }
@@ -550,7 +640,8 @@ impl Menu {
     fn open(&mut self, page: Page) {
         let mut sheet = self.sheet(page);
         // Au clavier, la première ligne est choisie d'avance.
-        sheet.chosen = Some(0).filter(|_| self.aim.is_none());
+        let first = if sheet.page == Page::NewSlot { 2 } else { 0 };
+        sheet.chosen = Some(first).filter(|_| self.aim.is_none());
         self.sheets.push(sheet);
     }
 
@@ -669,7 +760,27 @@ impl Menu {
             p.block(self.words.team, (middle, height / 2.0), None);
         } else if let Some(saved) = sheet.chosen.and_then(|c| sheet.entries[c].saved.as_ref()) {
             let lines = [self.place(&saved.level), ago(saved.when, self.words)];
-            p.block(&lines.each_ref().map(String::as_str), (middle, height / 2.0), Some(tint));
+            let lines = lines.each_ref().map(String::as_str);
+            if let Some((w, h)) = self.sight {
+                let (wide, tall) = (860.0 * scale, 860.0 * scale * h as f32 / w as f32);
+                let (x, y) = (middle - wide / 2.0, height / 2.0 - tall / 2.0 - 70.0 * scale);
+                for (out, color) in [(9.0, tint), (6.0, BLACK), (3.0, tint)] {
+                    let out = out * scale;
+                    p.fill([x - out, y - out, wide + 2.0 * out, tall + 2.0 * out], color);
+                }
+                p.quads.push(quad(FILM, [x, y, wide, tall], [0.0, 0.0, 1.0, 1.0], screen, WHITE, Mode::Plain));
+                p.block(&lines, (middle, y + tall + 100.0 * scale), Some(tint));
+            } else {
+                p.block(&lines, (middle, height / 2.0), Some(tint));
+            }
+        }
+        let grade = match sheet.chosen.map(|c| &sheet.entries[c].what) {
+            Some(What::Hardness) => Some(self.grade()),
+            Some(What::Fresh) => Some(self.fresh),
+            _ => None,
+        };
+        if let Some(grade) = grade {
+            p.block(self.words.notes[grade as usize], (middle, height * 0.8), Some(tint));
         }
         p.quads
     }
@@ -702,7 +813,7 @@ impl Menu {
         p.text(font, &e.text, at, color);
         if !e.large && chosen {
             let (w, h) = art.size(Pic::Arrow);
-            let (half, both) = (width * scale / 2.0, matches!(e.what, What::Volume(_) | What::Size));
+            let (half, both) = (width * scale / 2.0, matches!(e.what, What::Volume(_) | What::Size | What::Fresh));
             let left = [x - half - w * scale - 10.0, y - h / 2.0 * scale, w * scale, h * scale];
             p.turned(Pic::Arrow, left, tint, both);
             if both {
@@ -891,17 +1002,23 @@ mod tests {
         menu.open(Page::Options);
         menu.sizes = vec![(1280, 720), (1920, 1080)];
         let rows = menu.rows(&art, SCREEN);
-        menu.press(Press::Click(rows[3].0 - 30.0, rows[3].1), &art, SCREEN);
-        menu.press(Press::Click(rows[5].0, rows[5].1), &art, SCREEN);
-        // Hors du bandeau ou sur un trait, rien n'est choisi.
-        menu.press(Press::Click(1500.0, rows[5].1), &art, SCREEN);
+        menu.press(Press::Click(rows[4].0 - 30.0, rows[4].1), &art, SCREEN);
         menu.press(Press::Click(rows[6].0, rows[6].1), &art, SCREEN);
-        menu.press(Press::Click(rows[7].0 + 30.0, rows[7].1), &art, SCREEN);
+        // Hors du bandeau ou sur un trait, rien n'est choisi.
+        menu.press(Press::Click(1500.0, rows[6].1), &art, SCREEN);
+        menu.press(Press::Click(rows[7].0, rows[7].1), &art, SCREEN);
+        menu.press(Press::Click(rows[8].0 + 30.0, rows[8].1), &art, SCREEN);
         assert_eq!(menu.settings, Settings { volumes: [100, 90, 100], subtitles: true, size: (1920, 1080), ..Settings::default() });
-        assert_eq!(menu.press(Press::Click(rows[9].0, rows[9].1), &art, SCREEN), Some(Act::Apply));
+        assert_eq!(menu.press(Press::Click(rows[11].0, rows[11].1), &art, SCREEN), Some(Act::Apply));
         assert_eq!(Settings::read(&menu.settings.write()), menu.settings);
         assert_eq!(Settings::read("musique 250\nvoix ?\nautre 3\nfenetre 0x5\ntouche Jump\nbouton ?"), Settings::default());
-        assert_eq!(texts(&menu)[2], "Music:  90%");
+        assert_eq!(texts(&menu)[3], "Music:  90%");
+        // La difficulté de cette partie change d'un clic ; « Olympian » reste.
+        menu.press(Press::Click(rows[1].0, rows[1].1), &art, SCREEN);
+        assert_eq!((menu.settings.hardness[0], texts(&menu)[1]), (Difficulty::Easy, "Difficulty: Warrior"));
+        menu.settings.hardness[0] = Difficulty::Hard;
+        menu.press(Press::Click(rows[1].0, rows[1].1), &art, SCREEN);
+        assert_eq!(Settings::read(&menu.settings.write()).hardness[0], Difficulty::Hard);
     }
 
     #[test]
@@ -910,8 +1027,7 @@ mod tests {
         use sdl3::gamepad::Button;
         let (art, mut menu) = (art(), Menu::new(None, 1, true, HashMap::new(), Settings::default()));
         menu.open(Page::Section(Section::Movement));
-        menu.press(Press::Step(-1), &art, SCREEN);
-        menu.press(Press::Step(-1), &art, SCREEN);
+        (0..3).for_each(|_| _ = menu.press(Press::Step(-1), &art, SCREEN));
         menu.press(Press::Confirm, &art, SCREEN);
         assert!(menu.waiting() && texts(&menu)[4] == "Jump: ...");
         // Un bouton de manette ne répond pas pour le clavier ; renoncer garde l'ancienne.
@@ -925,6 +1041,6 @@ mod tests {
         assert_eq!(Settings::read(&menu.settings.write()), menu.settings);
         // Manette en main, la page n'a plus que le saut.
         menu.grasp(true);
-        assert_eq!(texts(&menu), ["Jump: A", "Back"]);
+        assert_eq!(texts(&menu), ["Jump: A", "Roll: B", "Back"]);
     }
 }

@@ -131,6 +131,8 @@ pub struct Traits {
     pub reforms: Option<(f32, f32)>,
     /// ShadeDie : mort, il se dissipe.
     pub fades: bool,
+    /// AIRollProb, AIRollStateProb et NoRolling : chance, toutes les deux secondes, de passer derrière le joueur en roulant.
+    pub rolls: f32,
     /// Il ne court jamais.
     pub walks: bool,
     /// IgnoreWater, et IgnorePoison.
@@ -196,6 +198,7 @@ impl Default for Traits {
             keeps_weapon: false,
             reforms: None,
             fades: false,
+            rolls: 0.0,
             walks: false,
             dry: false,
             aquatic: false,
@@ -267,7 +270,8 @@ fn invalid(message: String) -> io::Error {
 }
 
 /// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
-const TRAITS: [&str; 71] = [
+const TRAITS: [&str; 74] = [
+    "AIRollProb", "AIRollStateProb", "NoRolling",
     "AISearchTime",
     "Wings",
     "NoCombatAreaMusic",    "SoundClass", "DialogSoundClass", "NextPainSound", "HitType", "NoHitDrums",
@@ -528,6 +532,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         drops: field("ItemDrop").filter(|d| !d.is_empty()).map(str::to_string).into_iter().chain(drops.unwrap_or_default()).collect(),
         reforms: flag("Reform").then(|| (number("ReformTime").unwrap_or(7.5), number("ReformDistance").unwrap_or(0.0))),
         fades: flag("ShadeDie") || flag("NymphDie"),
+        rolls: if flag("NoRolling") { 0.0 } else { number("AIRollStateProb").filter(|p| *p != 0.0).or(number("AIRollProb")).unwrap_or(0.0) },
         walks,
         dry: flag("IgnoreWater"),
         aquatic: flag("WaterOnly") || kind.as_deref() == Some("FISH"),

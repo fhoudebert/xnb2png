@@ -323,7 +323,7 @@ impl Gpu {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format: self.format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
                         texture_binding_view_dimension: None,
@@ -350,7 +350,12 @@ impl Gpu {
         buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("lecture du tampon"));
         self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("attente du GPU");
         let data = buffer.slice(..).get_mapped_range().expect("tampon non projeté");
-        data.chunks(row as usize).flat_map(|l| l[..width as usize * 4].to_vec()).collect()
+        let mut pixels: Vec<u8> = data.chunks(row as usize).flat_map(|l| l[..width as usize * 4].to_vec()).collect();
+        if self.format == wgpu::TextureFormat::Bgra8Unorm {
+            // La fenêtre range souvent le bleu avant le rouge.
+            pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+        }
+        pixels
     }
 }
 

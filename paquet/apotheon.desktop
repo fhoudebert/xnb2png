@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Apotheon
+Comment=Private port of Apotheon to Linux
+Comment[fr]=Portage privé d'Apotheon sous Linux
+Exec=apotheon
+Icon=apotheon
+Categories=Game;ActionGame;
+Keywords=greek;mythology;gods;
+StartupWMClass=apotheon
+Terminal=false

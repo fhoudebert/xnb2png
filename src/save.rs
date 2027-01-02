@@ -299,6 +299,11 @@ impl Shelf {
         Some(Shelf::new(data.join("apotheon-rust")))
     }
 
+    /// Où elles sont rangées.
+    pub fn place(&self) -> &Path {
+        &self.dir
+    }
+
     /// Emplacement de campagne : le premier est le dossier lui-même, pour les parties d'avant les emplacements.
     pub fn slot(&self, n: u32) -> Shelf {
         Shelf::new(if n <= 1 { self.dir.clone() } else { self.dir.join(format!("emplacement{n}")) })
@@ -351,6 +356,8 @@ impl Shelf {
         fs::write(&draft, save.write())?;
         fs::File::open(&draft)?.sync_all()?;
         fs::rename(&draft, &path)?;
+        // L'image de l'ancienne partie ne montre plus celle-ci.
+        _ = fs::remove_file(path.with_extension("png"));
         Ok(path)
     }
 

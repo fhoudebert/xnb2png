@@ -68,7 +68,28 @@ pub struct Input {
     pub swipe: f32,
     /// La touche d'attaque ou de lancer est tenue.
     pub hold: bool,
+    /// Rouler, tant que la touche est tenue.
+    pub roll: bool,
+    /// HoldJump : relâcher la touche de saut l'écourte.
+    pub short_hops: bool,
 }
+
+/// RollLeftTime et RollRightTime : une roulade, ou une brasse lancée dans l'eau.
+#[derive(Clone, Copy)]
+struct Tumble {
+    until: f32,
+    /// Direction : l'horizontale à terre, n'importe laquelle dans l'eau.
+    way: Vec2,
+    wet: bool,
+}
+
+/// Durée d'une roulade, de la brasse lancée, et répit entre deux (NextRoll).
+const TUMBLE: f32 = 0.6;
+const DASH: f32 = 0.4;
+const TUMBLE_EVERY: f32 = 1.0;
+/// Maxspeed_Roll et ForceMultiply_Roll.
+pub const MAX_TUMBLE: f32 = 19.0;
+pub const TUMBLE_FORCE: f32 = 3.0;
 
 /// Le joueur changé en bête.
 struct Guise<'a> {
@@ -165,6 +186,14 @@ pub struct Play<'a> {
     pose: Option<(&'static str, f32)>,
     /// Poussée reçue, appliquée au pas suivant.
     pub push: (f32, f32),
+    tumble: Option<Tumble>,
+    next_tumble: f32,
+    /// JumpRolls : il a déjà roulé en l'air depuis qu'il a quitté le sol.
+    air_tumbled: bool,
+    /// Attaque demandée pendant la roulade, qui part à son terme.
+    eager: bool,
+    /// PosiedonSymbol : une roulade en l'air le relance.
+    pub tide_blessed: bool,
 }
 
 impl<'a> Play<'a> {
@@ -211,7 +240,7 @@ impl<'a> Play<'a> {
             forced_until: 0.0,
             under_ceiling: false,
             pace: 1.0,
-            fighter: Fighter::new(hero.moves(), hero.traits()),
+            fighter: { let mut f = Fighter::new(hero.moves(), hero.traits()); f.hero = true; f },
             stance,
             attack_held: false,
             held: None,
@@ -222,8 +251,14 @@ impl<'a> Play<'a> {
             placing: None,
             gear: Equipment::default(),
             wear: 0.0,
-            push: (0.0, 0.0),            rising: None,
+            push: (0.0, 0.0),
+            rising: None,
             pose: None,
+            tumble: None,
+            next_tumble: 0.0,
+            air_tumbled: false,
+            eager: false,
+            tide_blessed: false,
         })
     }
 
@@ -247,8 +282,65 @@ impl<'a> Play<'a> {
         if !self.on_ground {
             return if y < -20.0 && self.wall == 0.0 { 50.0 } else { 0.0 };
         }
-        let steps = if x.abs() > 8.0 && !self.body.crouched { 23.0 * x.abs() / 15.0 } else { 0.0 };
+        let steps = if x.abs() > 8.0 && (!self.body.crouched || self.tumbling()) { 23.0 * x.abs() / 15.0 } else { 0.0 };
         if self.fighter.striking { steps.max(20.0) } else { steps }
+    }
+
+    /// Il roule, à terre ou en l'air.
+    pub fn tumbling(&self) -> bool {
+        self.tumble.is_some_and(|t| !t.wet)
+    }
+
+    /// RollLeft et RollRight : part en roulade du côté demandé, sinon devant soi.
+    fn roll(&mut self, input: Input) {
+        if let Some(t) = self.tumble.filter(|t| t.until <= self.time) {
+            self.tumble = None;
+            if !t.wet {
+                self.body.velocity.0 = self.body.velocity.0.clamp(-MAX_RUN, MAX_RUN);
+            }
+        }
+        if self.on_ground || self.wall != 0.0 {
+            self.air_tumbled = false;
+        }
+        let free = self.tumble.is_none() && self.next_tumble < self.time && self.fighter.nimble() && !input.shield && self.placing.is_none();
+        if !input.roll || !free {
+            return;
+        }
+        let side = |less: bool, more: bool| f32::from(u8::from(more)) - f32::from(u8::from(less));
+        let ahead = if self.facing_left { -1.0 } else { 1.0 };
+        let way = (side(input.left, input.right), side(input.up || input.jump_held, input.down));
+        let deep = self.swimming && self.wall == 0.0;
+        let aloft = !self.on_ground && !deep;
+        if aloft && (!self.tide_blessed || self.air_tumbled || self.wall != 0.0) {
+            return;
+        }
+        if way.0 != 0.0 && self.target.is_none() {
+            self.facing_left = way.0 < 0.0;
+        }
+        self.next_tumble = self.time + TUMBLE_EVERY;
+        self.fighter.drop_guard();
+        if deep {
+            let to = self.target.map_or((ahead, 0.0), |t| (t.0 - self.body.position.0, t.1 - self.body.position.1));
+            let way = if way == (0.0, 0.0) { to } else { way };
+            let long = way.0.hypot(way.1).max(0.1);
+            self.tumble = Some(Tumble { until: self.time + DASH, way: (way.0 / long, way.1 / long), wet: true });
+            noise::cue("FX_Swimming_Dash", self.body.position);
+            return;
+        }
+        let along = if way.0 == 0.0 { ahead } else { way.0 };
+        self.tumble = Some(Tumble { until: self.time + TUMBLE, way: (along, 0.0), wet: false });
+        if aloft {
+            // JumpRollTest : un second élan, là où on le dirige.
+            self.air_tumbled = true;
+            self.body.velocity.1 = 0.0;
+            self.push.0 += way.0 * FORCE * JUMP * 0.3;
+            self.push.1 -= if input.down { 0.0 } else { FORCE * JUMP };
+            self.next_jump = self.time + 0.3;
+            self.fighter.leap(Surface::default());
+        } else {
+            self.fighter.douse();
+            noise::cue("Movement_Roll", self.body.position);
+        }
     }
 
     pub fn on_wall(&self) -> bool {
@@ -279,6 +371,9 @@ impl<'a> Play<'a> {
             self.facing_left = way.0 < 0.0;
         }
         water::swim(&mut self.body, deep, way, FORCE, self.size);
+        if let Some(t) = self.tumble.filter(|t| t.wet) {
+            self.body.force = (self.body.force.0 + t.way.0 * FORCE * TUMBLE_FORCE, self.body.force.1 + t.way.1 * FORCE * TUMBLE_FORCE);
+        }
         self.body.crouched = false;
         self.body.intent = Intent { up: input.up, down: input.down, airborne: true, ..self.body.intent };
         true
@@ -325,10 +420,17 @@ impl<'a> Play<'a> {
             self.forced_until = self.time + 0.25;
         }
         let forced = self.forced_until > self.time;
-        let crouching = self.on_ground && (input.down || forced);
+        let tumble = self.tumble.filter(|t| !t.wet).map(|t| t.way.0);
+        if tumble.is_some() {
+            (input.left, input.right) = (false, false);
+        }
+        let crouching = self.on_ground && (input.down || forced) || tumble.is_some();
         let v = self.body.velocity;
         let mut force = (0.0_f32, 0.0_f32);
         let mut sprinting = false;
+        if let Some(way) = tumble.filter(|way| self.on_ground && v.0 * way < MAX_TUMBLE) {
+            force.0 = way * FORCE * TUMBLE_FORCE;
+        }
         for (held, dir) in [(input.left, -1.0_f32), (input.right, 1.0)] {
             if !held {
                 continue;
@@ -374,6 +476,9 @@ impl<'a> Play<'a> {
             } else if !self.on_ground && !self.jumping_down && v.1 < MAX_DOWN {
                 force.1 += FORCE * DOWN;
             }
+        }
+        if input.short_hops && !self.on_ground && !input.jump_held && self.next_jump > self.time && self.next_tumble < self.time && v.1 < 0.0 {
+            self.body.velocity.1 *= 0.85;
         }
         // AllowJump reste vrai 0,2 s après avoir quitté le sol ou le mur.
         if input.jump && !forced && !self.jumping_down && self.time - self.last_ground <= 0.2 && self.next_jump < self.time {
@@ -697,6 +802,7 @@ impl<'a> Play<'a> {
         if self.fighter.aiming().is_some() && input.target.is_none() {
             (input.up, input.down) = (false, false);
         }
+        self.roll(input);
         if !self.swim(input) {
             self.movement(solids, input);
         }
@@ -814,6 +920,15 @@ impl<'a> Play<'a> {
             let stroke = if !fast { "swimming-idle" } else if x.abs() > 1.0 && (x < 0.0) != self.facing_left { "swimming-back" } else { "swimming-forward" };
             next = self.hero.animation(stroke).unwrap_or(next);
         }
+        if let Some(t) = self.tumble {
+            let back = t.way.0 != 0.0 && (t.way.0 < 0.0) != self.facing_left;
+            let pose = match (t.wet, back) {
+                (true, false) => self.hero.animation("flying-dash"),
+                (true, true) => self.hero.animation("flying-dashback"),
+                (false, _) => self.hero.moves().styled(if back { "rollback" } else { "roll" }, style),
+            };
+            (next, self.pace) = (pose.unwrap_or(next), 1.0);
+        }
         if let Some(fall) = self.fighter.choose_fall(self.body.position, self.facing_left, solids).and_then(|fall| self.hero.animation(fall)) {
             (next, self.pace) = (fall, 1.0);
         }
@@ -859,7 +974,11 @@ impl<'a> Play<'a> {
     }
 
     fn upper_body(&mut self, solids: &[Solid], input: Input) {
-        let pressed = input.attack && !self.attack_held;
+        // On ne frappe pas en roulant ; le coup demandé part à la fin.
+        let tumbling = self.tumble.is_some();
+        let asked = (input.attack && !self.attack_held) || std::mem::take(&mut self.eager);
+        self.eager = asked && tumbling;
+        let pressed = asked && !tumbling;
         let places = self.gear.places.is_some();
         if pressed && places && self.held.is_some() && self.on_ground && !self.fighter.busy() && !self.fighter.shaken() && self.placing.is_none() {
             self.placing = Some((0.0, false));
@@ -873,11 +992,11 @@ impl<'a> Play<'a> {
         let wants = Wants {
             // Un arc ou une bombe ne frappent pas : attaquer, c'est tirer.
             attack: pressed && !ranged && !self.gear.tool && !places,
-            throw: (input.throw || (pressed && ranged)) && self.held.is_some(),
+            throw: ((input.throw && !tumbling) || (pressed && ranged)) && self.held.is_some(),
             hold: input.hold,
             aim: look,
-            look: look.filter(|_| self.wall == 0.0),
-            shield: input.shield,
+            look: look.filter(|_| self.wall == 0.0 && !tumbling),
+            shield: input.shield && !tumbling,
             up: if self.target.is_some() { input.swipe < -1.0 } else { input.up || (eyes.is_some() && input.swipe < -1.0) },
             down: if self.target.is_some() { input.swipe > 1.0 } else { input.down || (eyes.is_some() && input.swipe > 1.0) },
             climbing: self.wall != 0.0,
