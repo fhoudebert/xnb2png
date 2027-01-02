@@ -145,9 +145,21 @@ portes, vases brisés, mort d’un personnage ou de toute sa troupe, et dialogue
 Les objectifs de Settings/Objectives.xml s’affichent quand on les reçoit ou les accomplit ; le carnet (N) les garde, avec
 les billets ramassés. Exemple : le billet de Forest-hunterhouse fait paraître les trois bêtes légendaires dans Forest ;
 la nymphe de Forest y appelle le loup géant.
-Absents : scénarios écrits en C# pour un niveau (Village.cs, Agora.cs, Ares.cs...) et donc la suite de quêtes qui en
-dépendent, personnages qui marchent vers un but (GoToObjectID), combats entre personnages, apparitions en série (Spawner), zones de caméra et de musique. Un garde qu’une
+Absents : la plupart des scénarios écrits en C# pour un niveau (Agora.cs, Hades.cs...) et donc la suite de quêtes qui en
+dépendent, combats entre personnages, apparitions en série (Spawner), zones de caméra et de musique. Un garde qu’une
 zone d’alarme fait réagir est aussitôt hostile. On tire un levier sans attendre.
+
+## Personnages en marche et scénarios du village
+src/errands.rs reprend les buts que l’histoire donne aux personnages (StateBehavoir), ceux qui accompagnent le joueur et
+les promeneurs : ils suivent les points de passage, sautent, prennent escaliers et échelles, puis quittent le niveau ou
+déclenchent la suite. Un personnage coincé loin du joueur est porté à son but, pour que l’histoire ne l’attende pas.
+`stage_village` (src/bin/level.rs) reprend Village.cs, VillageAct2.cs, VillageAct3.cs et une partie d’OlympusGates.cs :
+leçons du début, Héra, dieux peints qui paraissent pendant qu’elle parle, montée vers l’Olympe, passages entre les portes
+de l’Olympe et le village. Ouvrir le carnet (N) tient lieu de carte pour la leçon qui le demande. Un symbole de dieu
+emporte aussi le joueur vers l’Agora ou l’Acropole, comme dans le jeu.
+Écarts : Zeus ne foudroie pas vraiment le joueur, l’écran s’assombrit et l’on se retrouve au village ; la chute du ciel
+qui suit n’est pas jouée. Absents : village-end et village-zeus, paroles lancées au passage (Gestures), fuite des
+personnages effrayés, leçons de la roulade et du regard.
 
 ## Monte-charge, plateformes et roues
 src/movers.rs reprend les mobiles des niveaux : E monte ou descend un monte-charge (Ares), qui rejoint de lui-même
@@ -171,7 +183,7 @@ répliques jusqu’au prochain choix. Les marchands saluent avant d’ouvrir leu
 offrent leurs cadeaux. Les symboles des dieux vont au carnet (N), sans leurs pouvoirs.
 Écarts : DialoguePlayer (DLL absente) est réécrit, l’allure du texte est donc un choix ; un geste reprend toujours à sa
 première image. Absents : voix, amendes des gardes, conversations entre personnages, boussole de bateau,
-et ce que seuls les scénarios déclenchent (Zeus, Héra au village...).
+et ce que seuls les scénarios pas encore repris déclenchent.
 
 ## Mémoire des niveaux
 src/memory.rs reprend Engine.SaveLevel : portes ouvertes, serrures crochetées, coffres, murs et caisses brisés, objets
@@ -193,7 +205,7 @@ Les événements qui demandent une sauvegarde l’obtiennent, une fois le combat
 Absents : menu des parties, vignettes.
 
 ## Reste à faire
-Géants, poissons, chevaux à monter, reste de l’IA (qui pourra suivre les points de passage), éclats des objets cassés, cordes, scénarios propres à chaque niveau, bateaux, brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Géants, poissons, chevaux à monter, reste de l’IA de combat, éclats des objets cassés, cordes, autres scénarios de niveau, bateaux, brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,

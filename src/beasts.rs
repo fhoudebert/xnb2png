@@ -197,7 +197,7 @@ impl Beast {
     }
 
     fn walker(&self) -> Walker {
-        Walker { flies: self.kind == Kind::Bird, jumps: self.wild.auto_jump }
+        Walker { flies: self.kind == Kind::Bird, jumps: self.wild.auto_jump, climbs: false }
     }
 
     /// AI.Hear et CheckForCharacters.

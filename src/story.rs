@@ -4,6 +4,7 @@
 //! les objets dont l'étiquette (Tag) est ce mot, puis fait avancer les objectifs qui l'attendent. Ce module
 //! ne connaît ni le décor ni les personnages : il rend des effets (`Deed`) que le jeu applique.
 use crate::character::find;
+use crate::errands::{Errand, Follow};
 use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -103,6 +104,7 @@ impl Event {
         if flag(node, "RemoveOtherClassCharacters") {
             deeds.push(Deed::Alone(0));
         }
+        deeds.extend(text(node, "SetCustomAnimation").map(|name| Deed::Pose(0, name)));
         if flag(node, "SaveGame") {
             deeds.push(Deed::Save);
         }
@@ -118,6 +120,11 @@ impl Event {
             level_off: text(node, "TurnOffTriggers"),
             world_off: text(node, "TurnOffWorldTriggers"),
         }
+    }
+
+    /// Ses déclencheurs sont-ils déjà connus ? Il ne se reproduit pas, alors.
+    pub fn is_past(&self, holds: impl Fn(&str) -> bool) -> bool {
+        self.level.as_deref().is_some_and(holds)
     }
 
     /// Il ne change rien ici : musique, ralenti...
@@ -141,6 +148,8 @@ pub enum Deed {
     Light(String, bool),
     /// Ce personnage reste seul de sa classe.
     Alone(i32),
+    /// SetCustomAnimation : ce personnage fait ce geste.
+    Pose(i32, String),
     /// RemoveFromInventoryOnTrigger : ces objets quittent le sac.
     Forfeit(String),
     /// Cet objet aussi.
@@ -262,6 +271,9 @@ pub struct Part {
     pub last_death: Option<Event>,
     pub death: Option<Event>,
     pub talks: Vec<Talk>,
+    /// Où il va, et quand il accompagne le joueur.
+    pub errands: Vec<Errand>,
+    pub follows: Vec<Follow>,
 }
 
 impl Part {
@@ -276,6 +288,9 @@ impl Part {
         let event = |name| child(root, name).map(Event::read).filter(|e| !e.is_idle());
         self.last_death = self.last_death.take().or_else(|| event("EventOnDeath"));
         self.death = self.death.take().or_else(|| event("EventOnSelfDeath"));
+        if self.errands.is_empty() {
+            self.errands = Errand::list(root);
+        }
         if self.talks.is_empty() {
             // Dans l'ordre de la fiche : le dernier possible l'emporte.
             self.talks = root.descendants().filter(|n| n.has_tag_name("DialogType")).filter_map(Talk::read).collect();
@@ -293,6 +308,8 @@ pub struct Cue {
     pub broken: Option<Event>,
     /// RemoveFromInventoryOnTrigger.
     pub forfeit: Option<String>,
+    /// DivineRiseMap et DivineRiseTag : où cet objet emporte celui qui le prend.
+    pub rise: Option<(String, String)>,
 }
 
 impl Cue {
@@ -310,6 +327,7 @@ impl Cue {
             cue.unlocked = cue.unlocked.or_else(|| event("UnlockedEvent"));
             cue.broken = cue.broken.or_else(|| event("BrokenEvent"));
             cue.forfeit = cue.forfeit.or_else(|| text(root, "RemoveFromInventoryOnTrigger"));
+            cue.rise = cue.rise.or_else(|| Some((text(root, "DivineRiseMap")?, text(root, "DivineRiseTag").unwrap_or_default())));
             next = text(root, "BaseFile").map(|b| b.replace("\\\\", "/").replace('\\', "/"));
         }
         cue
@@ -494,6 +512,7 @@ impl Story {
         self.deeds.extend(event.messages.iter().cloned().map(Deed::Say));
         self.deeds.extend(event.deeds.iter().filter(|d| **d != Deed::Save).map(|d| match d {
             Deed::Alone(_) => Deed::Alone(who.unwrap_or(0)),
+            Deed::Pose(_, name) => Deed::Pose(who.unwrap_or(0), name.clone()),
             other => other.clone(),
         }));
         if let Some(words) = &event.level {
@@ -561,6 +580,7 @@ impl Story {
         // TriggerObjectives : deux conseils écrits en dur, avec la touche du portage.
         let advice = match word {
             "CraftNow" => "Press C to craft useful items.",
+            "MapTutorial" if !self.local.contains(word) => "Press N to view objectives",
             "craft-bombs" => "Craft Greek Fire to break open cracked wall",
             _ => return,
         };

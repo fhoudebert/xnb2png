@@ -241,6 +241,18 @@ struct Veil {
     away: Option<(Vec<Piece>, Vec<Item>, Vec<Chest>)>,
 }
 
+/// Voile noir des leçons (FADE_OUT), qui bat tant que le joueur n'a pas fait ce qu'elles montrent.
+struct Pulse {
+    id: i32,
+    tag: String,
+    /// Centre, en unités.
+    at: Vec2,
+    on: bool,
+    /// Noirceur, de 0 à 255, et s'il s'assombrit.
+    dark: i32,
+    rising: bool,
+}
+
 /// Ce que l'on note d'une charge en lisant le niveau.
 #[derive(Clone, Copy, Default)]
 struct Rider {
@@ -309,6 +321,11 @@ pub struct Level {
     pub rigs: Vec<Rig>,
     loads: Vec<Vec<Load>>,
     pub stops: Vec<Stop>,
+    pulses: Vec<Pulse>,
+    /// Place de ce que désigne une étiquette ou un identifiant, en unités.
+    places: HashMap<String, Vec2>,
+    /// Brosses qui portent une étiquette, leur couleur d'origine et ce qui en paraît.
+    painted: HashMap<String, Vec<(i32, [f32; 4], f32)>>,
     /// Objets qu'un scénario a retirés, pour un temps peut-être.
     hidden: HashSet<i32>,
     /// Personnages déplacés par un mobile : identifiant, position (unités) et angle ajouté.
@@ -345,15 +362,15 @@ pub struct Camera {
     pub zoom: f32,
 }
 
-fn child<'a>(node: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
+pub(crate) fn child<'a>(node: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
     node.children().find(|c| c.has_tag_name(name))
 }
 
-fn text<'a>(node: Node<'a, 'a>, name: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(node: Node<'a, 'a>, name: &str) -> Option<&'a str> {
     child(node, name)?.text()
 }
 
-fn number(node: Node, name: &str) -> f32 {
+pub(crate) fn number(node: Node, name: &str) -> f32 {
     text(node, name).and_then(|t| t.trim().parse().ok()).unwrap_or(0.0)
 }
 
@@ -504,6 +521,9 @@ struct Parser<'a> {
     stops: Vec<Stop>,
     /// Tout ce qu'un mobile entraîne : solides, place et allure.
     riders: HashMap<i32, Rider>,
+    pulses: Vec<Pulse>,
+    places: HashMap<String, Vec2>,
+    painted: HashMap<String, Vec<(i32, [f32; 4], f32)>>,
 }
 
 impl Parser<'_> {
@@ -571,7 +591,7 @@ impl Parser<'_> {
             .unwrap_or([1.0; 4]);
         Some(Piece {
             // Seules celles qu'un mobile entraîne ont besoin d'être retrouvées.
-            id: text(e, "ID").and_then(|t| t.parse().ok()).filter(|id| self.riders.contains_key(id)).unwrap_or(0),
+            id: text(e, "ID").and_then(|t| t.parse().ok()).filter(|id| self.riders.contains_key(id) || text(e, "Tag").is_some_and(|t| !t.trim().is_empty())).unwrap_or(0),
             layer,
             texture: texture.replace('\\', "/"),
             position,
@@ -976,6 +996,9 @@ impl Level {
             cargo: Vec::new(),
             stops: Vec::new(),
             riders: HashMap::new(),
+            pulses: Vec::new(),
+            places: HashMap::new(),
+            painted: HashMap::new(),
             skipped: HashMap::new(),
         };
 
@@ -985,6 +1008,11 @@ impl Level {
         let entities = child(root, "Entities").into_iter().flat_map(|e| e.children());
         let entities: Vec<Node> = entities.filter(|e| e.has_tag_name("Entity")).collect();
         for e in entities.iter().filter(|e| text(**e, "Classfile").is_some()) {
+            if let Some(at) = child(*e, "Position").map(|p| (number(p, "X"), number(p, "Y"))) {
+                for name in ["ID", "Tag"].iter().filter_map(|n| text(*e, n)).map(str::trim).filter(|n| !n.is_empty()) {
+                    parser.places.entry(name.to_string()).or_insert(at);
+                }
+            }
             parser.rig(*e);
         }
         parser.riders = parser.cargo.iter().flatten().map(|id| (*id, Rider::default())).collect();
@@ -1047,14 +1075,22 @@ impl Level {
             };
             let position = (number(position, "X") * UNIT, number(position, "Y") * UNIT);
             let (id, solid) = (text(e, "ID").and_then(|t| t.parse::<i32>().ok()).unwrap_or(0), parser.solids.len());
+            let tag = text(e, "Tag").map(str::trim).filter(|t| !t.is_empty());
             if kind == "Brush" {
-                pieces.extend(parser.brush(e, layer, position));
+                let brush = parser.brush(e, layer, position);
+                if let (Some(tag), Some(piece)) = (tag, brush.iter().next()) {
+                    parser.painted.entry(tag.to_string()).or_default().push((piece.id, piece.color, 1.0));
+                }
+                pieces.extend(brush);
             } else {
                 if text(e, "Respawn") == Some("true") || text(e, "Reset") == Some("true") {
                     parser.fleeting.extend(text(e, "ID").and_then(|t| t.parse::<i32>().ok()));
                 }
                 if !gate.is_free() {
                     parser.veils.push(Veil { id: text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0), gate, away: None });
+                }
+                if text(e, "Classfile") == Some("Editor\\fade_out") {
+                    parser.pulses.push(Pulse { id, tag: tag.unwrap_or_default().to_string(), at: (position.0 / UNIT, position.1 / UNIT), on: text(e, "On") == Some("true"), dark: 0, rising: true });
                 }
                 let (object, send_to_back) = parser.object(e, layer, position);
                 if send_to_back {
@@ -1154,7 +1190,7 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
+        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -1333,6 +1369,7 @@ impl Level {
 
     /// TriggerObjects : les portes de cette étiquette se descellent, les lampes basculent.
     pub fn rouse(&mut self, tag: &str) {
+        self.pulses.iter_mut().filter(|p| p.tag == tag).for_each(|p| p.on = !p.on);
         for id in self.sealed(tag) {
             self.release(id, tag != "firstdoor");
         }
@@ -1359,6 +1396,7 @@ impl Level {
 
     /// ObjectSetup : un sceau dont le déclencheur est déjà connu ne tient plus.
     pub fn lift(&mut self, known: impl Fn(&str) -> bool) {
+        self.pulses.iter_mut().for_each(|p| p.on &= !known(&p.tag));
         let tags: Vec<String> = self.tags.keys().filter(|t| known(t)).cloned().collect();
         let ids: Vec<i32> = tags.iter().flat_map(|t| self.sealed(t)).collect();
         for id in ids {
@@ -1654,6 +1692,7 @@ impl Level {
         self.settle(dt);
         self.slide(dt);
         self.drive();
+        self.beat();
         for s in self.switches.iter_mut().filter(|s| s.kind == Trip::Lever) {
             let goal = if s.pulled { LEVER_TURN } else { 0.0 };
             if s.turn != goal {
@@ -1680,6 +1719,46 @@ impl Level {
             }
             displace(door, step, &mut self.solids, &mut self.pieces);
         }
+    }
+
+    /// FadeOutUpdate.
+    fn beat(&mut self) {
+        for p in &mut self.pulses {
+            let seen = self.watcher.is_some_and(|w| (w.0 - p.at.0).hypot(w.1 - p.at.1) < 20.0 && p.at.1 <= w.1 + 10.0);
+            if !p.on || !seen {
+                p.dark = (p.dark - 5).max(0);
+            } else if p.rising {
+                p.dark += 10;
+                p.rising = p.dark < 250;
+            } else {
+                p.dark = (p.dark - 10).max(0);
+                p.rising = p.dark == 0;
+            }
+            for piece in self.pieces.iter_mut().filter(|q| q.id == p.id) {
+                piece.color = [0.0, 0.0, 0.0, p.dark as f32 / 255.0];
+            }
+        }
+    }
+
+    /// Une peinture paraît ou s'efface peu à peu (FadeColor) ; `at_once` : aussitôt.
+    pub fn paint(&mut self, tag: &str, shown: bool, at_once: bool) {
+        for (id, full, seen) in self.painted.get_mut(tag).into_iter().flatten() {
+            let goal = if shown { 1.0 } else { 0.0 };
+            if *seen == goal {
+                continue;
+            }
+            let step = if at_once { 1.0 } else { 0.01 };
+            *seen += (goal - *seen).clamp(-step, step);
+            // Couleurs prémultipliées : les quatre s'effacent ensemble.
+            for piece in self.pieces.iter_mut().filter(|p| p.id == *id) {
+                piece.color = full.map(|c| c * *seen);
+            }
+        }
+    }
+
+    /// Où est ce que désigne cette étiquette, ou cet identifiant.
+    pub fn place(&self, name: &str) -> Option<Vec2> {
+        self.places.get(name).copied()
     }
 
     /// Un pas pour les mobiles, puis pour tout ce qu'ils entraînent.
