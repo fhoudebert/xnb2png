@@ -1,6 +1,7 @@
 //! Écran d'accueil et menu de pause (MenuScreen.cs, MenuEntry.cs et Start.MainMenu).
 use crate::font::{quad, Font};
 use crate::hud::load_font;
+use crate::keys::{self, Grip, Keys, Section, Verb};
 use crate::noise;
 use crate::save::{Saved, Shelf};
 use crate::scene::{Mode, Vertex};
@@ -14,6 +15,8 @@ pub type Quad = (usize, [Vertex; 6]);
 
 /// Les images du menu se numérotent à part de celles du niveau.
 pub const BASE: usize = 1 << 24;
+/// L'image de la vidéo en cours.
+pub const FILM: usize = BASE - 1;
 
 /// Tous les mots du menu : une autre langue se fera en une seule table de plus.
 pub struct Words {
@@ -45,10 +48,24 @@ pub struct Words {
     music: &'static str,
     voice: &'static str,
     subtitles: &'static str,
+    controls: &'static str,
+    /// Main, Movement, Inventory.
+    sections: [&'static str; 3],
+    mouse: &'static str,
+    /// Positional, Directional.
+    aims: [&'static str; 2],
+    reset: &'static str,
+    /// Dans l'ordre de keys::Verb.
+    verbs: [&'static str; keys::COUNT],
+    unbound: &'static str,
+    size: &'static str,
     full: &'static str,
+    apply: &'static str,
     on: &'static str,
     off: &'static str,
     pub loading: &'static str,
+    pub skip_intro: &'static str,
+    pub skip_credits: &'static str,
     moments: [&'static str; 4],
     team: &'static [&'static str],
 }
@@ -81,34 +98,54 @@ pub const ENGLISH: Words = Words {
     music: "Music",
     voice: "Voice",
     subtitles: "Ingame Subtitles",
+    controls: "Set Controls",
+    sections: ["Main", "Movement", "Inventory"],
+    mouse: "Mouse Control",
+    aims: ["Positional", "Directional"],
+    reset: "Reset All",
+    verbs: [
+        "Attack", "Shield", "Throw", "Interact", "Look Around", "Walk", "Craft", "Armor", "Journal", "Quick Save", "Quick Load", "Up", "Down", "Left", "Right", "Jump",
+        "Use Nectar", "Up Item", "Down Item", "Next Inventory", "Prev Inventory", "Select Melee", "Select Projectile", "Select Bomb/Trap", "Select Item", "Switch Offhand",
+    ],
+    unbound: "None",
+    size: "Resolution",
     full: "FullScreen",
+    apply: "Apply",
     on: "On",
     off: "Off",
     loading: "Loading...",
+    skip_intro: "Skip intro?",
+    skip_credits: "Skip credits?",
     moments: ["Just now", "minutes ago", "hours ago", "days ago"],
-    team: &["APOTHEON", "A game by Alientrap", "", "Private port to Rust and Linux,", "written to learn.", "", "The original credits are a video", "that this port does not play."],
+    team: &["APOTHEON", "A game by Alientrap", "", "Private port to Rust and Linux,", "written to learn.", "", "The original credits are a video", "missing from Content/Videos."],
 };
 
 /// Réglages gardés d'une partie à l'autre.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     /// EffectsVolume, MusicVolume et VoiceVolume, sur cent.
     pub volumes: [i32; 3],
     /// GestureText.
     pub subtitles: bool,
     pub full: bool,
+    /// La fenêtre, hors du plein écran.
+    pub size: (u32, u32),
+    /// MouseControl.Directional : la souris tourne autour du joueur au lieu de désigner un point.
+    pub circling: bool,
+    pub keys: Keys,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volumes: [100; 3], subtitles: false, full: false }
+        Settings { volumes: [100; 3], subtitles: false, full: false, size: (1280, 720), circling: false, keys: Keys::default() }
     }
 }
 
 impl Settings {
     pub fn write(&self) -> String {
         let [a, b, c] = self.volumes;
-        format!("bruits {a}\nmusique {b}\nvoix {c}\nsous-titres {}\nplein-ecran {}\n", self.subtitles, self.full)
+        let (w, h) = self.size;
+        format!("bruits {a}\nmusique {b}\nvoix {c}\nsous-titres {}\nplein-ecran {}\nfenetre {w}x{h}\nsouris-autour {}\n{}", self.subtitles, self.full, self.circling, self.keys.write())
     }
 
     /// Une ligne illisible ou inconnue laisse la valeur d'origine.
@@ -122,6 +159,13 @@ impl Settings {
                 "voix" => s.volumes[2] = volume.unwrap_or(s.volumes[2]),
                 "sous-titres" => s.subtitles = flag.unwrap_or(s.subtitles),
                 "plein-ecran" => s.full = flag.unwrap_or(s.full),
+                "souris-autour" => s.circling = flag.unwrap_or(s.circling),
+                "fenetre" => {
+                    let size = value.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+                    s.size = size.filter(|(w, h)| (320..=16384).contains(w) && (200..=16384).contains(h)).unwrap_or(s.size);
+                }
+                "touche" => s.keys.read(false, value),
+                "bouton" => s.keys.read(true, value),
                 _ => {}
             }
         }
@@ -139,6 +183,10 @@ pub enum Act {
     Open(u32, PathBuf),
     /// Enregistrer sous ce numéro.
     Save(u32),
+    /// Le générique filmé.
+    Credits,
+    /// Donner à la fenêtre sa taille.
+    Apply,
     Home,
     Quit,
 }
@@ -163,6 +211,8 @@ enum Page {
     Load(u32),
     Save,
     Options,
+    Controls,
+    Section(Section),
     Credits,
     Sure(Act),
 }
@@ -175,7 +225,11 @@ enum What {
     Back,
     Volume(usize),
     Subtitles,
+    Size,
     Full,
+    Aim,
+    Reset,
+    Bind(Verb),
 }
 
 struct Entry {
@@ -198,7 +252,7 @@ struct Sheet {
 pub struct Menu {
     sheets: Vec<Sheet>,
     /// Ouvert par-dessus la partie.
-    popup: bool,
+    pub popup: bool,
     shelf: Option<Shelf>,
     /// Emplacement de la partie en cours.
     slot: u32,
@@ -206,6 +260,14 @@ pub struct Menu {
     names: HashMap<String, String>,
     pub settings: Settings,
     words: &'static Words,
+    /// La vidéo du générique est là.
+    pub reel: bool,
+    /// Tailles de fenêtre proposées (MiscSettings.ResolutionOptions).
+    pub sizes: Vec<(u32, u32)>,
+    /// On tient la manette : elle a ses propres réglages.
+    pad: bool,
+    /// SettingKey : la prochaine touche sera celle de la ligne choisie.
+    waiting: bool,
     /// MenuBackgroundOffset et LightPosition, pour 1920 pixels de large.
     drift: f32,
     light: (f32, f32),
@@ -225,7 +287,7 @@ const SLATE: [f32; 4] = [47.0 / 255.0, 79.0 / 255.0, 79.0 / 255.0, 1.0];
 
 impl Menu {
     pub fn new(shelf: Option<Shelf>, slot: u32, popup: bool, names: HashMap<String, String>, settings: Settings) -> Menu {
-        let mut menu = Menu { sheets: vec![], popup, shelf, slot, names, settings, words: &ENGLISH, drift: 0.0, light: (960.0, 540.0), aim: None };
+        let mut menu = Menu { sheets: vec![], popup, shelf, slot, names, settings, words: &ENGLISH, reel: false, sizes: vec![], pad: false, waiting: false, drift: 0.0, light: (960.0, 540.0), aim: None };
         let first = menu.sheet(Page::Main);
         menu.sheets.push(first);
         menu
@@ -298,16 +360,28 @@ impl Menu {
                 list.extend([bar(), back(false)]);
             }
             Page::Options => {
-                (title, wide) = (Some(w.options.to_uppercase()), 1.1);
+                // 1.1 dans le jeu, où les flèches mordent sur le cadre.
+                (title, wide) = (Some(w.options.to_uppercase()), 1.25);
+                list.extend([entry(w.controls, false, What::Go(Page::Controls)), bar()]);
                 list.extend((0..3).map(|i| entry("", false, What::Volume(i))));
-                list.extend([entry("", false, What::Subtitles), bar(), entry("", false, What::Full), bar(), back(false)]);
+                list.extend([entry("", false, What::Subtitles), bar(), entry("", false, What::Size), entry("", false, What::Full), entry(w.apply, false, What::Do(Act::Apply)), bar(), back(false)]);
+            }
+            Page::Controls => {
+                (title, wide) = (Some(w.controls.to_string()), 1.3);
+                list.extend([Section::Main, Section::Movement, Section::Inventory].map(|s| entry(w.sections[s as usize], false, What::Go(Page::Section(s)))));
+                list.extend([bar(), entry("", false, What::Aim), entry(w.reset, false, What::Reset), bar(), back(false)]);
+            }
+            Page::Section(section) => {
+                (title, wide) = (Some(w.controls.to_string()), 1.4);
+                list.extend(Keys::section(*section, self.pad).map(|v| entry("", false, What::Bind(v))));
+                list.extend([bar(), back(false)]);
             }
             Page::Credits => {
                 title = Some(w.credits.to_string());
                 list.push(back(false));
             }
             Page::Sure(act) => {
-                title = Some(w.sure.to_string());
+                (title, wide) = (Some(w.sure.to_string()), 1.25);
                 list.extend([entry(w.yes, true, What::Do(act.clone())), entry(w.no, true, What::Back)]);
             }
         }
@@ -330,8 +404,14 @@ impl Menu {
     fn fill(&self, sheet: &mut Sheet) {
         let (w, s) = (self.words, &self.settings);
         let flag = |on| if on { w.on } else { w.off };
-        for e in &mut sheet.entries {
+        for (i, e) in sheet.entries.iter_mut().enumerate() {
             match e.what {
+                What::Size => e.text = format!("{}: {}x{}", w.size, s.size.0, s.size.1),
+                What::Aim => e.text = format!("{}: {}", w.mouse, w.aims[usize::from(s.circling)]),
+                What::Bind(verb) => {
+                    let grip = if self.waiting && sheet.chosen == Some(i) { "...".to_string() } else { s.keys.of(verb, self.pad).map_or_else(|| w.unbound.to_string(), Grip::label) };
+                    e.text = format!("{}: {grip}", w.verbs[verb as usize]);
+                }
                 What::Volume(i) => e.text = format!("{}:  {}%", [w.effects, w.music, w.voice][i], s.volumes[i]),
                 What::Subtitles => e.text = format!("{}: {}", w.subtitles, flag(s.subtitles)),
                 What::Full => e.text = format!("{}: {}", w.full, flag(s.full)),
@@ -387,17 +467,24 @@ impl Menu {
                 let sheet = self.top();
                 let left = x < screen.0 / 1920.0 * WIDTH * 0.54 * sheet.wide;
                 match sheet.chosen.map(|c| &sheet.entries[c].what) {
-                    Some(What::Volume(_)) => self.press(Press::Side(if left { -1 } else { 1 }), art, screen),
+                    Some(What::Volume(_) | What::Size) => self.press(Press::Side(if left { -1 } else { 1 }), art, screen),
                     Some(_) => self.press(Press::Confirm, art, screen),
                     None => None,
                 }
             }
             Press::Side(by) => {
                 let sheet = self.top();
-                if let Some(What::Volume(i)) = sheet.chosen.map(|c| &sheet.entries[c].what).cloned() {
-                    self.settings.volumes[i] = (self.settings.volumes[i] + 10 * by.signum()).clamp(0, 100);
-                    self.changed();
+                match sheet.chosen.map(|c| &sheet.entries[c].what).cloned() {
+                    Some(What::Volume(i)) => self.settings.volumes[i] = (self.settings.volumes[i] + 10 * by.signum()).clamp(0, 100),
+                    Some(What::Size) if !self.sizes.is_empty() => {
+                        // Une fenêtre retaillée à la main repart de la première.
+                        let (at, count) = (self.sizes.iter().position(|s| *s == self.settings.size), self.sizes.len() as i32);
+                        self.settings.size = self.sizes[at.map_or(0, |i| (i as i32 + by.signum()).rem_euclid(count)) as usize];
+                    }
+                    Some(What::Subtitles | What::Full | What::Aim) => return self.press(Press::Confirm, art, screen),
+                    _ => return None,
                 }
+                self.changed();
                 None
             }
             Press::Back => {
@@ -416,9 +503,13 @@ impl Menu {
                 let sheet = self.top();
                 match sheet.chosen.map(|c| sheet.entries[c].what.clone())? {
                     What::Bar | What::Volume(_) => None,
+                    What::Size => self.press(Press::Side(1), art, screen),
                     What::Back => self.press(Press::Back, art, screen),
                     What::Go(page) => {
                         noise::flat("UI_Menu_Click");
+                        if page == Page::Credits && self.reel {
+                            return Some(Act::Credits);
+                        }
                         self.open(page);
                         None
                     }
@@ -436,6 +527,21 @@ impl Menu {
                         self.changed();
                         None
                     }
+                    What::Aim => {
+                        self.settings.circling = !self.settings.circling;
+                        self.changed();
+                        None
+                    }
+                    What::Reset => {
+                        self.settings.keys = Keys::default();
+                        self.changed();
+                        None
+                    }
+                    What::Bind(_) => {
+                        self.waiting = true;
+                        self.changed();
+                        None
+                    }
                 }
             }
         }
@@ -450,6 +556,40 @@ impl Menu {
 
     fn changed(&mut self) {
         noise::flat("UI_Menu_Change");
+        self.refill();
+    }
+
+    /// Attend-on une touche ? Elle va alors à `take`, non à `press`.
+    pub fn waiting(&self) -> bool {
+        self.waiting
+    }
+
+    /// WaitForKey : la prise choisie, ou rien si l'on renonce. Une prise de l'autre main ne compte pas.
+    pub fn take(&mut self, grip: Option<Grip>) {
+        if grip.is_some_and(|g| matches!(g, Grip::Pad(_)) != self.pad) {
+            return;
+        }
+        self.waiting = false;
+        let sheet = self.top();
+        if let (Some(What::Bind(verb)), Some(grip)) = (sheet.chosen.map(|c| sheet.entries[c].what.clone()), grip) {
+            self.settings.keys.bind(verb, grip);
+        }
+        self.changed();
+    }
+
+    /// Le joueur vient de prendre la manette, ou de la poser.
+    pub fn grasp(&mut self, pad: bool) {
+        if self.pad == pad || self.waiting {
+            return;
+        }
+        self.pad = pad;
+        if let Some(page @ Page::Section(_)) = self.sheets.last().map(|s| s.page.clone()) {
+            self.sheets.pop();
+            self.open(page);
+        }
+    }
+
+    fn refill(&mut self) {
         let mut sheets = std::mem::take(&mut self.sheets);
         sheets.iter_mut().for_each(|s| self.fill(s));
         self.sheets = sheets;
@@ -562,7 +702,7 @@ impl Menu {
         p.text(font, &e.text, at, color);
         if !e.large && chosen {
             let (w, h) = art.size(Pic::Arrow);
-            let (half, both) = (width * scale / 2.0, matches!(e.what, What::Volume(_)));
+            let (half, both) = (width * scale / 2.0, matches!(e.what, What::Volume(_) | What::Size));
             let left = [x - half - w * scale - 10.0, y - h / 2.0 * scale, w * scale, h * scale];
             p.turned(Pic::Arrow, left, tint, both);
             if both {
@@ -636,6 +776,30 @@ impl Art {
     /// Une image étirée sur tout l'écran.
     pub fn whole(&self, pic: Pic, screen: (f32, f32), shade: f32) -> Quad {
         quad(BASE + pic as usize, [0.0, 0.0, screen.0, screen.1], [0.0, 0.0, 1.0, 1.0], screen, [shade; 4], Mode::Plain)
+    }
+
+    /// Une image de vidéo, au plus grand sans la déformer.
+    pub fn film(&self, (width, height): (u32, u32), screen: (f32, f32)) -> Vec<Quad> {
+        let scale = (screen.0 / width as f32).min(screen.1 / height as f32);
+        let (w, h) = (width as f32 * scale, height as f32 * scale);
+        let place = [(screen.0 - w) / 2.0, (screen.1 - h) / 2.0, w, h];
+        vec![quad(BASE + Pic::White as usize, [0.0, 0.0, screen.0, screen.1], [0.0, 0.0, 1.0, 1.0], screen, BLACK, Mode::Plain), quad(FILM, place, [0.0, 0.0, 1.0, 1.0], screen, WHITE, Mode::Plain)]
+    }
+
+    /// MessageBoxScreen : une question, et la réponse choisie.
+    pub fn ask(&self, screen: (f32, f32), question: &str, yes: bool, words: &Words) -> Vec<Quad> {
+        let mut p = Painter { art: self, screen, quads: vec![] };
+        let mark = |on, text: &str| if on { format!("> {text} <") } else { text.to_string() };
+        let (agree, refuse) = (mark(yes, words.yes), mark(!yes, words.no));
+        p.block(&[question, "", &agree, &refuse], (screen.0 / 2.0, screen.1 / 2.0), Some([0.89, 0.44, 0.17, 1.0]));
+        p.quads
+    }
+
+    /// La réponse que désigne la souris : les deux dernières lignes du cadre.
+    pub fn answer(&self, screen: (f32, f32), pointer: (f32, f32)) -> Option<bool> {
+        let (scale, line) = (screen.0 / 1920.0, self.small.0.line);
+        let row = (pointer.1 - screen.1 / 2.0) / (line * scale);
+        ((pointer.0 - screen.0 / 2.0).abs() < 250.0 * scale && (0.0..2.0).contains(&row)).then_some(row < 1.0)
     }
 
     /// LoadingScreen, sans ses conseils.
@@ -725,15 +889,42 @@ mod tests {
     fn reglages_a_la_souris() {
         let (art, mut menu) = (art(), Menu::new(None, 1, true, HashMap::new(), Settings::default()));
         menu.open(Page::Options);
+        menu.sizes = vec![(1280, 720), (1920, 1080)];
         let rows = menu.rows(&art, SCREEN);
-        menu.press(Press::Click(rows[1].0 - 30.0, rows[1].1), &art, SCREEN);
-        menu.press(Press::Click(rows[3].0, rows[3].1), &art, SCREEN);
+        menu.press(Press::Click(rows[3].0 - 30.0, rows[3].1), &art, SCREEN);
+        menu.press(Press::Click(rows[5].0, rows[5].1), &art, SCREEN);
         // Hors du bandeau ou sur un trait, rien n'est choisi.
-        menu.press(Press::Click(1500.0, rows[3].1), &art, SCREEN);
-        menu.press(Press::Click(rows[4].0, rows[4].1), &art, SCREEN);
-        assert_eq!(menu.settings, Settings { volumes: [100, 90, 100], subtitles: true, full: false });
+        menu.press(Press::Click(1500.0, rows[5].1), &art, SCREEN);
+        menu.press(Press::Click(rows[6].0, rows[6].1), &art, SCREEN);
+        menu.press(Press::Click(rows[7].0 + 30.0, rows[7].1), &art, SCREEN);
+        assert_eq!(menu.settings, Settings { volumes: [100, 90, 100], subtitles: true, size: (1920, 1080), ..Settings::default() });
+        assert_eq!(menu.press(Press::Click(rows[9].0, rows[9].1), &art, SCREEN), Some(Act::Apply));
         assert_eq!(Settings::read(&menu.settings.write()), menu.settings);
-        assert_eq!(Settings::read("musique 250\nvoix ?\nautre 3"), Settings::default());
-        assert_eq!(texts(&menu)[1], "Music:  90%");
+        assert_eq!(Settings::read("musique 250\nvoix ?\nautre 3\nfenetre 0x5\ntouche Jump\nbouton ?"), Settings::default());
+        assert_eq!(texts(&menu)[2], "Music:  90%");
+    }
+
+    #[test]
+    fn touche_choisie() {
+        use sdl3::keyboard::Scancode;
+        use sdl3::gamepad::Button;
+        let (art, mut menu) = (art(), Menu::new(None, 1, true, HashMap::new(), Settings::default()));
+        menu.open(Page::Section(Section::Movement));
+        menu.press(Press::Step(-1), &art, SCREEN);
+        menu.press(Press::Step(-1), &art, SCREEN);
+        menu.press(Press::Confirm, &art, SCREEN);
+        assert!(menu.waiting() && texts(&menu)[4] == "Jump: ...");
+        // Un bouton de manette ne répond pas pour le clavier ; renoncer garde l'ancienne.
+        menu.take(Some(Grip::Pad(keys::Knob::Button(Button::West))));
+        assert!(menu.waiting());
+        menu.take(None);
+        assert_eq!(menu.settings.keys, Keys::default());
+        menu.press(Press::Confirm, &art, SCREEN);
+        menu.take(Some(Grip::Key(Scancode::F2)));
+        assert_eq!(menu.settings.keys.of(Verb::Jump, false), Some(Grip::Key(Scancode::F2)));
+        assert_eq!(Settings::read(&menu.settings.write()), menu.settings);
+        // Manette en main, la page n'a plus que le saut.
+        menu.grasp(true);
+        assert_eq!(texts(&menu), ["Jump: A", "Back"]);
     }
 }

@@ -300,6 +300,18 @@ impl<'a> Crowd<'a> {
         all.filter(clear).min_by(|a, b| distance(*a).total_cmp(&distance(*b)))
     }
 
+    /// ControlsFunc.SetFocus : à la manette, l'adversaire le plus proche du côté où l'on regarde, s'il est en vue.
+    pub fn focus(&self, play: &Play, solids: &[Solid]) -> Option<Vec2> {
+        let (at, left) = (play.body.position, play.facing_left());
+        let wanted = |(foe, npc): (&Foe, &Npc)| {
+            let (far, ahead) = (distance(foe.position, at), (foe.position.0 < at.0) == left);
+            let rival = npc.traits.team != play.team() && (foe.angry || self.hostile || foe.traits.attacks_within.is_some());
+            let there = foe.fighter.alive() && !foe.absent && !foe.hidden && !foe.traits.untouchable;
+            (rival && there && ahead && (1.0..40.0).contains(&far) && clear(solids, at, foe.position)).then_some((foe.position, far))
+        };
+        self.foes.iter().zip(self.npcs).filter_map(wanted).min_by(|a, b| a.1.total_cmp(&b.1)).map(|f| f.0)
+    }
+
     /// Sentinelles du joueur encore debout.
     pub fn followers(&self) -> usize {
         self.foes.iter().zip(self.npcs).filter(|(f, n)| n.summoned() && f.fighter.alive()).count()

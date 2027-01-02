@@ -21,6 +21,8 @@ pub struct Gpu {
     images: Vec<wgpu::BindGroup>,
     /// Images du menu, numérotées à partir de menu::BASE.
     extra: Vec<wgpu::BindGroup>,
+    /// L'image d'une vidéo, qui change sans cesse : menu::FILM.
+    film: Option<(wgpu::Texture, wgpu::BindGroup)>,
     relief: Option<Relief>,
     sampler: wgpu::Sampler,
     tint: wgpu::Buffer,
@@ -107,7 +109,7 @@ impl Gpu {
             layout: &tint_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: tint.as_entire_binding() }],
         });
-        let mut gpu = Gpu { device, queue, background: BACKGROUND, pipeline, add, multiply, double, format, images: Vec::new(), extra: Vec::new(), relief: None, sampler, tint, tint_group };
+        let mut gpu = Gpu { device, queue, background: BACKGROUND, pipeline, add, multiply, double, format, images: Vec::new(), extra: Vec::new(), film: None, relief: None, sampler, tint, tint_group };
         gpu.set_textures(textures);
         Ok(gpu)
     }
@@ -123,7 +125,24 @@ impl Gpu {
         self.relief = Some(Relief::new(&self.device, self.format));
     }
 
+    /// Une image de vidéo ; la précédente lui cède sa place.
+    #[allow(dead_code)] // view n'en montre pas
+    pub fn set_film(&mut self, image: &Texture) {
+        let size = wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 };
+        match &self.film {
+            Some((texture, _)) if texture.size() == size => {
+                let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(image.width * 4), rows_per_image: None };
+                self.queue.write_texture(texture.as_image_copy(), &image.rgba, layout, size);
+            }
+            _ => self.film = self.upload_all(std::slice::from_ref(image)).pop(),
+        }
+    }
+
     fn upload(&self, textures: &[Texture]) -> Vec<wgpu::BindGroup> {
+        self.upload_all(textures).into_iter().map(|t| t.1).collect()
+    }
+
+    fn upload_all(&self, textures: &[Texture]) -> Vec<(wgpu::Texture, wgpu::BindGroup)> {
         let layout = self.pipeline.get_bind_group_layout(0);
         textures
             .iter()
@@ -137,21 +156,22 @@ impl Gpu {
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
                         format: wgpu::TextureFormat::Rgba8Unorm,
-                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                         view_formats: &[],
                         texture_binding_view_dimension: None,
                     },
                     Default::default(),
                     &image.rgba,
                 );
-                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
                     layout: &layout,
                     entries: &[
                         wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())) },
                         wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     ],
-                })
+                });
+                (texture, group)
             })
             .collect()
     }
@@ -206,7 +226,12 @@ impl Gpu {
     }
 
     fn bound<'a>(&'a self, quads: &[(usize, [Vertex; 6])]) -> Vec<(&'a wgpu::BindGroup, [Vertex; 6])> {
-        quads.iter().map(|(i, v)| (i.checked_sub(menu::BASE).map_or_else(|| &self.images[*i], |i| &self.extra[i]), *v)).collect()
+        let group = |i: usize| match (i.checked_sub(menu::BASE), &self.film) {
+            (None, Some((_, film))) if i == menu::FILM => film,
+            (None, _) => &self.images[i],
+            (Some(i), _) => &self.extra[i],
+        };
+        quads.iter().map(|(i, v)| (group(*i), *v)).collect()
     }
 
     /// Scène seule, sans éclairage.

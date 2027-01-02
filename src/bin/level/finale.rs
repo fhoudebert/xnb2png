@@ -160,6 +160,11 @@ impl Scene {
         false
     }
 
+    /// L'histoire est finie (ExitToCredits).
+    pub fn ended(&self) -> bool {
+        self.finale.over
+    }
+
     /// VillageEnd.cs : il marche jusqu'à l'argile, en tire un homme, et la foudre lui donne la vie.
     fn epilogue<'a>(&mut self, play: &mut Play<'a>, crowd: &mut Crowd<'a>, keep: &mut Keep) {
         if !play.titanic() {

@@ -298,7 +298,7 @@ impl Hud {
     }
 
     /// Interface fixe du joueur.
-    pub fn draw(&self, fighter: &Fighter, bag: &Inventory, purse: &Purse, shield_key: &str, fades: Fades, screen: (f32, f32)) -> Vec<Quad> {
+    pub fn draw(&self, fighter: &Fighter, bag: &Inventory, purse: &Purse, keys: &[String; 5], fades: Fades, screen: (f32, f32)) -> Vec<Quad> {
         let mut p = Painter { hud: self, screen, quads: vec![] };
         if let (Some(image), true) = (self.near_death, fighter.health < RECHARGE_MAX) {
             // L'effet s'estompe en 4 s, sauf à l'article de la mort.
@@ -334,10 +334,10 @@ impl Hud {
         let shield_x = (MARGIN + 120.0 * scale).floor();
         // Serré sur un petit écran, comme dans le jeu : une case tous les 80 pixels.
         let weapon_x = (screen.0 - MARGIN - 300.0 - 100.0 * scale).floor();
-        for (i, (tab, block, key)) in [(Tab::Weapon, "ui-swordblock", "1"), (Tab::Arrows, "ui-bowblock", "2"), (Tab::Bombs, "ui-trapblock", "3"), (Tab::Item, "ui-potionblock", "4")].into_iter().enumerate() {
+        for (i, (tab, block)) in [(Tab::Weapon, "ui-swordblock"), (Tab::Arrows, "ui-bowblock"), (Tab::Bombs, "ui-trapblock"), (Tab::Item, "ui-potionblock")].into_iter().enumerate() {
             if let Some(stack) = bag.shown(tab) {
                 let color = if tab == bag.current() { WHITE } else { DIM };
-                p.slot(block, key, weapon_x + 80.0 * i as f32, row, 0.0, stack, color);
+                p.slot(block, &keys[i], weapon_x + 80.0 * i as f32, row, 0.0, stack, color);
             }
         }
         if fades.weapons > 0.0 {
@@ -349,7 +349,7 @@ impl Hud {
             };
             p.list(head, weapon_x - 10.0 + 80.0 * column, row - 400.0, bag.tab(bag.current()), fades.weapons.min(1.0));
         }
-        p.slot("ui-shieldblock", shield_key, shield_x, row, 37.0, bag.shield(), WHITE);
+        p.slot("ui-shieldblock", &keys[4], shield_x, row, 37.0, bag.shield(), WHITE);
         if fades.shields > 0.0 {
             p.list("ui-shieldbox", shield_x - 10.0, row - 400.0, bag.tab(Tab::Shield), fades.shields.min(1.0));
         }

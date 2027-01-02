@@ -501,27 +501,34 @@ impl Inventory {
         if tab == Tab::Weapon { Some(&self.stacks[self.locate(&self.melee, tab)]) } else { first() }
     }
 
+    /// NextInventoryType : la case voisine de celle qu'on a en main, sans les vides.
+    pub fn beside(&self, back: bool) -> Option<Tab> {
+        const TABS: [Tab; 4] = [Tab::Weapon, Tab::Arrows, Tab::Bombs, Tab::Item];
+        let at = TABS.iter().position(|t| *t == self.current())?;
+        (1..4).map(|i| TABS[(at + if back { 4 - i } else { i }) % 4]).find(|t| self.shown(*t).is_some())
+    }
+
     /// Prend en main cette case ; si elle l'est déjà, passe à la pile suivante.
     /// Faux s'il n'y a rien d'autre.
-    pub fn cycle(&mut self, tab: Tab) -> bool {
+    pub fn cycle(&mut self, tab: Tab, back: bool) -> bool {
         if tab != Tab::Shield && self.current() != tab {
             let wanted = self.shown(tab).map(|s| s.ware.classfile.clone());
             let Some(wanted) = wanted else { return false };
             self.weapon = self.locate(&wanted, tab);
             return true;
         }
-        let changed = self.next(tab);
+        let changed = self.next(tab, back);
         if tab == Tab::Weapon {
             self.melee.clone_from(&self.stacks[self.weapon].ware.classfile);
         }
         changed
     }
 
-    fn next(&mut self, tab: Tab) -> bool {
+    fn next(&mut self, tab: Tab, back: bool) -> bool {
         let list: Vec<usize> = (0..self.stacks.len()).filter(|&i| self.stacks[i].ware.tab == tab).collect();
         let current = if tab == Tab::Shield { &mut self.shield } else { &mut self.weapon };
         let at = list.iter().position(|i| i == current).unwrap_or(0);
-        let next = list[(at + 1) % list.len()];
+        let next = list[(at + if back { list.len() - 1 } else { 1 }) % list.len()];
         let changed = next != *current;
         *current = next;
         changed
@@ -653,7 +660,7 @@ mod tests {
         assert_eq!(bag.weapon().ware.name, "epee");
         assert!(!bag.wear_weapon(1.0) && bag.wear_weapon(1.0));
         assert_eq!(bag.weapon().ware.name, "lance");
-        assert!(bag.cycle(Tab::Weapon) && bag.weapon().ware.hands);
+        assert!(bag.cycle(Tab::Weapon, false) && bag.weapon().ware.hands);
         // Les poings ne s'usent pas.
         assert!(!bag.wear_weapon(100.0));
     }
@@ -674,7 +681,7 @@ mod tests {
         let mut bag = Inventory::default();
         bag.add(ware("epee", Tab::Weapon, 1, 20.0, 7), 1);
         bag.add(ware("fleche", Tab::Arrows, 10, 1.0, 1), 2);
-        assert!(!bag.cycle(Tab::Bombs) && bag.cycle(Tab::Arrows) && bag.current() == Tab::Arrows);
+        assert!(!bag.cycle(Tab::Bombs, false) && bag.cycle(Tab::Arrows, false) && bag.current() == Tab::Arrows);
         assert_eq!(bag.shown(Tab::Weapon).unwrap().ware.name, "epee");
         bag.throw_weapon();
         assert_eq!(bag.weapon().count(), 1);
@@ -682,7 +689,7 @@ mod tests {
         // Plus de flèches : l'épée revient en main.
         assert_eq!(bag.weapon().ware.name, "epee");
         bag.take_back(ware("lance", Tab::Weapon, 5, 10.0, 8), 4.0);
-        assert!(bag.cycle(Tab::Weapon) && bag.weapon().strengths == [4.0]);
+        assert!(bag.cycle(Tab::Weapon, false) && bag.weapon().strengths == [4.0]);
     }
 
     #[test]
