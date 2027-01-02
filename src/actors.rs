@@ -179,6 +179,7 @@ fn assets(content: &Path, kind: Kind, textures: &mut Vec<Texture>) -> Result<Hum
 }
 
 /// Apparence d'un personnage.
+#[derive(Clone)]
 pub struct Look {
     pub kind: Kind,
     replacements: skin::Skin,
@@ -252,6 +253,10 @@ impl Look {
     /// AnimationScale.
     pub fn size(&self) -> f32 {
         self.scale
+    }
+
+    pub fn resize(&mut self, scale: f32) {
+        self.scale = scale;
     }
 
     /// SecondHead : la gueule ouverte du chien qui mord.
@@ -392,6 +397,7 @@ const ANIMATIONS: &[&str] = &[
     "swimming-idle", "swimming-forward", "swimming-back",
     "flying-idle", "flying-forward", "flying-backward", "riding", "riding-mount", "riding-dismount", "special-groundpound", "special-lunge", "special-airlunge", "torso-carry-pot", "divine_goddeath",
     "prone-back-inair", "prone-back-recover", "idle-daphne", "daphne-awake", "item-lyre", "gesture-weaponfidgit",
+    "divine_rise_end", "onground_stand", "onground_idle",
     "statue_pose01", "statue_pose02", "statue_pose03", "statue_pose04", "statue_pose05", "statue_pose06", "statue_pose07", "statue_pose08", "statue_pose09",
 ];
 
@@ -401,6 +407,7 @@ const GIANT: &[&str] = &[
     "torso-blockstun", "torso-shield-block", "torso-talk", "torso-talk-neutral", "torso-gesture-point-combat", "torso-gesture-emphasis01-combat",
     "torso-meleethrust-charge", "torso-meleethrust-release", "torso-meleethrust-release-spear", "torso-meleeup-charge", "torso-meleeup-release",
     "torso-meleedown-charge", "torso-meleedown-release", "torso-throw-charge", "torso-throw-release",
+    "walkback", "transform", "create", "create-lightning", "create-idle",
 ];
 
 /// De quoi dessiner et animer les sentinelles ou une sorte d'animaux.

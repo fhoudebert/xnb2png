@@ -159,8 +159,7 @@ portes, vases brisés, mort d’un personnage ou de toute sa troupe, et dialogue
 Les objectifs de Settings/Objectives.xml s’affichent quand on les reçoit ou les accomplit ; le carnet (N) les garde, avec
 les billets ramassés. Exemple : le billet de Forest-hunterhouse fait paraître les trois bêtes légendaires dans Forest ;
 la nymphe de Forest y appelle le loup géant.
-Absents : la plupart des scénarios écrits en C# pour un niveau (VillageZeus.cs...) et donc la suite de quêtes qui en
-dépendent, zones de caméra et de musique. Un garde qu’une
+Absents : zones de caméra et de musique. Un garde qu’une
 zone d’alarme fait réagir est aussitôt hostile. On tire un levier sans attendre.
 
 ## Personnages en marche et scénarios du village
@@ -172,7 +171,7 @@ leçons du début, Héra, dieux peints qui paraissent pendant qu’elle parle, m
 de l’Olympe et le village. Ouvrir le carnet (N) tient lieu de carte pour la leçon qui le demande. Un symbole de dieu
 emporte aussi le joueur vers l’Agora ou l’Acropole, comme dans le jeu.
 Écarts : Zeus ne foudroie pas vraiment le joueur, l’écran s’assombrit et l’on se retrouve au village ; la chute du ciel
-qui suit n’est pas jouée. Absents : village-end et village-zeus, paroles lancées au passage (Gestures), leçons de la roulade et du regard.
+qui suit n’est pas jouée. Absents : paroles lancées au passage (Gestures), leçons de la roulade et du regard.
 
 ## Combats entre personnages, frayeurs et apparitions
 src/feuds.rs reprend les CharacterAction des fiches : qui s’en prend à qui, à quelle distance, avec quelle force, et qui
@@ -261,6 +260,17 @@ Absents : sons, Héra qui recule devant le combat, le grappin et la plume que do
 
 Avec lui viennent, pour tous les niveaux : le vol des gardes ailés (ActivePotions = FLY), sans leurs ailes ; les boucliers miroirs ;
 les traits sans pesanteur ; ForceThrow (attaquer, c’est lancer) ; les zones de chute ; la santé des chefs en haut de l’écran.
+
+## Retour au village et fin de l’histoire
+src/bin/level/finale.rs reprend VillageZeus.cs et VillageEnd.cs. Au village en ruine, Zeus géant parle, puis la foudre frappe le joueur, qui grandit
+jusqu’à sa taille. Le duel a ses propres règles : on marche sans sauter ni grimper, face à l’adversaire ; on frappe d’estoc, d’en haut ou
+d’en bas ; la difficulté ne change pas les dégâts, seuls la tête et le torse se touchent, chaque coup suspend le temps, repousse loin et laisse
+une seconde sans commandes. Zeus garde son bouclier levé trois secondes après chaque attaque : il faut le prendre quand il arme son coup.
+Une partie est enregistrée avant le duel. À l’épilogue, marcher vers l’ouest jusqu’à l’argile, puis E.
+Le ralenti (World.SlowMo) passe par `Scene::slow` ; dans un `--script`, les durées restent en temps réel.
+Écarts : la fin se clôt sur « The End » au lieu de la vidéo du générique ; les deux géants s’écartent doucement au lieu de buter l’un
+contre l’autre ; l’interface montre le sac de l’homme et non les armes du géant. Absents : sons.
+À essayer : `level <Content> village-zeus --play --at 650,-318`, `village-end --play`.
 
 ## Géants, statues et objets à porter
 Géants et cyclopes (Kind::Giant) ont leurs animations, et frappent le sol. Ils paraissent aussi dans Acropolis-House7, Agora-gate,

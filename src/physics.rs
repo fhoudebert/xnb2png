@@ -253,6 +253,8 @@ pub enum Kind {
     /// InvisibleWall_giants et InvisibleWall_horses : ils n'arrêtent qu'eux.
     Ledge,
     Fence,
+    /// InvisibleWall ordinaire : il arrête le joueur et les géants.
+    Pane,
     /// Coque d'un bateau : IgnoreBoatCollision la traverse.
     Hull,
 }
@@ -371,6 +373,7 @@ impl Body {
             Kind::Glass => self.hero,
             Kind::Hull => !self.wades,
             Kind::Ledge => self.giant,
+            Kind::Pane => self.giant || self.hero,
             Kind::Fence => self.hoofed,
             Kind::Ladder => !intent.jumping_down,
             Kind::Step => {

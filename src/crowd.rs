@@ -48,6 +48,8 @@ const BANG: f32 = 50.0;
 const THREAT: f32 = 7.0;
 
 struct Foe<'a> {
+    /// DisableAirControl : jusque-là, le coup d'un géant l'emporte.
+    adrift: f32,
     animation: Player<'a>,
     fighter: Fighter<'a>,
     gear: Equipment,
@@ -441,6 +443,14 @@ impl<'a> Crowd<'a> {
                         play.wear += 1.0;
                     }
                     foe.prize |= matches!(hit.outcome, Outcome::Hurt | Outcome::Killed);
+                    if let Some(at) = play.fighter.point().filter(|_| npc.traits.colossal && hit.outcome != Outcome::Pushed) {
+                        // ExplodeOnMeleeHit de giant_playerspear.
+                        self.puffs.push(("lightning-bolt01", at));
+                        foe.adrift = foe.fighter.time + 1.0;
+                        if hit.outcome != Outcome::Blocked {
+                            self.puffs.push(("bleed-explosion", at));
+                        }
+                    }
                 }
             }
             // L'adversaire frappe.
@@ -451,6 +461,12 @@ impl<'a> Crowd<'a> {
                 let target = Target { id: PLAYER, fighter, guard, traits, limbs: &player_limbs, center, facing_left: left, player: true };
                 if let Some(hit) = combat::strike(&mut foe.fighter, &foe.gear.arms, foe.position, foe.facing_left, speed, target) {
                     play.push = (play.push.0 + hit.force.0, play.push.1 + hit.force.1);
+                    if let Some(at) = foe.fighter.point().filter(|_| npc.traits.colossal && hit.outcome != Outcome::Pushed) {
+                        self.puffs.push(("impact-stomp", at));
+                        if hit.outcome != Outcome::Blocked {
+                            self.puffs.push(("bleed-explosion", at));
+                        }
+                    }
                 }
             }
         }
@@ -886,6 +902,37 @@ impl<'a> Crowd<'a> {
     /// Ce geste de corps entier l'occupe-t-il encore ?
     pub fn posing(&self, class: &str) -> bool {
         self.first(class).is_some_and(|i| self.foes[i].pose.is_some_and(|p| p.1 > self.foes[i].fighter.time))
+    }
+
+    /// Secondes depuis le dernier coup qui l'a blessé.
+    pub fn hit_since(&self, class: &str) -> f32 {
+        self.first(class).map_or(f32::MAX, |i| self.foes[i].fighter.time - self.foes[i].fighter.last_hit)
+    }
+
+    /// Où est sa tête.
+    pub fn head(&self, class: &str) -> Option<Vec2> {
+        let i = self.first(class)?;
+        self.foes[i].limbs(&self.npcs[i], self.hero).iter().find(|l| l.name == "head").map(|l| l.center)
+    }
+
+    /// Le pousse de côté.
+    pub fn nudge(&mut self, class: &str, x: f32) {
+        if let Some(i) = self.first(class) {
+            self.foes[i].position.0 += x;
+            self.foes[i].body.iter_mut().for_each(|b| b.position.0 += x);
+        }
+    }
+
+    /// Le tourne.
+    pub fn look(&mut self, who: i32, left: bool) {
+        self.foes.iter_mut().zip(self.npcs).filter(|(_, n)| n.spawn.id == who).for_each(|(f, _)| f.facing_left = left);
+    }
+
+    /// Il garde cette posture si longtemps.
+    pub fn hold_pose(&mut self, who: i32, name: &str, seconds: f32) {
+        for (foe, npc) in self.foes.iter_mut().zip(self.npcs).filter(|(_, n)| n.spawn.id == who) {
+            foe.pose = self.hero.moves_of(npc).find(name).map(|p| (p, foe.fighter.time + seconds));
+        }
     }
 
     /// Il s'élance à cette vitesse.
@@ -1445,6 +1492,7 @@ impl<'a> Foe<'a> {
             swims: None,
             lane: (0.0, vec![]),
             rope: None,
+            adrift: 0.0,
             leaves: None,
             left: false,
             stone,
@@ -1831,6 +1879,9 @@ impl<'a> Foe<'a> {
                 (self.drops, self.stride) = (self.fighter.time + 0.3, Stride::Stay);
             }
         }
+        if npc.traits.colossal {
+            return self.duel(near, distance, dx, dy);
+        }
         // Human.cs : il pare quand l'autre charge ou frappe.
         let shield = near && self.gear.guard.is_some() && rival.threat;
         let attack = near && !shield && !arms.ranged && self.next_attack < self.fighter.time;
@@ -1841,6 +1892,25 @@ impl<'a> Foe<'a> {
         // Son bras suit l'adversaire, plus haut ou plus bas que lui.
         let look = (near && !self.fighter.busy() || self.fighter.charge > 0.0 || self.fighter.striking).then(|| (-dy).atan2(dx.abs().max(2.0)).clamp(-0.7, 0.7));
         Wants { attack, shield, look, ..Wants::default() }
+    }
+
+    /// AI.cs, EndGiant : un coup d'estoc, d'en haut ou d'en bas, puis trois secondes derrière son bouclier.
+    fn duel(&mut self, near: bool, far: f32, dx: f32, dy: f32) -> Wants {
+        let now = self.fighter.time;
+        if self.adrift > now {
+            // DisableAirControl : le coup reçu l'emporte.
+            self.heading = 0.0;
+        } else if far < 1000.0 && self.heading == 0.0 && dx.abs() > self.gear.arms.reach * 0.85 {
+            self.heading = dx.signum();
+        }
+        self.stride = Stride::Stay;
+        let attack = near && self.next_attack < now && self.adrift <= now && !self.fighter.busy() | self.fighter.shield_up && self.fighter.charge == 0.0;
+        if attack {
+            self.next_attack = now + 4.0;
+        }
+        let shield = !attack && self.next_attack - now < 3.0 && self.next_attack > now && self.fighter.charge == 0.0 && !self.fighter.striking;
+        let side = self.legs.roll();
+        Wants { attack, shield, up: side < 0.3, down: (0.3..0.6).contains(&side), look: Some((-dy).atan2(dx.abs().max(2.0)).clamp(-0.7, 0.7)), ..Wants::default() }
     }
 
     /// AIState.COMBAT d'un personnage ailé : il fond sur sa cible, ou la tient sous ses traits d'en haut.
@@ -1991,7 +2061,7 @@ impl<'a> Foe<'a> {
             body.intent.airborne = self.sailing;
             body.intent.jumping_down = self.drops > self.fighter.time;
             let backing = (self.heading < 0.0) != self.facing_left;
-            let limit = if self.fighter.busy() || self.fighter.snared() || backing || !self.brisk || npc.traits.walks { WALK } else if npc.look.kind == Nature::Giant { npc.traits.wild.run.clamp(RUN, 30.0) * 0.8 } else { RUN * 0.8 };
+            let limit = if npc.traits.colossal { 15.0 } else if self.fighter.busy() || self.fighter.snared() || backing || !self.brisk || npc.traits.walks { WALK } else if npc.look.kind == Nature::Giant { npc.traits.wild.run.clamp(RUN, 30.0) * 0.8 } else { RUN * 0.8 };
             if let Some((tx, ty)) = self.ground.filter(|_| self.heading != 0.0 && body.velocity.0 * self.heading < limit) {
                 let force = npc.traits.wild.force.max(FORCE) * self.heading;
                 body.force = (body.force.0 + force * tx, body.force.1 + force * ty);
