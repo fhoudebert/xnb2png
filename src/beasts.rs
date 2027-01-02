@@ -68,6 +68,8 @@ struct Steer {
     lift: f32,
     walking: bool,
     jump: Option<f32>,
+    /// Il se laisse tomber à travers la plateforme.
+    drop: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -120,6 +122,12 @@ pub struct Beast {
     pub jaws: Jaws,
     /// IgnoreLOS : aucun mur ne lui cache sa proie.
     pub keen: bool,
+    /// Tangente du sol sous lui.
+    floor: Option<Vec2>,
+    /// GoToOverride : il y court, quoi qu'il voie ; et l'allure qu'un scénario lui impose.
+    pub goal: Option<Vec2>,
+    pub gait: Option<f32>,
+    pub led: bool,
     /// Il contourne un obstacle jusqu'à ce moment.
     detour: f32,
 }
@@ -144,7 +152,7 @@ impl Beast {
             kind, wild, habit, mood: habit, flying: kind == Kind::Bird && habit == Mood::Wander, home, dice, time: 0.0,
             pace: 0.0, next_pace: 0.0, path: vec![], last: None, next_search: 0.0, stroll: None, seen: home, stuck: 0.0, last_bite: f32::MIN,
             retreat_until: 0.0, next_roll: 0.0, next_jump: 0.0, turn: Turn::No, still_since: 0.0, rising: 0.0, gesture: None,
-            next_gesture: first, tilt: 0.0, fallen: 0.0, hero: home, hobbled: false, bites: false, jaws: BITE, keen: false, detour: 0.0,
+            next_gesture: first, tilt: 0.0, fallen: 0.0, hero: home, hobbled: false, bites: false, jaws: BITE, keen: false, floor: None, goal: None, gait: None, led: false, detour: 0.0,
         }
     }
 
@@ -163,7 +171,7 @@ impl Beast {
 
     /// Trop loin du joueur pour qu'on s'en occupe. Une bête en chasse, emportée par sa course, revient.
     pub fn asleep(&self, at: Vec2, sense: Option<&Sense>) -> bool {
-        !self.hunting() && sense.is_some_and(|s| (s.hero.0 - at.0).abs() > ASLEEP.0 || (s.hero.1 - at.1).abs() > ASLEEP.1)
+        self.goal.is_none() && !self.hunting() && sense.is_some_and(|s| (s.hero.0 - at.0).abs() > ASLEEP.0 || (s.hero.1 - at.1).abs() > ASLEEP.1)
     }
 
     fn become_(&mut self, mood: Mood) {
@@ -266,12 +274,14 @@ impl Beast {
         let jump = self.last.is_some_and(|l| graph.leaps(l, next)) && grounded;
         // Le saut d'une course est moitié moins haut, sauf vers une corniche.
         let high = to.1 < at.1 - 5.0;
-        self.toward(at, to, jump.then(|| if high { leap(at, to) } else { 0.5 }))
+        // La plateforme qui le porte passe bien au-dessus du point suivant : il la traverse.
+        let under = self.floor.is_some_and(|(x, y)| x > 0.1 && to.1 - (at.1 + y / x * (to.0 - at.0)) > 6.0);
+        Steer { drop: under && clear(solids, at, to), ..self.toward(at, to, jump.then(|| if high { leap(at, to) } else { 0.5 })) }
     }
 
     fn toward(&self, at: Vec2, to: Vec2, jump: Option<f32>) -> Steer {
         let side = |d: f32, margin: f32| if d.abs() < margin { 0.0 } else { d.signum() };
-        Steer { way: side(to.0 - at.0, 1.0), lift: side(to.1 - at.1, 2.0), walking: false, jump }
+        Steer { way: side(to.0 - at.0, 1.0), lift: side(to.1 - at.1, 2.0), walking: false, jump, drop: false }
     }
 
     /// AIWanderState : de son point vers un voisin, puis retour, avec des pauses.
@@ -339,6 +349,12 @@ impl Beast {
     fn decide(&mut self, body: &Body, grounded: bool, sense: Option<&Sense>, graph: &Graph, solids: &[Solid]) -> Steer {
         let (at, v) = (body.position, body.velocity);
         let slow = v.0.abs() < 0.5;
+        if let Some(goal) = self.goal {
+            if distance(goal, self.seen) > 1.0 {
+                (self.seen, self.next_search) = (goal, 0.0);
+            }
+            return self.follow(at, grounded, slow, goal, graph, solids);
+        }
         match (self.mood, sense) {
             (Mood::Still, _) => Steer::default(),
             (Mood::Wander, _) => self.wander(at, graph),
@@ -392,7 +408,9 @@ impl Beast {
         self.bites = false;
         if let Some(sense) = sense {
             self.hero = sense.hero;
-            self.notice(body.position, sight, sense, solids);
+            if self.goal.is_none() {
+                self.notice(body.position, sight, sense, solids);
+            }
         }
         if self.next_pace < self.time {
             // AIMaxSpeedRandom et AIMaxSpeedRandom_Fly.
@@ -400,6 +418,8 @@ impl Beast {
             self.pace = if self.kind == Kind::Bird { w.fly * (0.5 + 0.5 * u) } else { w.run * (0.75 + 0.4 * u) };
             self.next_pace = self.time + 10.0;
         }
+        self.pace = self.gait.unwrap_or(self.pace);
+        self.floor = ground;
         let mut steer = self.decide(body, ground.is_some(), sense, graph, solids);
         if self.rising > self.time || self.turning(body.velocity.0, ground.is_some(), facing_left, moves) {
             steer = Steer::default();
@@ -407,6 +427,7 @@ impl Beast {
         steer.walking |= self.hobbled;
         self.push(body, ground, steer);
         let touches = body.step(solids, STEP);
+        body.intent.jumping_down = false;
         let ground = footing(&touches);
         if self.flying {
             let slow = 1.0 / (1.0 + STEP * AIR);
@@ -417,6 +438,18 @@ impl Beast {
             }
         }
         ground
+    }
+
+    /// Un pas mené par le joueur : sens de la marche, au pas ou non, et saut (multiple de BaseMovementForce).
+    pub fn ride(&mut self, body: &mut Body, ground: Option<Vec2>, facing_left: &mut bool, (way, walking, jump): (f32, bool, Option<f32>), solids: &[Solid], moves: Moves) -> Option<Vec2> {
+        self.time += STEP;
+        self.pace = self.wild.run;
+        let mass = body.weight() / GRAVITY;
+        // En plein demi-tour, il ne pousse plus mais peut sauter.
+        let way = if self.turning(body.velocity.0, ground.is_some(), facing_left, moves) { 0.0 } else { way };
+        let jump = jump.map(|j| j * self.wild.force / (mass * SPRING / STEP));
+        self.push(body, ground, Steer { way, lift: 0.0, walking: walking || self.hobbled, jump, drop: false });
+        footing(&body.step(solids, STEP))
     }
 
     /// Demi-tour : chiens et cerfs se ramassent, pivotent, repartent. Vrai pendant ce temps.
@@ -454,6 +487,7 @@ impl Beast {
         body.friction = if self.stuck > 0.3 { 0.0 } else { 4.0 };
         // Il traverse par dessous les plateformes vers lesquelles il saute.
         body.intent.airborne = ground.is_none();
+        body.intent.jumping_down |= steer.drop;
         let forward = v.0 * steer.way;
         match ground {
             Some((tx, ty)) => {

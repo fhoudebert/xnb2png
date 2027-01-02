@@ -33,6 +33,8 @@ pub struct Keep {
     pub saga: Saga,
     /// Les dieux viennent de l'emporter jusqu'ici (WasDivineRiseMap). Ne s'enregistre pas.
     pub risen: bool,
+    /// Passages au Léthé (LetheAttempts) ; non enregistré.
+    pub lethe: u32,
 }
 
 /// Une partie, à l'instant où elle est enregistrée.

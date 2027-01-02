@@ -145,7 +145,7 @@ portes, vases brisés, mort d’un personnage ou de toute sa troupe, et dialogue
 Les objectifs de Settings/Objectives.xml s’affichent quand on les reçoit ou les accomplit ; le carnet (N) les garde, avec
 les billets ramassés. Exemple : le billet de Forest-hunterhouse fait paraître les trois bêtes légendaires dans Forest ;
 la nymphe de Forest y appelle le loup géant.
-Absents : la plupart des scénarios écrits en C# pour un niveau (Agora.cs, Hades.cs...) et donc la suite de quêtes qui en
+Absents : la plupart des scénarios écrits en C# pour un niveau (Apollo.cs, Ares.cs...) et donc la suite de quêtes qui en
 dépendent, zones de caméra et de musique. Un garde qu’une
 zone d’alarme fait réagir est aussitôt hostile. On tire un levier sans attendre.
 
@@ -177,6 +177,29 @@ jusqu’aux Enfers. Chez Dionysos, chaque coupe se boit aussitôt et dure six se
 la fin, sinon on se réveille sur l’Agora. Écarts : la barque suit une trajectoire fixe, sans flotter ; l’ivresse ne trouble
 pas l’écran ; les secousses manquent. Les autres bateaux ne sont pas portés.
 
+## Scénario des Enfers
+src/bin/level/hades.rs reprend Hades.cs : la barque de Charon, puis les quatre fleuves à franchir pour que s’ouvre la
+demeure d’Hadès. Achéron : il faut tenir chaque balance jusqu’à ce que la porte soit levée, pendant que les squelettes se
+recomposent (src/bones.rs) ; ils ne tombent pour de bon qu’une fois la porte ouverte. Cocyte : le levier lance la barque, les ombres
+nagent jusqu’aux cordes et montent à bord. Phlégéthon : le feu monte derrière le joueur. Léthé : les animaux des portes sont
+tirés au sort à chaque passage, et la bonne porte est celle qui manque au mur ; ce niveau est noir, la torche y sert. Chez Hadès,
+l’ombre d’Ophion puis Perséphone et ses graines. Absents : regards échangés pendant la dernière scène, sons.
+
+## Scénario de la forêt et d’Artémis
+src/bin/level/forest.rs reprend Forest.cs et ForestGrove.cs. Briser le vin des satyres les fait s’entretuer. Artémis
+change le joueur en cerf : courir et sauter, rien d’autre, sous ses flèches et parmi les loups. Quatre fontaines
+touchées retournent le miroir : c’est elle, en biche, qui court vers les fontaines ; si elle en touche quatre, tout
+recommence, avec un arc plus dangereux quand elle est blessée. On ne peut pas enregistrer pendant la métamorphose. Écarts : Artémis reparaît aussi
+près du joueur après quatre secondes sans le voir ; les dryades ne dansent pas.
+
+## Eau, torche et effets du décor
+src/water.rs reprend BuoyancyController : on nage avec les flèches, l’eau éteint les flammes, celle des Enfers empoisonne,
+et les bêtes s’y noient. La torche (`--item Items/torch`) se choisit avec Q et éclaire. Les effets permanents des niveaux (feux, cascades,
+brume, rayons) sont joués dans les deux premiers plans. Comme dans le jeu, les particules passent maintenant sous la carte de lumière.
+Absents : ruée sous l’eau, objets qui flottent, ennemis qui nagent sans proie.
+`--know "mot mot"` donne des déclencheurs au départ. À essayer : `level <Content> Hades --play`, `Hades-acheron --play`,
+`Hades-cocytus --play`, `Hades-phlegethon --play`, `Hades-lethe --play --item Items/torch`, `Forest-grove --play --at 560,-125`.
+
 ## Monte-charge, plateformes et roues
 src/movers.rs reprend les mobiles des niveaux : E monte ou descend un monte-charge (Ares), qui rejoint de lui-même
 l’étage du joueur quand il est hors de vue ; les plateformes vont d’un point d’arrêt à l’autre et les roues tournent, en
@@ -186,7 +209,7 @@ Des scénarios C#, seul ce qui touche aux mobiles est repris : les quatre levier
 d’Ares scellés après la mort de Diomède, et dans Athena-deception les sentinelles à abattre et le retour au dernier point
 sûr après une chute. À essayer : `level <Content> Ares --play --at 287,-166`, `Athena --play --at 351,-330`,
 `Athena-deception --play --at 344,-370`.
-Absents : bateaux (sauf le bac de Charon), sol montant d’Ares-Eris, marée de Sea-Temple et de Sea-Quake, feu de Hades-phlegethon, sons. Les
+Absents : bateaux (sauf le bac de Charon), sol montant d’Ares-Eris, marée de Sea-Temple et de Sea-Quake, sons. Les
 personnages autres que les sentinelles ne sont emmenés que par le sol qui les porte, et ne se servent pas des monte-charge.
 
 ## Dialogues

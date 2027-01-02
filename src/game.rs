@@ -1,5 +1,6 @@
 //! Le joueur en mouvement : CFunc.Movement (course, marche, saut) sur la physique portée.
-use crate::actors::{Fixed, Hero, Limb, Outline};
+use crate::actors::{self, Fixed, Hero, Limb, Npc, Outline};
+use crate::beasts::Beast;
 use crate::character::Traits;
 use crate::combat::{self, Blow, Fighter, Guard, Outcome, Stance, Target, Wants};
 use crate::equipment::Equipment;
@@ -7,6 +8,7 @@ use crate::scene::Frame;
 use crate::level::UNIT;
 use crate::inventory::{Potion, Ware};
 use crate::physics::{Body, Intent, Kind, Polygon, Solid, Touch, Vec2, STEP};
+use crate::water::{self, Pool};
 use crate::shots::{Ammo, Explosion, Launch, Owner, SNARE_TIME};
 use crate::player::Player;
 
@@ -67,7 +69,25 @@ pub struct Input {
     pub hold: bool,
 }
 
+/// Le joueur changé en bête.
+struct Guise<'a> {
+    npc: &'a Npc,
+    beast: Beast,
+    animation: Player<'a>,
+    ground: Option<Vec2>,
+    next_jump: f32,
+}
+
+/// ForceMultiply_Jump de deer_player.
+const BOUND: f32 = 7.0;
+
 pub struct Play<'a> {
+    guise: Option<Guise<'a>>,
+    /// Eaux du niveau ; s'il nage, jusqu'à quand il en a l'air, et s'il vient d'y entrer.
+    pub pools: Vec<Pool>,
+    swimming: bool,
+    dry_at: f32,
+    pub splashed: bool,
     hero: &'a Hero,
     pub body: Body,
     animation: Player<'a>,
@@ -135,6 +155,11 @@ impl<'a> Play<'a> {
         let stance = Stance { main: Frame { anim, k, poses: anim.world(k, &local) }, blend: None };
         Some(Play {
             hero,
+            pools: vec![],
+            swimming: false,
+            dry_at: 0.0,
+            splashed: false,
+            guise: None,
             body,
             animation,
             size: s.size,
@@ -196,6 +221,30 @@ impl<'a> Play<'a> {
 
     pub fn on_wall(&self) -> bool {
         self.wall != 0.0
+    }
+
+    /// Nage : rien d'autre ne le meut, sauf accroché à un mur. Vrai s'il est dans l'eau.
+    fn swim(&mut self, input: Input) -> bool {
+        let deep = water::depth(&self.pools, self.body.position, self.size.1).map(|d| d.0).filter(|d| *d > 0.0);
+        if deep.is_some() {
+            if !self.swimming {
+                self.splashed = true;
+            }
+            (self.swimming, self.dry_at) = (true, self.time + 0.25);
+            self.fighter.douse();
+        }
+        // InWaterAnimation tient un quart de seconde hors de l'eau.
+        self.swimming &= self.dry_at > self.time && self.wall == 0.0;
+        let Some(deep) = deep.filter(|_| self.wall == 0.0) else { return false };
+        let way = |less: bool, more: bool| f32::from(u8::from(more)) - f32::from(u8::from(less));
+        let way = (way(input.left, input.right), way(input.up || input.jump_held, input.down));
+        if way.0 != 0.0 && input.target.is_none() {
+            self.facing_left = way.0 < 0.0;
+        }
+        water::swim(&mut self.body, deep, way, FORCE, self.size);
+        self.body.crouched = false;
+        self.body.intent = Intent { up: input.up, down: input.down, airborne: true, ..self.body.intent };
+        true
     }
 
     fn movement(&mut self, solids: &[Solid], mut input: Input) {
@@ -330,9 +379,69 @@ impl<'a> Play<'a> {
         };
     }
 
+    /// SetPlayer : il prend le corps de `npc`, à la même place et dans le même état.
+    pub fn transform(&mut self, npc: &'a Npc) {
+        let moves = self.hero.moves_of(npc);
+        let Some(base) = moves.find("base") else { return };
+        let (from, size) = (self.body.position, npc.spawn.size);
+        let at = (from.0, from.1 + (self.size.1 - size.1) / 2.0 - 0.1);
+        let Some(body) = Body::character(at, size.0, size.1, npc.traits.wild.density / 2.0) else { return };
+        let beast = Beast::new(npc.look.kind, npc.traits.wild.clone(), "STATIONARY", at, 0);
+        self.guise = Some(Guise { npc, beast, animation: Player::new(moves.anims, base), ground: None, next_jump: 0.0 });
+        (self.body, self.size, self.wall) = (body, size, 0.0);
+        self.fighter.sober();
+    }
+
+    /// Il redevient lui-même.
+    pub fn revert(&mut self) {
+        let size = self.hero.spawn.size;
+        if self.guise.take().is_some() {
+            let (x, y) = self.body.position;
+            if let Some(body) = Body::character((x, y - (size.1 - self.size.1) / 2.0), size.0, size.1, 0.25) {
+                self.body = body;
+            }
+            self.size = size;
+        }
+    }
+
+    pub fn transformed(&self) -> bool {
+        self.guise.is_some()
+    }
+
+    /// Un pas dans la peau d'une bête : courir et sauter, rien d'autre.
+    fn prowl(&mut self, solids: &[Solid], input: Input) {
+        let Some(mut guise) = self.guise.take() else { return };
+        let moves = self.hero.moves_of(guise.npc);
+        let alive = self.fighter.alive();
+        self.fighter.burn(self.hero.traits(), self.facing_left, true);
+        self.fighter.act(Wants::default(), &self.gear.arms, "", false, &self.animation);
+        let way = f32::from(u8::from(input.right)) - f32::from(u8::from(input.left));
+        // Bas + saut : à travers la plateforme.
+        if input.down && (input.jump || input.jump_held) && guise.ground.is_some() {
+            self.drop_until = self.time + 0.25;
+        }
+        let drops = self.drop_until > self.time;
+        let jump = input.jump && !drops && guise.ground.is_some() && guise.next_jump < self.time;
+        if jump {
+            guise.next_jump = self.time + 0.3;
+        }
+        guise.beast.hobbled = self.fighter.snared();
+        let push = std::mem::take(&mut self.push);
+        self.body.force = (self.body.force.0 + push.0, self.body.force.1 + push.1);
+        self.body.intent = Intent { down: input.down, jumping_down: drops, ..Intent::default() };
+        guise.ground = guise.beast.ride(&mut self.body, guise.ground, &mut self.facing_left, (if alive { way } else { 0.0 }, input.walk, jump.then_some(BOUND)), solids, moves);
+        self.stance = guise.beast.animate(&mut guise.animation, moves, &self.body, guise.ground, self.facing_left, alive);
+        (self.on_ground, self.wall) = (guise.ground.is_some(), 0.0);
+        self.guise = Some(guise);
+    }
+
     /// Un pas de 1/60 s.
     pub fn update(&mut self, solids: &[Solid], input: Input) {
         self.time += STEP;
+        if self.guise.is_some() {
+            let input = if self.fighter.alive() { input } else { Input::default() };
+            return self.prowl(solids, input);
+        }
         // Mort, il ne répond plus ; en garde ou en frappant, il marche.
         let mut input = if self.fighter.alive() { input } else { Input::default() };
         if let Some(time) = self.rising {
@@ -360,7 +469,9 @@ impl<'a> Play<'a> {
         if self.fighter.aiming().is_some() && input.target.is_none() {
             (input.up, input.down) = (false, false);
         }
-        self.movement(solids, input);
+        if !self.swim(input) {
+            self.movement(solids, input);
+        }
         let push = std::mem::take(&mut self.push);
         self.body.force = (self.body.force.0 + push.0, self.body.force.1 + push.1);
         self.last_velocity_x = self.body.velocity.0;
@@ -412,7 +523,9 @@ impl<'a> Play<'a> {
         }
 
         let speed = self.body.velocity.0.abs();
-        let wanted = if self.wall != 0.0 && !self.on_ground {
+        let wanted = if self.swimming {
+            FALL
+        } else if self.wall != 0.0 && !self.on_ground {
             if self.body.velocity.1.abs() > 0.5 { CLIMBING } else { CLIMB_IDLE }
         } else if self.body.crouched {
             if speed > 0.5 { CROUCH_WALK } else { CROUCH_IDLE }
@@ -458,6 +571,13 @@ impl<'a> Play<'a> {
                 }
             }
         }
+        if self.swimming {
+            let (x, y) = self.body.velocity;
+            let fast = x.hypot(y) > 5.0;
+            self.pace = if fast { x.hypot(y) / water::MAX_SWIM } else { 1.0 };
+            let stroke = if !fast { "swimming-idle" } else if x.abs() > 1.0 && (x < 0.0) != self.facing_left { "swimming-back" } else { "swimming-forward" };
+            next = self.hero.animation(stroke).unwrap_or(next);
+        }
         if let Some(fall) = self.fighter.choose_fall(self.body.position, self.facing_left, solids).and_then(|fall| self.hero.animation(fall)) {
             (next, self.pace) = (fall, 1.0);
         }
@@ -486,6 +606,10 @@ impl<'a> Play<'a> {
         }
         self.pace = 1.0;
         self.upper_body(&[], Input::default());
+    }
+
+    pub fn length(&self, name: &str) -> f32 {
+        self.hero.moves().duration(name)
     }
 
     /// SetCustomAnimation.
@@ -663,6 +787,15 @@ impl<'a> Play<'a> {
     }
 
     /// Où brûle ce qu'il tient allumé, et son effet.
+    /// La flamme de la torche qu'il porte, et la portée de sa lumière.
+    pub fn lamp(&self) -> Option<(Vec2, f32)> {
+        let range = self.gear.lamp.filter(|_| self.guise.is_none() && self.fighter.alive() && !self.swimming)?;
+        let limb = self.limbs().into_iter().find(|l| l.name == "shield")?;
+        let (s, c) = limb.rotation.sin_cos();
+        let up = 50.0 / UNIT;
+        Some(((limb.center.0 + s * up, limb.center.1 - c * up), range))
+    }
+
     pub fn torch(&self) -> Option<Vec2> {
         let lit = self.held.is_some() && self.fighter.alive() && self.gear.missile.as_ref().is_some_and(|(a, _)| a.lit_in_hand);
         lit.then(|| self.hand(&self.limbs()))
@@ -673,6 +806,9 @@ impl<'a> Play<'a> {
     }
 
     pub fn limbs(&self) -> Vec<Limb<'a>> {
+        if let Some(g) = &self.guise {
+            return actors::limbs(self.hero.assets_of(g.npc), &g.npc.look, &self.stance, self.body.position, self.facing_left);
+        }
         self.hero.limbs(&self.stance, self.body.position, self.facing_left)
     }
 
@@ -700,6 +836,9 @@ impl<'a> Play<'a> {
 
     /// Le joueur dans sa pose du dernier pas.
     pub fn draw(&self) -> Vec<Fixed> {
+        if let Some(g) = &self.guise {
+            return actors::draw(self.hero.assets_of(g.npc), &g.npc.look, &Equipment::default(), &self.stance, self.position(), self.facing_left, 1.0);
+        }
         let mut gear = self.gear.clone();
         if self.fighter.empty_handed() || self.placing.is_some_and(|(_, done)| done) {
             gear.weapon = None;

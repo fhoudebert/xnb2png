@@ -162,6 +162,8 @@ pub enum Deed {
 /// DialogType : quand un personnage parle au joueur, et ce que cela entraîne. Les répliques sont dans Dialog.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Talk {
+    /// Adressé à un autre : on l'entend à travers les murs.
+    pub overheard: bool,
     pub gate: Gate,
     /// ForceConversation : il parle de lui-même à cette distance.
     pub forced: Option<f32>,
@@ -196,17 +198,20 @@ pub struct Talk {
 }
 
 impl Talk {
-    /// None s'il ne change rien, ou s'il ne s'adresse pas au joueur.
+    /// None s'il ne change rien.
     fn read(node: Node) -> Option<Talk> {
         let event = |name| child(node, name).map(Event::read).unwrap_or_default();
         let (before, after) = (event("BeforeDialogEvent"), event("AfterDialogEvent"));
         let others = text(node, "AIType").is_some_and(|t| !t.split_whitespace().any(|w| w == "PLAYER"));
         let file = text(node, "Dialog").unwrap_or_default().replace("\\\\", "/").replace('\\', "/");
         // GuardStop et HasCoins : les amendes des gardes ne sont pas portées.
+        // Ce qu'un personnage dit à un autre ne compte que si l'histoire en dépend.
+        let others = others && (after.is_idle() || !flag(node, "ForceConversation") || Gate::read(node).is_free());
         if (before.is_idle() && after.is_idle() && file.is_empty()) || others || flag(node, "GuardStop") || child(node, "HasCoins").is_some() {
             return None;
         }
         Some(Talk {
+            overheard: text(node, "AIType").is_some_and(|t| !t.split_whitespace().any(|w| w == "PLAYER")),
             gate: Gate::read(node),
             forced: flag(node, "ForceConversation").then(|| number(node, "ForceDistance").unwrap_or(20.0)),
             most: number(node, "MaxAmount").unwrap_or(0),
@@ -248,9 +253,13 @@ pub struct Fight {
 impl Fight {
     /// Celles d'une fiche ou d'une liste d'actions. Les autres conditions ne sont pas portées : elles excluent.
     pub fn list(root: Node) -> Vec<Fight> {
-        const OTHERS: [&str; 8] = ["IsAttacker", "Has", "NoAttackers", "MinHealth", "MaxHealth", "Special", "Probability", "FocusInWater"];
+        const OTHERS: [&str; 7] = ["IsAttacker", "Has", "NoAttackers", "MinHealth", "MaxHealth", "Probability", "FocusInWater"];
         let read = |a: Node| {
-            let gate = Gate::read(a);
+            let mut gate = Gate::read(a);
+            // Une ombre du Cocyte attend que la barque soit passée : le scénario le lui dira.
+            if flag(a, "Special_CocytusShadesFromBack") {
+                gate.when = Some(format!("{} astern", gate.when.unwrap_or_default()));
+            }
             let player = text(a, "AIType").is_some_and(|t| t.split_whitespace().any(|w| w == "PLAYER"));
             let other = a.children().any(|c| OTHERS.iter().any(|o| c.tag_name().name().starts_with(o)));
             (flag(a, "Attack") && player && !other && !gate.is_free()).then(|| Fight { gate, within: number(a, "FocusDistance").unwrap_or(0.0), keen: flag(a, "IgnoreLOS") })

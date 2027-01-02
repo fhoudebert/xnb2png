@@ -6,13 +6,13 @@ use crate::physics::{Vec2, STEP};
 use crate::scene::{Mode, Vertex};
 use crate::xnb::{self, Texture};
 use roxmltree::{Document, Node};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::f32::consts::TAU;
 use std::fs;
 use std::path::Path;
 
 /// Les effets portés ; les autres (sang, poussière, décor) ne le sont pas encore.
-const EFFECTS: [&str; 12] = ["background-statue-fall", "divine-burst", "fire-magic", "divine-glow", "bleed-explosion-feathers", "bleed-explosion-chunks", "fire-status", "fire-oilsplash", "fire-fuse", "explosion-med", "explosion-small", "bite"];
+const EFFECTS: [&str; 17] = ["fire-lamp", "moon-burst", "dust-spawn", "flora-explosion", "impact-splash", "background-statue-fall", "divine-burst", "fire-magic", "divine-glow", "bleed-explosion-feathers", "bleed-explosion-chunks", "fire-status", "fire-oilsplash", "fire-fuse", "explosion-med", "explosion-small", "bite"];
 /// Au-delà, les nouvelles particules sont ignorées.
 const MOST: usize = 4000;
 
@@ -51,6 +51,8 @@ enum Source {
     Point,
     /// CircleEmitter : rayon, sur le bord seulement, en s'éloignant du centre.
     Circle(f32, bool, bool),
+    /// LineEmitter : demi-longueur et angle ; droit devant elle (Rectilinear), des deux côtés ou non.
+    Line(f32, f32, bool, bool),
 }
 
 struct Emitter {
@@ -93,7 +95,7 @@ struct Particle {
 
 /// Les effets chargés et les particules en vie.
 pub struct Particles {
-    names: HashMap<&'static str, usize>,
+    names: HashMap<String, usize>,
     effects: Vec<Vec<Emitter>>,
     list: Vec<Particle>,
     dice: Dice,
@@ -119,6 +121,7 @@ fn emitter(item: Node, image: usize, size: (u32, u32)) -> Emitter {
     let spread = |name: &str| child(item, name).map_or(Spread::default(), |v| Spread(one(v, "Value"), one(v, "Variation")));
     let on = |name: &str| text(item, name).is_some_and(|t| t.eq_ignore_ascii_case("true"));
     let circle = item.attribute("Type").is_some_and(|t| t.ends_with("CircleEmitter"));
+    let line = item.attribute("Type").is_some_and(|t| t.ends_with("LineEmitter"));
     let mut e = Emitter {
         image,
         shape: (1.0, size.1 as f32 / size.0.max(1) as f32),
@@ -132,7 +135,7 @@ fn emitter(item: Node, image: usize, size: (u32, u32)) -> Emitter {
         impulse: pair("ReleaseImpulse"),
         offset: pair("TriggerOffset"),
         period: one(item, "MinimumTriggerPeriod"),
-        source: if circle { Source::Circle(one(item, "Radius"), on("Ring"), on("Radiate")) } else { Source::Point },
+        source: if line { Source::Line(one(item, "Length") / 2.0, one(item, "Angle"), on("Rectilinear"), on("EmitBothWays")) } else if circle { Source::Circle(one(item, "Radius"), on("Ring"), on("Radiate")) } else { Source::Point },
         adds: text(item, "BlendMode") == Some("Add"),
         gravity: (0.0, 0.0),
         damping: 0.0,
@@ -176,10 +179,11 @@ fn premultiply(t: &mut Texture) {
 
 impl Particles {
     /// Charge les effets ; un fichier absent ne fait que priver de l'image.
-    pub fn load(content: &Path, textures: &mut Vec<Texture>, seed: u64) -> Self {
+    pub fn load(content: &Path, wanted: impl Iterator<Item = String>, textures: &mut Vec<Texture>, seed: u64) -> Self {
         let mut images: HashMap<String, (usize, (u32, u32))> = HashMap::new();
         let mut out = Particles { names: HashMap::new(), effects: vec![], list: vec![], dice: Dice::new(seed) };
-        for name in EFFECTS {
+        let all: BTreeSet<String> = EFFECTS.iter().map(|e| e.to_string()).chain(wanted).collect();
+        for name in all {
             let Some(xml) = find(content, &format!("Particles/{name}.xml")).and_then(|p| fs::read_to_string(p).ok()) else {
                 eprintln!("effet absent : Particles/{name}.xml");
                 continue;
@@ -208,9 +212,15 @@ impl Particles {
     /// Déclenche un effet en `at` (unités du monde). `age` : depuis quand il dure, s'il se répète
     /// à chaque pas ; chaque émetteur suit alors son MinimumTriggerPeriod.
     pub fn trigger(&mut self, name: &str, at: Vec2, age: Option<f32>) {
+        self.repeat(name, at, age, 0.0);
+    }
+
+    /// Le même, déclenché tous les `every` : un émetteur plus lent saute des tours.
+    pub fn repeat(&mut self, name: &str, at: Vec2, age: Option<f32>, every: f32) {
         let Some(&effect) = self.names.get(name) else { return };
         for (i, e) in self.effects[effect].iter().enumerate() {
-            let due = age.is_none_or(|a| e.period <= STEP || (a / e.period).floor() != ((a - STEP) / e.period).floor());
+            let period = if every > 0.0 { (e.period / every - 0.01).ceil().max(1.0) * every } else { e.period };
+            let due = age.is_none_or(|a| period <= STEP || (a / period).floor() != ((a - STEP) / period).floor());
             if !due || self.list.len() + e.quantity > MOST {
                 continue;
             }
@@ -219,6 +229,12 @@ impl Particles {
                 let (s, c) = (dice.roll() * TAU).sin_cos();
                 let (offset, way) = match e.source {
                     Source::Point => ((0.0, 0.0), (c, s)),
+                    Source::Line(half, angle, straight, both) => {
+                        let (sa, ca) = angle.sin_cos();
+                        let u = half * (dice.roll() * 2.0 - 1.0);
+                        let side = if both && dice.roll() < 0.5 { -1.0 } else { 1.0 };
+                        ((ca * u, sa * u), if straight { (sa * side, -ca * side) } else { (c, s) })
+                    }
                     Source::Circle(radius, ring, radiates) => {
                         let r = if ring { radius } else { radius * dice.roll() };
                         let (s2, c2) = (dice.roll() * TAU).sin_cos();
@@ -296,7 +312,7 @@ mod tests {
         assert!(e.adds && e.shape == (1.0, 0.5) && e.gravity == (0.0, -600.0));
         let o = e.opacities.unwrap();
         assert_eq!((o.value(0.0), o.value(0.25), o.value(1.0)), ([0.0], [1.0], [0.0]));
-        let mut p = Particles { names: [("feu", 0)].into(), effects: vec![vec![e]], list: vec![], dice: Dice::new(3) };
+        let mut p = Particles { names: [("feu".to_string(), 0)].into(), effects: vec![vec![e]], list: vec![], dice: Dice::new(3) };
         p.trigger("feu", (1.0, 0.0), None);
         // Sur le bord du cercle de 50 pixels.
         assert!(p.list.iter().all(|q| ((q.position.0 - UNIT).hypot(q.position.1) - 50.0).abs() < 0.01));
