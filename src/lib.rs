@@ -1,6 +1,7 @@
 pub mod actors;
 pub mod anim;
 pub mod beasts;
+pub mod boats;
 pub mod bones;
 pub mod character;
 pub mod combat;

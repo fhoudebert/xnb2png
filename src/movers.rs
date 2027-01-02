@@ -75,7 +75,8 @@ impl Rig {
 
     /// Un pas de 1/60 s. `player` : sa position, qu'un monte-charge lointain rejoint.
     pub fn step(&mut self, stops: &[Stop], player: Option<Vec2>) {
-        self.time += STEP;
+        // Un va-et-vient part de sa place quand on l'éveille.
+        self.time = if self.motion == Motion::Sway && !self.on { 0.0 } else { self.time + STEP };
         match self.motion {
             Motion::Spin if self.on => self.angle += self.speed,
             Motion::Sway if self.on => self.at.1 = self.start.0 .1 + (self.time * 2.0).sin() * self.speed * self.speed,

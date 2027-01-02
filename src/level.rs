@@ -5,7 +5,8 @@ use crate::loot::Dice;
 use crate::loot::Spill;
 use crate::memory::Memory;
 use crate::physics::{support, Kind, Polygon, Solid, Vec2, GRAVITY, STEP};
-use crate::character::{find, player_color};
+use crate::boats::{Boat, Model};
+use crate::character::{self, find, player_color};
 use crate::doors::{self, Door, Leads, Lock, Portal};
 use crate::traps::Hazard;
 use crate::water::Pool;
@@ -214,6 +215,10 @@ pub enum Trip {
     Target,
     /// Dalle : il suffit de marcher dessus.
     Weight,
+    /// Conque, que l'on sonne une fois.
+    Horn,
+    /// Pierre des séismes, que l'on brise.
+    Stone,
 }
 
 /// Angle d'un levier tiré, et son avance par pas.
@@ -268,6 +273,15 @@ struct Pulse {
 }
 
 const FERRY: &str = "boat-ferry01";
+
+/// La boussole du navire (COMPASS), d'où l'on choisit un cap.
+#[derive(Clone, Copy)]
+pub struct Compass {
+    id: i32,
+    /// Centre, en pixels, et taille, en unités.
+    pub position: (f32, f32),
+    pub size: (f32, f32),
+}
 
 /// Ce que l'on note d'une charge en lisant le niveau.
 #[derive(Clone, Copy, Default)]
@@ -326,6 +340,8 @@ struct Slab {
 pub struct Level {
     /// Eaux, effets permanents et balances.
     pub pools: Vec<Pool>,
+    pub boats: Vec<Boat>,
+    pub compass: Option<Compass>,
     pub ambients: Vec<Ambient>,
     slabs: Vec<Slab>,
     /// Fontaines de lune (MOON_FOUNTAIN).
@@ -502,6 +518,7 @@ fn cast(level: &str) -> Vec<(String, (String, String, String, String, usize))> {
     match level.to_lowercase().as_str() {
         "forest-grove" => vec![one(HIND, "STATIONARY", 1), one(STAG, "STATIONARY", 1), one(DRYAD, "SCARED", 4)],
         "ares-eris" => vec![one(GLADIATOR, "COMBAT", 8)],
+        "sea-hub" => vec![one("sea\\thetis_fish", "STATIONARY", 1)],
         _ => vec![],
     }
 }
@@ -572,6 +589,8 @@ impl Piece {
 struct Parser<'a> {
     content: &'a Path,
     pools: Vec<Pool>,
+    boats: Vec<Boat>,
+    compass: Option<Compass>,
     ambients: Vec<Ambient>,
     slabs: Vec<Slab>,
     fountains: Vec<(i32, Vec2)>,
@@ -748,7 +767,7 @@ impl Parser<'_> {
             c if c.starts_with("Physics\\Spinner") || c.starts_with("Physics\\Ring") => Motion::Spin,
             c if c.starts_with("Physics\\Transformer") => Motion::Still,
             // Le bac de Charon, que seul un scénario déplace.
-            c if c.contains(FERRY) => Motion::Still,
+            c if c.contains(FERRY) || Model::of(c).is_some() => Motion::Still,
             c if c.starts_with("Elevators\\") => Motion::Lift,
             _ => return false,
         };
@@ -759,8 +778,11 @@ impl Parser<'_> {
         rig.sealed = on("Sealed");
         let mut cargo = list("TransformWith");
         // Un anneau et un monte-charge s'entraînent eux-mêmes.
-        if motion == Motion::Lift || classfile.contains(FERRY) || classfile.starts_with("Physics\\Ring") {
+        if motion == Motion::Lift || classfile.contains(FERRY) || Model::of(classfile).is_some() || classfile.starts_with("Physics\\Ring") {
             cargo.push(id);
+        }
+        if let Some(model) = Model::of(classfile) {
+            self.boats.push(Boat::new(model, on("FlippedHorizontal"), self.rigs.len()));
         }
         self.rigs.push(rig);
         self.cargo.push(cargo);
@@ -805,10 +827,10 @@ impl Parser<'_> {
             self.skip("objet de classe introuvable");
             return (vec![], false);
         };
-        if class.kind() == "INVISIBLEWALL" && class.flag("CollidePlayer") {
+        if let Some((_, barrier)) = [("CollidePlayer", Kind::Glass), ("CollideGiants", Kind::Ledge), ("CollideHorses", Kind::Fence)].into_iter().find(|(f, _)| class.kind() == "INVISIBLEWALL" && class.flag(f)) {
             let (w, h, solid) = (number(e, "Width"), number(e, "Height"), self.solids.len());
             let id = text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0);
-            self.add_solid(Outline::rectangle(w, h).to_vec(), position, number(e, "Rotation"), Kind::Glass, false);
+            self.add_solid(Outline::rectangle(w, h).to_vec(), position, number(e, "Rotation"), barrier, false);
             if self.solids.len() > solid {
                 self.walls.push(Wall { id, solid, center: (position.0 / UNIT, position.1 / UNIT), toughness: None, broken: false });
             }
@@ -908,7 +930,7 @@ impl Parser<'_> {
         let scale = class.number("Scale").unwrap_or(1.0);
         let origin = if class.flag("Solid") && class.flag("TextureGeom") && !class.flag("TextureGeomExactCenter") {
             // CollisionTexture : le centre du bac est celui de sa coque, sans le mât.
-            let (x, y) = if classfile.contains(FERRY) { (-43.1, 29.4) } else { (0.0, 0.0) };
+            let (x, y) = if classfile.contains(FERRY) { (-43.1, 29.4) } else { Model::of(classfile).map_or((0.0, 0.0), |m| m.offset) };
             Origin::Outline(class.number("CollisionOffset.X").unwrap_or(0.0) + x, class.number("CollisionOffset.Y").unwrap_or(0.0) + y)
         } else {
             Origin::Center
@@ -953,6 +975,7 @@ impl Parser<'_> {
         let mends = class.flag("UseOnPickup") && class.number("ArmorAmount").is_some_and(|n| n > 0.0);
         let wearable = (inventory::collectable(class) || coins || meal || mends) && layer == GAME;
         let contents: Vec<String> = child(e, "ObjectsContained").into_iter().flat_map(|o| o.children()).filter_map(|s| s.text()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect();
+        let helm = class.kind() == "COMPASS";
         let bounds = {
             let (s, c) = rotation.sin_cos();
             ((c * w).abs() + (s * h).abs(), (s * w).abs() + (c * h).abs())
@@ -971,6 +994,8 @@ impl Parser<'_> {
             "SWITCH" => Some(Trip::Lever),
             "TARGETSWITCH" => Some(Trip::Target),
             "WEIGHTSWITCH" => Some(Trip::Weight),
+            "CONCH" => Some(Trip::Horn),
+            "QUAKESTONE" => Some(Trip::Stone),
             _ => None,
         };
         let words = text(e, "Trigger").map(str::trim).filter(|t| !t.is_empty());
@@ -1048,6 +1073,17 @@ impl Parser<'_> {
                 self.add_solid(Outline::rectangle(w, 1.0).to_vec(), center, side * slope, Kind::Plain, false);
             }
         }
+        if let Some(model) = Model::of(classfile).filter(|_| layer == GAME) {
+            for part in model.parts(on("FlippedHorizontal")) {
+                self.add_solid(part, position, rotation, Kind::Hull, false);
+            }
+        }
+        if helm {
+            self.compass = Some(Compass { id, position, size: bounds });
+            if let Some(rider) = self.riders.get_mut(&id) {
+                rider.thing = true;
+            }
+        }
         if door {
             let solid = self.solids.len();
             self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, Kind::Plain, false);
@@ -1081,6 +1117,56 @@ impl Parser<'_> {
     }
 }
 
+/// Fond de la mer sous un bateau, s'il est à sa portée.
+fn bed(solids: &[Solid], at: Vec2) -> Option<f32> {
+    let under = solids.iter().filter(|s| s.kind == Kind::Plain).filter_map(|s| s.shape.entry(at, (at.0, at.1 + 15.0)));
+    under.filter(|(_, n)| n.1 < -0.3).map(|(t, _)| at.1 + 15.0 * t).min_by(f32::total_cmp)
+}
+
+/// Ce que dit Singleplayer.xml d'un niveau, dans cette balise.
+pub fn map_field(maps: &str, name: &str, tag: &str) -> Option<String> {
+    let field = |block: &str, tag: &str| Some(block.split_once(&format!("<{tag}>"))?.1.split_once('<')?.0.trim().to_string());
+    let maps = character::without_comments(maps);
+    let found = maps.split("<Map>").skip(1).filter_map(|b| b.split_once("</Map>")).find(|(b, _)| field(b, "FileName").is_some_and(|f| f.eq_ignore_ascii_case(name)));
+    found.and_then(|(b, _)| field(b, tag))
+}
+
+/// Engine.AddPrefab : remplace chaque BOAT_PREFAB par ce qu'il contient, ou par rien si le niveau n'y a pas droit.
+/// `reversed` (SeaReverseBoat) retourne le navire du joueur.
+fn with_prefabs(content: &Path, xml: &str, name: &str, reversed: bool) -> Result<String, Box<dyn Error>> {
+    let doc = Document::parse(xml)?;
+    let mut out = xml.to_string();
+    for e in child(doc.root_element(), "Entities").into_iter().flat_map(|e| e.children()).collect::<Vec<_>>().into_iter().rev() {
+        let Some(class) = text(e, "Classfile").filter(|c| c.contains("Prefab")).and_then(|c| objects::load_class(content, c)).filter(|c| c.kind() == "BOAT_PREFAB") else { continue };
+        let (Some(file), Some(at)) = (class.text("Prefab"), child(e, "Position")) else { continue };
+        let at = (number(at, "X"), number(at, "Y"));
+        let here = class.text("PrefabIsTriggered").is_none_or(|w| w.split("||").any(|w| w.trim().eq_ignore_ascii_case(name)));
+        let flip = reversed && file.ends_with("BoatPrefab");
+        let mut inside = String::new();
+        if here {
+            let path = find(content, &format!("Prefabs/{file}.xml")).ok_or_else(|| format!("introuvable : {file}"))?;
+            let prefab = fs::read_to_string(path)?;
+            let prefab = prefab.trim_start_matches('\u{feff}');
+            let doc = Document::parse(prefab)?;
+            for one in child(doc.root_element(), "Entities").into_iter().flat_map(|e| e.children()).filter(|e| e.is_element()) {
+                let (Some(place), Some(by)) = (child(one, "Position"), child(one, "PrefabOffset")) else { continue };
+                let (x, y) = (number(by, "X"), number(by, "Y"));
+                let (whole, spot) = (one.range(), place.range());
+                let after = &prefab[spot.end..whole.end];
+                let after = match flip && one.attribute(("http://www.w3.org/2001/XMLSchema-instance", "type")) == Some("GameObject") {
+                    true if after.contains("<FlippedHorizontal>true") => after.replace("<FlippedHorizontal>true", "<FlippedHorizontal>false"),
+                    true => after.replace("<FlippedHorizontal>false", "<FlippedHorizontal>true"),
+                    false => after.to_string(),
+                };
+                let x = at.0 + if flip { -x } else { x };
+                inside += &format!("{}<Position><X>{x}</X><Y>{}</Y></Position>{after}", &prefab[whole.start..spot.start], at.1 + y);
+            }
+        }
+        out.replace_range(e.range(), &inside);
+    }
+    Ok(out)
+}
+
 impl Level {
     pub fn load(content: &Path, name: &str) -> Result<Level, Box<dyn Error>> {
         let read = |relative: &str| -> Result<Vec<u8>, Box<dyn Error>> {
@@ -1088,13 +1174,19 @@ impl Level {
             Ok(fs::read(path)?)
         };
         let colors_xml = String::from_utf8(read("Settings/Colors.xml")?)?;
-        let xml = String::from_utf8(read(&format!("Levels/{name}.xml"))?)?;
-        let doc = Document::parse(xml.trim_start_matches('\u{feff}'))?;
+        // BaseLevel : plusieurs coins de mer partagent le même niveau.
+        let maps = read("Settings/Singleplayer.xml").ok().and_then(|d| String::from_utf8(d).ok()).unwrap_or_default();
+        let base = map_field(&maps, name, "BaseLevel").unwrap_or_else(|| name.to_string());
+        let xml = String::from_utf8(read(&format!("Levels/{base}.xml"))?)?;
+        let xml = with_prefabs(content, xml.trim_start_matches('\u{feff}'), name, map_field(&maps, name, "SeaReverseBoat").as_deref() == Some("true"))?;
+        let doc = Document::parse(&xml)?;
         let root = doc.root_element();
         let color = child(root, "Color").map(rgba).unwrap_or([0.0, 0.0, 0.0, 1.0]);
         let mut parser = Parser {
             content,
             pools: Vec::new(),
+            boats: Vec::new(),
+            compass: None,
             ambients: Vec::new(),
             slabs: Vec::new(),
             fountains: Vec::new(),
@@ -1230,7 +1322,7 @@ impl Level {
             let tag = text(e, "Tag").map(str::trim).filter(|t| !t.is_empty());
             if kind == "Brush" && text(e, "isWater") == Some("true") {
                 let half = (number(e, "Width") / 2.0, number(e, "Height") / 2.0);
-                parser.pools.push(Pool { at: (position.0 / UNIT, position.1 / UNIT), half, poison: text(e, "isPoison") == Some("true") });
+                parser.pools.push(Pool { id, at: (position.0 / UNIT, position.1 / UNIT), half, poison: text(e, "isPoison") == Some("true") });
             }
             if kind == "Brush" {
                 let mut brush = parser.brush(e, layer, position);
@@ -1255,8 +1347,13 @@ impl Level {
                 if text(e, "Classfile") == Some("Editor\\fade_out") {
                     parser.pulses.push(Pulse { id, tag: tag.unwrap_or_default().to_string(), at: (position.0 / UNIT, position.1 / UNIT), on: text(e, "On") == Some("true"), dark: 0, rising: true });
                 }
-                let (object, send_to_back) = parser.object(e, layer, position);
-                if send_to_back {
+                let (mut object, send_to_back) = parser.object(e, layer, position);
+                let boat = text(e, "Classfile").is_some_and(|c| Model::of(c).is_some());
+                if boat && layer == GAME {
+                    // ApotheonGame : les bateaux passent derrière l'eau.
+                    object.iter_mut().for_each(|p| p.layer = GAME - 1);
+                }
+                if send_to_back || boat {
                     back.push(object);
                 } else {
                     pieces.extend(object);
@@ -1363,7 +1460,7 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pools: parser.pools, ambients: parser.ambients, slabs: parser.slabs, fountains: parser.fountains, pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![], suns: parser.suns, poised: parser.poised, dropped: vec![], refills: vec![] })
+        Ok(Level { pools: parser.pools, boats: parser.boats, compass: parser.compass, ambients: parser.ambients, slabs: parser.slabs, fountains: parser.fountains, pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![], suns: parser.suns, poised: parser.poised, dropped: vec![], refills: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -1466,9 +1563,9 @@ impl Level {
         self.tripped.push(i);
     }
 
-    /// Levier que touche le joueur, s'il peut encore servir.
+    /// Levier, conque ou pierre que touche le joueur, s'il peut encore servir.
     pub fn lever_at(&self, player: (f32, f32), body: (f32, f32)) -> Option<usize> {
-        self.switches.iter().position(|s| s.kind == Trip::Lever && (!s.pulled || s.returns) && doors::overlaps(player, body, s.position, s.size))
+        self.switches.iter().position(|s| matches!(s.kind, Trip::Lever | Trip::Horn | Trip::Stone) && (!s.pulled || s.returns) && doors::overlaps(player, body, s.position, s.size))
     }
 
     /// Le joueur est là (unités) : dalles enfoncées et zones traversées, avec leurs mots.
@@ -1625,6 +1722,17 @@ impl Level {
         }
     }
 
+    /// Abat tout ce qui porte cette étiquette, solides compris. Rend les lieux.
+    pub fn shed(&mut self, tag: &str) -> Vec<Vec2> {
+        let mut out = Vec::new();
+        for id in self.tags.get(tag).cloned().unwrap_or_default() {
+            let Some(at) = self.pieces.iter().find(|p| p.id == id).map(|p| (p.position.0 / UNIT, p.position.1 / UNIT)) else { continue };
+            self.erase(&id.to_string());
+            out.push(at);
+        }
+        out
+    }
+
     /// Fait paraître ou disparaître les objets soumis à un déclencheur.
     pub fn veil(&mut self, holds: impl Fn(&str) -> bool) {
         for veil in &mut self.veils {
@@ -1731,7 +1839,7 @@ impl Level {
         memory.opened.extend(self.doors.iter().filter(|d| d.opening).map(|d| d.id));
         memory.chests.extend(self.chests.iter().filter_map(|c| Some((c.id, c.contents.clone()?))));
         memory.sunk = self.crates.iter().filter(|c| c.sunk > 0.0).map(|c| (c.id, c.sunk)).collect();
-        memory.moved = self.rigs.iter().filter(|r| r.altered()).map(|r| (r.id, (r.on, r.at.0, r.at.1, r.angle))).collect();
+        memory.moved = self.rigs.iter().enumerate().filter(|(i, r)| r.altered() && self.boats.iter().all(|b| b.rig != *i)).map(|(_, r)| r).map(|r| (r.id, (r.on, r.at.0, r.at.1, r.angle))).collect();
         memory.left.clear();
         memory.stocks.clear();
         memory
@@ -2140,6 +2248,11 @@ impl Level {
 
     /// Un pas pour les mobiles, puis pour tout ce qu'ils entraînent.
     fn drive(&mut self) {
+        for boat in &mut self.boats {
+            let rig = &mut self.rigs[boat.rig];
+            let bed = [-12.0, 0.0, 12.0].iter().filter_map(|x| bed(&self.solids, (rig.at.0 + x, rig.at.1))).min_by(f32::total_cmp);
+            (rig.at, rig.angle) = boat.step(&self.pools, rig.at, rig.angle, bed);
+        }
         for i in 0..self.loads.len() {
             let rig = &mut self.rigs[i];
             rig.step(&self.stops, self.watcher);
@@ -2152,6 +2265,33 @@ impl Level {
                 self.haul(i);
             }
         }
+    }
+
+    /// Laisse les bateaux trouver leur ligne de flottaison, avant que l'on arrive.
+    pub fn moor(&mut self) {
+        for _ in 0..1200 {
+            for boat in &mut self.boats {
+                let rig = &mut self.rigs[boat.rig];
+                (rig.at, rig.angle) = boat.step(&self.pools, rig.at, rig.angle, None);
+            }
+        }
+        for i in 0..self.boats.len() {
+            let rig = self.boats[i].rig;
+            self.rigs[rig].stirred();
+            self.haul(rig);
+            // Les tonneaux du bord se reposent sur le pont.
+            let at = self.rigs[rig].at;
+            let aboard = |c: &&mut Crate| !c.fixed && (c.center.0 - at.0).abs() < 32.0 && (at.1 - 16.0..at.1).contains(&c.center.1);
+            self.crates.iter_mut().filter(aboard).for_each(|c| c.fall = Some(0.0));
+        }
+        self.solids.iter_mut().for_each(|s| s.motion = (0.0, 0.0));
+    }
+
+    /// Le navire du joueur, et où il flotte.
+    pub fn ship(&mut self) -> Option<(&mut Boat, Vec2)> {
+        let boat = self.boats.iter_mut().find(|b| b.ship)?;
+        let at = self.rigs[boat.rig].at;
+        Some((boat, at))
     }
 
     /// ObjectTransformUpdate : remet chaque charge à sa place par rapport au mobile.
@@ -2192,6 +2332,8 @@ impl Level {
             for (rank, rotation) in &load.lights {
                 (self.lights[*rank].position, self.lights[*rank].rotation) = (spot, rotation + angle);
             }
+            // La mer monte avec ce qui la porte.
+            self.pools.iter_mut().filter(|p| p.id == load.id).for_each(|p| p.at = (spot.0 / UNIT, spot.1 / UNIT));
             if !load.thing {
                 self.ambients.iter_mut().filter(|a| a.id == load.id).for_each(|a| a.at = (spot.0 / UNIT, spot.1 / UNIT));
                 if load.solids.is_empty() && load.pieces.is_empty() && load.lights.is_empty() {
@@ -2200,6 +2342,7 @@ impl Level {
                 continue;
             }
             self.items.iter_mut().filter(|o| o.id == load.id).for_each(|o| o.position = spot);
+            self.compass.iter_mut().filter(|o| o.id == load.id).for_each(|o| o.position = spot);
             self.chests.iter_mut().filter(|o| o.id == load.id).for_each(|o| o.position = spot);
             self.portals.iter_mut().filter(|o| o.id == load.id).for_each(|o| o.position = spot);
             for s in self.switches.iter_mut().filter(|s| s.id == load.id) {

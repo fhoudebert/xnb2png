@@ -20,6 +20,10 @@ pub struct Wild {
     pub run: f32,
     pub walk: f32,
     pub fly: f32,
+    /// Maxspeed_Water, ForceMultiply_Water et WaterLinearDrag.
+    pub swim: f32,
+    pub stroke: f32,
+    pub drag: f32,
     pub density: f32,
     pub scale: f32,
     /// AI_AutoJump, AIRetreatProb et AIJumpAttackProb.
@@ -36,7 +40,7 @@ pub struct Wild {
 
 impl Default for Wild {
     fn default() -> Self {
-        Wild { force: 4465.0, air: 0.5, turn: 2.0, run: 15.0, walk: 7.0, fly: 40.0, density: 0.5, scale: 1.0, auto_jump: false, retreat: 0.25, pounce: 0.45, species: String::new(), hunts: false, timid: false, calm: false }
+        Wild { force: 4465.0, air: 0.5, turn: 2.0, run: 15.0, walk: 7.0, fly: 40.0, swim: 22.0, stroke: 0.5, drag: 1.0, density: 0.5, scale: 1.0, auto_jump: false, retreat: 0.25, pounce: 0.45, species: String::new(), hunts: false, timid: false, calm: false }
     }
 }
 
@@ -81,6 +85,12 @@ pub struct Traits {
     pub walks: bool,
     /// IgnoreWater, et IgnorePoison.
     pub dry: bool,
+    /// WaterOnly : il ne quitte pas l'eau, et ne s'en prend qu'à qui s'y trouve (FocusInWater).
+    pub aquatic: bool,
+    /// IgnoreBoatCollision.
+    pub wades: bool,
+    /// DeathAnimation : sa chute, toujours la même.
+    pub dies: Option<String>,
     pub immune: bool,
     /// HeadHitOnly : seuls les coups à la tête portent.
     pub head_only: bool,
@@ -124,6 +134,9 @@ impl Default for Traits {
             fades: false,
             walks: false,
             dry: false,
+            aquatic: false,
+            wades: false,
+            dies: None,
             immune: false,
             head_only: false,
             start: 1.0,
@@ -181,7 +194,8 @@ fn invalid(message: String) -> io::Error {
 }
 
 /// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
-const TRAITS: [&str; 48] = [
+const TRAITS: [&str; 54] = [
+    "Maxspeed_Water", "ForceMultiply_Water", "WaterLinearDrag", "WaterOnly", "IgnoreBoatCollision", "DeathAnimation",
     "ActivePotions", "BoneTextureScale", "HeadHitOnly", "StartingHealthPercentage", "StatueAnimation", "ApolloPowers", "GodDeath",
     "Reform", "ReformTime", "ReformDistance", "ShadeDie", "NymphDie", "IgnoreWater", "IgnorePoison",
     "BaseMovementForce", "ForceMultiply_Air", "TurnMultiply", "Maxspeed_Running", "Maxspeed_Walking", "Maxspeed_Fly", "Density", "AI_AutoJump",
@@ -255,8 +269,8 @@ fn constant_gesture(xml: &str) -> Option<String> {
 /// Distance d'attaque à vue d'une liste de CharacterAction. Les actions soumises à une condition
 /// (déclencheur, zone, état de l'IA...) ne comptent pas.
 fn attacks_within(xml: &str) -> Option<f32> {
-    const GATES: [&str; 12] = [
-        "<Is", "<In", "<Has", "<NoAttackers", "<MinHealth", "<MaxHealth", "<FocusState", "<FocusAIState", "<notAIState", "<Special", "<FocusInWater", "<Probability",
+    const GATES: [&str; 11] = [
+        "<Is", "<In", "<Has", "<NoAttackers", "<MinHealth", "<MaxHealth", "<FocusState", "<FocusAIState", "<notAIState", "<Special", "<Probability",
     ];
     let attack = |b: &&str| {
         element(b, "Attack") == Some("true")
@@ -368,6 +382,9 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         run: number("Maxspeed_Running").unwrap_or(plain.run),
         walk: number("Maxspeed_Walking").unwrap_or(plain.walk),
         fly: number("Maxspeed_Fly").unwrap_or(plain.fly),
+        swim: number("Maxspeed_Water").unwrap_or(plain.swim),
+        stroke: number("ForceMultiply_Water").unwrap_or(plain.stroke),
+        drag: number("WaterLinearDrag").unwrap_or(plain.drag),
         density: number("Density").unwrap_or(plain.density),
         scale: scale.unwrap_or(1.0),
         auto_jump: flag("AI_AutoJump"),
@@ -403,6 +420,9 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         fades: flag("ShadeDie") || flag("NymphDie"),
         walks,
         dry: flag("IgnoreWater"),
+        aquatic: flag("WaterOnly") || kind.as_deref() == Some("FISH"),
+        wades: flag("IgnoreBoatCollision"),
+        dies: field("DeathAnimation").filter(|d| !d.is_empty()).map(str::to_string),
         immune: flag("IgnorePoison"),
         head_only: flag("HeadHitOnly"),
         start: number("StartingHealthPercentage").unwrap_or(1.0),

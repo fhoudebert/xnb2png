@@ -80,12 +80,14 @@ pub enum Kind {
     Vermin,
     /// Cerfs et chevaux.
     Ungulate,
+    Fish,
+    Hippocamp,
     /// Géants et cyclopes : des hommes en plus grand, avec leurs propres gestes.
     Giant,
 }
 
 impl Kind {
-    /// Type de la fiche. Poissons et hippocampes ne sont pas portés.
+    /// Type de la fiche.
     fn read(kind: &str) -> Option<Kind> {
         Some(match kind {
             "HUMAN" => Kind::Human,
@@ -95,12 +97,19 @@ impl Kind {
             "VERMIN" => Kind::Vermin,
             "UNGULATE" => Kind::Ungulate,
             "GIANT" => Kind::Giant,
+            "FISH" => Kind::Fish,
+            "HIPPOCAMP" => Kind::Hippocamp,
             _ => return None,
         })
     }
 
     pub fn beast(self) -> bool {
         !matches!(self, Kind::Human | Kind::Sentry | Kind::Giant)
+    }
+
+    /// Il vit dans l'eau.
+    pub fn swims(self) -> bool {
+        matches!(self, Kind::Fish | Kind::Hippocamp)
     }
 
     /// Dossier de ses animations et de ses apparences, puis dictionnaire de ses textures.
@@ -113,6 +122,8 @@ impl Kind {
             Kind::Vermin => ("vermin", "tdict_packed_vermin_dict.xnb"),
             Kind::Ungulate => ("ungulate", "tdict_packed_ungulate_dict.xnb"),
             Kind::Giant => ("giant", "tdict_packed_giant_dict.xnb"),
+            Kind::Fish => ("fish", "tdict_packed_fish_dict.xnb"),
+            Kind::Hippocamp => ("hippocamp", "tdict_packed_hippocamp_dict.xnb"),
         }
     }
 
@@ -127,8 +138,8 @@ impl Kind {
             Kind::Sentry => sentry::HIP_OFFSET,
             // ClassProperties.cs : à l'échelle de l'animal.
             Kind::Dog => (-18.0, -18.0),
-            Kind::Ungulate => (-15.0, -15.0),
-            Kind::Bird | Kind::Vermin | Kind::Giant => (0.0, 0.0),
+            Kind::Ungulate | Kind::Hippocamp => (-15.0, -15.0),
+            Kind::Bird | Kind::Vermin | Kind::Giant | Kind::Fish => (0.0, 0.0),
         }
     }
 }
@@ -645,6 +656,8 @@ pub fn humans(
                         Kind::Vermin => (1.95, 1.95),
                         Kind::Human => (3.5, 7.25),
                         Kind::Giant => (4.5, 11.25),
+                        Kind::Fish => (5.0, 5.0),
+                        Kind::Hippocamp => (4.0, 6.0),
                     };
                     spawn.size = (w * look.scale, h * look.scale);
                 }

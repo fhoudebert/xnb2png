@@ -67,6 +67,8 @@ mod ares;
 mod forest;
 #[path = "level/hades.rs"]
 mod hades;
+#[path = "level/sea.rs"]
+mod sea;
 
 /// Un marchand : son nom, ses marchandises et, s'il vend des progressions, laquelle et jusqu'à quel niveau.
 struct Shop {
@@ -177,6 +179,8 @@ struct Scene {
     /// Ceux d'Apollon et d'Arès.
     sun: apollo::Sun,
     war: ares::War,
+    /// Celui de la mer.
+    tide: sea::Tide,
     /// L'inventaire a changé : il faut se rééquiper.
     redress: bool,
     /// Depuis quand l'eau empoisonnée le tient, et quand elle blessera de nouveau.
@@ -236,6 +240,7 @@ impl Scene {
         if let Some(memory) = memory {
             level.recall(memory);
         }
+        level.moor();
         let mut story = Story::load(content, name, memory.map_or_else(Default::default, |m| m.triggers.clone()));
         for npc in level.npcs.iter().filter(|n| !n.spawn.own.is_empty()) {
             story.brief(npc.spawn.id, &npc.spawn.own);
@@ -266,12 +271,16 @@ impl Scene {
         let kept = memory.map(|m| &m.stocks);
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
+        let tide = if level.compass.is_some() { sea::charts(content, name, keep, &mut level.textures) } else { Default::default() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
         if let Some((last, door)) = from {
             scene.ford(last, door, keep);
+            if door == "compass" {
+                scene.aboard();
+            }
         } else if name.eq_ignore_ascii_case("hades-lethe") {
             scene.ford("", "", keep);
         }
@@ -468,6 +477,12 @@ impl Scene {
             self.stage_village(&name, play, keep, input);
         }
         let mut crowd = crowd;
+        if let Some(crowd) = crowd.as_deref_mut().filter(|_| self.since <= STEP * 1.5) {
+            // Pêcheurs et matelots prennent pied sur leur pont.
+            for boat in &self.level.boats {
+                crowd.settle(self.level.rigs[boat.rig].at, (32.0, 16.0));
+            }
+        }
         self.stage_agora(&name, play, crowd.as_deref_mut(), keep);
         if name.starts_with("hades") {
             self.stage_hades(&name, play, crowd.as_deref_mut(), keep);
@@ -475,6 +490,8 @@ impl Scene {
             self.stage_forest(&name, play, crowd.as_deref_mut(), keep);
         } else if name.starts_with("apollo") {
             self.stage_apollo(&name, play, crowd.as_deref_mut(), keep);
+        } else if name.starts_with("sea-") {
+            self.stage_sea(&name, play, crowd.as_deref_mut(), keep);
         } else if name.starts_with("ares") {
             self.stage_ares(&name, play, crowd.as_deref_mut(), keep);
         }
@@ -852,6 +869,8 @@ impl Scene {
 
     /// Centre de la caméra, qui suit le joueur ou le dialogue.
     fn center(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let (sx, sy) = self.tremor();
+        let (x, y) = (x + sx, y + sy);
         let ((gx, gy), u) = self.gaze;
         let u = u * u * (3.0 - 2.0 * u);
         (x + (gx - x) * u, y + (gy - y) * u)
@@ -917,7 +936,7 @@ impl Scene {
 
     /// Le joueur écoute-t-il quelqu'un ?
     fn listening(&self) -> bool {
-        self.talking.as_ref().is_some_and(Talking::holds)
+        self.tide.chart.is_some() || self.talking.as_ref().is_some_and(Talking::holds)
     }
 
     /// ApotheonGame.SaveGame : pourquoi on ne peut pas enregistrer maintenant.
@@ -1011,6 +1030,10 @@ impl Scene {
         }
         if let Some(now) = self.talking.as_ref().filter(|t| t.chat.state == State::Choosing) {
             quads.extend(hud.choices(&now.chat.choices, now.chat.chosen, screen));
+        }
+        if let Some(chart) = &self.tide.chart {
+            quads.extend(self.sea_map(&keep.saga, screen));
+            quads.extend(hud.choices(&chart.choices, chart.chosen, screen));
         }
         if self.note.1 > 0.0 && self.panel.as_ref().is_none_or(|p| p.desk != Desk::Journal) {
             quads.extend(hud.note(&self.note.0, self.note.1.min(1.0), screen));
@@ -1112,6 +1135,9 @@ fn hint(scene: &Scene, crowd: Option<&Crowd>, position: (f32, f32), size: (f32, 
         let lever = &level.switches[i];
         let text = if lever.pulled { "E  Switch Off" } else { "E  Switch On" };
         return Some((text.to_string(), (lever.position.0, lever.position.1 - lever.size.1 / 2.0 * level::UNIT)));
+    }
+    if let Some(c) = level.compass.filter(|c| !scene.frozen && doors::overlaps(position, size, c.position, c.size)) {
+        return Some(("E  Use Compass".to_string(), (c.position.0, c.position.1 - c.size.1 / 2.0 * level::UNIT)));
     }
     let holds = |who, c: &str| scene.story.holds(&keep.saga, Some(who), c);
     if let Some((i, above)) = crowd.filter(|_| scene.talking.is_none()).and_then(|c| c.talker(units(position), holds)) {
@@ -1519,6 +1545,9 @@ enum Reply {
 }
 
 fn reply(scene: &mut Scene, reply: Reply) {
+    if scene.tide.chart.is_some() {
+        return scene.plot(reply);
+    }
     let Some(now) = scene.talking.as_mut().filter(|t| t.holds()) else { return };
     match reply {
         Reply::Next => now.chat.press(),
@@ -1576,6 +1605,13 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
     let quakes = crowd.as_deref_mut().map_or_else(Vec::new, |c| std::mem::take(&mut c.quakes));
     for (blast, at, who, effect) in quakes {
         scene.particles.trigger(&effect, at, None);
+        if blast.boats {
+            // ExplodeBoatsOnly : la lame soulève le navire et l'écarte.
+            if let Some((boat, to)) = scene.level.ship() {
+                boat.shove((blast.force * (to.0 - at.0).signum(), -4.0 * blast.force), (at.0 - to.0).signum());
+            }
+            continue;
+        }
         play.blast(blast, at, &scene.level.solids, false);
         if let Some(crowd) = crowd.as_deref_mut() {
             crowd.blast(blast, at, who, &scene.level.solids, None);
@@ -1602,6 +1638,10 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
     scene.stage(play, crowd.as_deref_mut(), keep, input);
     scene.level.watch(Some(play.body.position));
     scene.level.animate(STEP);
+    if !scene.level.boats.is_empty() {
+        play.pools.clone_from(&scene.level.pools);
+        crowd.iter_mut().for_each(|c| c.bathe(&scene.level.pools));
+    }
     let carried = std::mem::take(&mut scene.level.carried);
     if let Some(crowd) = crowd.as_deref_mut() {
         crowd.carry(&carried);
@@ -1700,6 +1740,17 @@ fn interact(content: &Path, scene: &mut Scene, play: &mut Play, mut crowd: Optio
     }
     if let Some(i) = scene.level.lever_at(position, size) {
         scene.level.pull(i);
+        let (id, kind, at) = (scene.level.switches[i].id, scene.level.switches[i].kind, units(scene.level.switches[i].position));
+        if kind == level::Trip::Stone {
+            scene.level.erase(&id.to_string());
+            scene.particles.trigger("impact-stomp-small", at, None);
+        } else if kind == level::Trip::Horn {
+            scene.particles.trigger("soundwave", at, None);
+        }
+        return Action::None;
+    }
+    if scene.level.compass.is_some_and(|c| doors::overlaps(position, size, c.position, c.size)) {
+        scene.consult(&keep.saga);
         return Action::None;
     }
     if let Some(crowd) = crowd.as_deref_mut().filter(|_| scene.talking.is_none()) {
@@ -2271,6 +2322,12 @@ fn run() -> Result<(), Box<dyn Error>> {
                     presses.extend(row.map(Press::Point));
                     presses.extend(row.filter(|_| click).map(|_| Press::Confirm));
                     presses.extend((wheel != 0).then_some(Press::Step(-wheel)));
+                } else if let Some(chart) = scene.tide.chart.as_mut() {
+                    let row = scene.hud.as_ref().and_then(|h| h.choice_at(chart.choices.len(), pointer, screen)).filter(|_| click || moved != (0.0, 0.0));
+                    chart.chosen = row.unwrap_or(chart.chosen);
+                    if click && row.is_some() {
+                        reply(&mut scene, Reply::Next);
+                    }
                 } else if let Some(now) = scene.talking.as_mut().filter(|t| t.holds()) {
                     // Un clic passe à la suite, ou choisit la réponse qu'il désigne.
                     let count = now.chat.choices.len();

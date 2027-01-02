@@ -93,13 +93,15 @@ pub struct Explosion {
     pub fire: bool,
     /// ExplosionIgnoreTeam : il épargne celui qui l'a lancé.
     spares: bool,
+    /// ExplodeBoatsOnly : il ne secoue que les bateaux.
+    pub boats: bool,
     fuse: f32,
 }
 
 impl Explosion {
     pub fn read(class: &Class) -> Option<Explosion> {
         let size = class.number("ExplodeSize").filter(|s| *s > 0.0)?;
-        Some(Explosion { size, damage: class.number("ExplodeDamage").unwrap_or(0.0), force: class.number("ExplodeForce").unwrap_or(15.0), fire: class.flag("FireHit"), spares: class.flag("ExplosionIgnoreTeam"), fuse: f32::MAX })
+        Some(Explosion { size, damage: class.number("ExplodeDamage").unwrap_or(0.0), force: class.number("ExplodeForce").unwrap_or(15.0), fire: class.flag("FireHit"), spares: class.flag("ExplosionIgnoreTeam"), boats: class.flag("ExplodeBoatsOnly"), fuse: f32::MAX })
     }
 }
 
@@ -135,7 +137,7 @@ impl Ammo {
             fire: class.flag("FireHit"),
             vanishes: class.number("RemoveAfterHitTime").is_some_and(|t| t > 0.0 && t < 1.0),
             number: n("ProjectileNumber", 1.0) as usize,
-            explosion: explodes.then(|| Explosion { size, damage: n("ExplodeDamage", 0.0), force: n("ExplodeForce", 15.0), fire: class.flag("FireHit"), spares: class.flag("ExplosionIgnoreTeam"), fuse }),
+            explosion: explodes.then(|| Explosion { size, damage: n("ExplodeDamage", 0.0), force: n("ExplodeForce", 15.0), fire: class.flag("FireHit"), spares: class.flag("ExplosionIgnoreTeam"), boats: false, fuse }),
             on_impact,
             after_hit,
             trap,
@@ -677,7 +679,7 @@ mod tests {
 
     #[test]
     fn mur_qui_abrite_du_souffle() {
-        let blast = Explosion { size: 13.0, damage: 35.0, force: 15.0, fire: false, spares: false, fuse: 2.0 };
+        let blast = Explosion { size: 13.0, damage: 35.0, force: 15.0, fire: false, spares: false, boats: false, fuse: 2.0 };
         let wall = Solid { shape: Polygon::rectangle((3.0, 0.0), (1.0, 10.0), 0.0).unwrap(), kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false };
         let hurt = |solids: &[Solid]| combat::blown(blast, (0.0, 0.0), (6.5, 0.0), solids, false).map(|(b, _)| b.damage);
         assert!((hurt(&[]).unwrap() - 35.0).abs() < 0.01);
