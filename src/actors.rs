@@ -9,6 +9,7 @@ use crate::loot::Spill;
 use crate::trade::{self, Line, Offer};
 use crate::objects::{self, dotnet_random};
 use crate::scene::Mode;
+use crate::shots::Explosion;
 use crate::story::Part;
 use crate::xnb::{self, Texture};
 use crate::{beasts, dialogue, sentry, skin, tdict};
@@ -79,10 +80,12 @@ pub enum Kind {
     Vermin,
     /// Cerfs et chevaux.
     Ungulate,
+    /// Géants et cyclopes : des hommes en plus grand, avec leurs propres gestes.
+    Giant,
 }
 
 impl Kind {
-    /// Type de la fiche. Géants, poissons et hippocampes ne sont pas portés.
+    /// Type de la fiche. Poissons et hippocampes ne sont pas portés.
     fn read(kind: &str) -> Option<Kind> {
         Some(match kind {
             "HUMAN" => Kind::Human,
@@ -91,12 +94,13 @@ impl Kind {
             "BIRD" => Kind::Bird,
             "VERMIN" => Kind::Vermin,
             "UNGULATE" => Kind::Ungulate,
+            "GIANT" => Kind::Giant,
             _ => return None,
         })
     }
 
     pub fn beast(self) -> bool {
-        !matches!(self, Kind::Human | Kind::Sentry)
+        !matches!(self, Kind::Human | Kind::Sentry | Kind::Giant)
     }
 
     /// Dossier de ses animations et de ses apparences, puis dictionnaire de ses textures.
@@ -108,6 +112,7 @@ impl Kind {
             Kind::Bird => ("Bird", "tdict_packed_bird_dict.xnb"),
             Kind::Vermin => ("vermin", "tdict_packed_vermin_dict.xnb"),
             Kind::Ungulate => ("ungulate", "tdict_packed_ungulate_dict.xnb"),
+            Kind::Giant => ("giant", "tdict_packed_giant_dict.xnb"),
         }
     }
 
@@ -123,7 +128,7 @@ impl Kind {
             // ClassProperties.cs : à l'échelle de l'animal.
             Kind::Dog => (-18.0, -18.0),
             Kind::Ungulate => (-15.0, -15.0),
-            Kind::Bird | Kind::Vermin => (0.0, 0.0),
+            Kind::Bird | Kind::Vermin | Kind::Giant => (0.0, 0.0),
         }
     }
 }
@@ -200,7 +205,11 @@ fn look(content: &Path, assets: &Human, kits: &Kits, actor: &Placed, colors_xml:
         .and_then(|p| fs::read_to_string(p).ok())
         .map(|xml| match kits.get(&kind) {
             Some(kit) if kind.beast() => skin::beast(&skin::parse(&xml), &kit.assets.dict),
-            Some(kit) => skin::parse(&xml).into_iter().filter(|(_, t)| kit.assets.dict.entries.contains_key(t)).collect(),
+            Some(kit) => {
+                // Vue de dos ou de trois quarts : même image, suivie de « -b ».
+                let all = skin::parse(&xml).into_iter().flat_map(|(n, t)| [(format!("{n}-b"), format!("{t}-b")), (n, t)]);
+                all.filter(|(_, t)| kit.assets.dict.entries.contains_key(t)).collect()
+            }
             None => skin::human(&skin::parse(&xml), &assets.straight, &assets.dict),
         })
         .unwrap_or_default();
@@ -208,12 +217,21 @@ fn look(content: &Path, assets: &Human, kits: &Kits, actor: &Placed, colors_xml:
     // Ce que donne le niveau passe d'abord ; les tirages aussi dépendent de l'identifiant.
     let drawn = sheet.choices.iter().enumerate().map(|(i, list)| list[dotnet_random(actor.id.wrapping_add(i as i32 + 1), list.len())].clone());
     let hands = sheet.hands.filter(|_| kind != Kind::Human);
+    let mut traits = sheet.traits;
+    if !sheet.poses.is_empty() {
+        traits.statue = Some(sheet.poses[dotnet_random(actor.id, sheet.poses.len())].clone());
+    }
     let scale = sheet.scale + (dotnet_random(actor.id, 1000) as f32 / 500.0 - 1.0) * if kind.beast() { sheet.spread } else { 0.0 };
     let items = hands.into_iter().chain(actor.items.iter().cloned()).chain(sheet.items).chain(drawn).filter(|n| !n.is_empty()).collect();
-    Ok(Look { kind, replacements, color: [r, g, b, 1.0], scale, name: sheet.name, sells: sheet.sells, gifts: sheet.gifts, teaches: sheet.teaches, resets: sheet.resets, habit: sheet.habit, items, traits: sheet.traits, part: sheet.part })
+    Ok(Look { kind, replacements, color: [r, g, b, 1.0], scale, name: sheet.name, sells: sheet.sells, gifts: sheet.gifts, teaches: sheet.teaches, resets: sheet.resets, habit: sheet.habit, items, traits, part: sheet.part })
 }
 
 impl Look {
+    /// AnimationScale.
+    pub fn size(&self) -> f32 {
+        self.scale
+    }
+
     /// SecondHead : la gueule ouverte du chien qui mord.
     pub fn jaws(&self) -> (String, String) {
         ("head".to_string(), format!("{}-b", self.replacements.get("head").map_or("head", String::as_str)))
@@ -263,7 +281,7 @@ pub fn draw(assets: &Human, look: &Look, gear: &Equipment, stance: &Stance, posi
             }
             None => {
                 let Some(e) = assets.dict.entries.get(name) else { continue };
-                (assets.image, e.rect.map(|v| v as f32), e.origin, (atlas_w, atlas_h), look.scale)
+                (assets.image, e.rect.map(|v| v as f32), e.origin, (atlas_w, atlas_h), look.scale * look.traits.grain)
             }
         };
         let (s, c) = pose.rotation.sin_cos();
@@ -321,7 +339,7 @@ pub fn limbs<'a>(assets: &Human, look: &Look, stance: &Stance<'a>, position: (f3
             name: bone.name.as_str(),
             center: (position.0 + pose.x * scale * mirror / UNIT, position.1 + pose.y * scale / UNIT),
             rotation: pose.rotation * mirror,
-            size: (w * scale / UNIT, h * scale / UNIT),
+            size: (w * scale * look.traits.grain / UNIT, h * scale * look.traits.grain / UNIT),
             scale,
             mirrored: facing_left,
         })
@@ -333,7 +351,7 @@ pub fn limbs<'a>(assets: &Human, look: &Look, stance: &Stance<'a>, position: (f3
 const SUMMONED: &str = "spawned/sentry_friend";
 
 /// Animations du joueur et des personnages ; celles qui manquent sont ignorées.
-const ANIMATIONS: [&str; 78] = [
+const ANIMATIONS: &[&str] = &[
     "base-stand", "walk", "run", "jump-up", "jump-down", "climb", "climb-idle", "crouch-idle", "crouch-walk",
     "idle", "idle-spear", "walk-spear", "torso-shield-block", "torso-shield-bash", "torso-meleethrust-charge",
     "torso-meleethrust-release", "torso-meleethrust-release-spear", "torso-meleethrust-charge-spear", "sprint",
@@ -350,6 +368,17 @@ const ANIMATIONS: [&str; 78] = [
     "torso-meleedown-charge", "torso-meleedown-release", "torso-meleedown-charge-hands", "torso-meleedown-release-hands",
     "divine_rise", "divine_inair", "prone-front-kneel", "prone-front-recover-b", "thetis_rise",
     "swimming-idle", "swimming-forward", "swimming-back",
+    "flying-idle", "flying-forward", "flying-backward", "riding", "special-groundpound", "special-lunge", "torso-carry-pot", "divine_goddeath",
+    "prone-back-inair", "prone-back-recover", "idle-daphne", "daphne-awake", "item-lyre",
+    "statue_pose01", "statue_pose02", "statue_pose03", "statue_pose04", "statue_pose05", "statue_pose06", "statue_pose07", "statue_pose08", "statue_pose09",
+];
+
+/// Celles d'un géant ; les chutes remplacent « death-quick ».
+const GIANT: &[&str] = &[
+    "idle", "idle-b", "idle-combat", "walk", "walk-b", "run", "jump-up", "jump-down", "stomp", "die-forward", "die-up",
+    "torso-blockstun", "torso-shield-block", "torso-talk", "torso-talk-neutral", "torso-gesture-point-combat", "torso-gesture-emphasis01-combat",
+    "torso-meleethrust-charge", "torso-meleethrust-release", "torso-meleethrust-release-spear", "torso-meleeup-charge", "torso-meleeup-release",
+    "torso-meleedown-charge", "torso-meleedown-release", "torso-throw-charge", "torso-throw-release",
 ];
 
 /// De quoi dessiner et animer les sentinelles ou une sorte d'animaux.
@@ -363,7 +392,11 @@ type Kits = HashMap<Kind, Kit>;
 
 impl Kit {
     fn load(content: &Path, kind: Kind, textures: &mut Vec<Texture>) -> Option<Kit> {
-        let wanted = if kind == Kind::Sentry { &sentry::ANIMATIONS[..] } else { beasts::animations(kind) };
+        let wanted = match kind {
+            Kind::Sentry => &sentry::ANIMATIONS[..],
+            Kind::Giant => GIANT,
+            _ => beasts::animations(kind),
+        };
         let assets = assets(content, kind, textures).map_err(|e| eprintln!("{kind:?} : {e}")).ok()?;
         let (names, anims) = animations(content, kind, wanted);
         (names.len() == wanted.len()).then_some(Kit { names, anims, assets })
@@ -390,6 +423,35 @@ pub struct Npc {
     pub pool: Option<String>,
     /// Arcs qu'un scénario lui donnera : ceux d'Artémis blessée.
     pub spares: Vec<Equipment>,
+    /// Il frappe le sol du pied ou du poing.
+    pub stomp: Option<Stomp>,
+}
+
+/// Coup au sol (ares_stomp, otus_stomp...) : le geste, l'image où il porte, et le souffle.
+#[derive(Clone)]
+pub struct Stomp {
+    pub gesture: String,
+    pub frame: f32,
+    pub blast: Explosion,
+    pub effect: String,
+    pub reach: f32,
+    /// Temps entre deux coups.
+    pub every: f32,
+}
+
+impl Stomp {
+    fn load(content: &Path, item: &str) -> Option<Stomp> {
+        let class = objects::load_class(content, &item.replace('\\', "/")).filter(|c| c.flag("ExplodeOnUse"))?;
+        let n = |name, default| class.number(name).unwrap_or(default);
+        Some(Stomp {
+            gesture: class.text("UseAnimation")?.to_string(),
+            frame: n("UseFrame", 0.0),
+            blast: Explosion::read(&class)?,
+            effect: class.text("ExplosionParticleEffect").unwrap_or("impact-stomp").to_string(),
+            reach: n("AIRangeMax", 30.0),
+            every: n("AINextFiringTime", 10.0) / n("AIFiringNumberMax", 1.0).max(1.0),
+        })
+    }
 }
 
 impl Npc {
@@ -533,7 +595,7 @@ pub fn humans(
     let classes: HashSet<&str> = placed.iter().map(|p| p.class.as_str()).collect();
     let sheets = find(content, "Characters").into_iter().flat_map(|dir| classes.iter().filter_map(|c| character::load(&dir, c).ok()).collect::<Vec<_>>());
     let mut kinds: Vec<Kind> = vec![Kind::Sentry];
-    kinds.extend(sheets.filter_map(|s| Kind::read(&s.kind)).filter(|k| k.beast()).collect::<HashSet<_>>());
+    kinds.extend(sheets.filter_map(|s| Kind::read(&s.kind)).filter(|k| k.beast() || *k == Kind::Giant).collect::<HashSet<_>>());
     let kits: Kits = kinds.into_iter().filter_map(|k| Some((k, Kit::load(content, k, textures)?))).collect();
     // Quatre sentinelles en réserve, pour celles que posera le joueur.
     placed.extend((1..=sentry::MOST as i32).filter(|_| kits.contains_key(&Kind::Sentry)).map(|i| Placed {
@@ -582,6 +644,7 @@ pub fn humans(
                         Kind::Bird => (2.25, 2.25),
                         Kind::Vermin => (1.95, 1.95),
                         Kind::Human => (3.5, 7.25),
+                        Kind::Giant => (4.5, 11.25),
                     };
                     spawn.size = (w * look.scale, h * look.scale);
                 }
@@ -608,13 +671,14 @@ pub fn humans(
                         spares.extend(one.equip(content, bow, textures).is_ok().then_some(one));
                     }
                 }
-                npcs.push(Npc { spares, spawn, look, gear, far, traits, part, said: HashMap::new(), health: None, dormant, pool });
+                let stomp = look.items.iter().find_map(|i| Stomp::load(content, i));
+                npcs.push(Npc { stomp, spares, spawn, look, gear, far, traits, part, said: HashMap::new(), health: None, dormant, pool });
             }
             Err(why) => skipped(why),
         }
     }
     let hero = player.and_then(|spawn| {
-        let (names, anims) = animations(content, Kind::Human, &[&ANIMATIONS[..], &gestures(content, &npcs)].concat());
+        let (names, anims) = animations(content, Kind::Human, &[ANIMATIONS, &gestures(content, &npcs)].concat());
         // Les neuf premières sont indispensables.
         let anims = (names.iter().take(9).eq(ANIMATIONS.iter().take(9))).then_some(anims);
         match (anims, look(content, &assets, &Kits::new(), &spawn, colors_xml)) {

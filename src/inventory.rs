@@ -129,6 +129,8 @@ pub struct Ware {
     pub note: Option<String>,
     /// RemoveFromInventoryOnTrigger : il quitte le sac à ce déclencheur.
     pub forfeit: Option<String>,
+    /// CARRY_ITEM : on n'en porte qu'un, en main.
+    pub carried: bool,
 }
 
 /// Un chemin de classe, toujours avec des « / » simples.
@@ -143,6 +145,8 @@ pub fn collectable(class: &Class) -> bool {
         "BUNDLE" => class.text("AmmoClassfile").is_some(),
         // Les symboles des dieux se gardent ; leurs pouvoirs ne sont pas portés.
         "NOTE" | "SYMBOL" => class.text("HudTextureName").is_some(),
+        // Les rochers des trappes ne se prennent pas.
+        "CARRY_ITEM" => class.text("HudTextureName").is_some() && !class.flag("NoMousePickup"),
         "WEAPON" | "SHIELD" | "LAMP" | "PICKUPITEM" | "LOCKPICK" => tab(class).is_some() && class.text("HudTextureName").is_some() && !class.flag("UseOnPickup"),
         _ => false,
     }
@@ -200,6 +204,7 @@ impl Ware {
             key: class.text("KeyTag").map(str::to_string),
             note: class.text("ItemInfo").filter(|_| class.kind() == "NOTE" || (class.kind() == "SYMBOL" && Lesson::read(&class).is_none())).map(str::to_string),
             forfeit: class.text("RemoveFromInventoryOnTrigger").map(str::to_string),
+            carried: class.kind() == "CARRY_ITEM",
             classfile,
         };
         Some((ware, 1))
@@ -225,6 +230,7 @@ impl Ware {
             key: None,
             note: None,
             forfeit: None,
+            carried: false,
         }
     }
 
@@ -352,10 +358,18 @@ impl Inventory {
             // Inutile si un bouclier porté est au moins aussi grand et solide.
             return !self.stacks.iter().any(|s| s.ware.cover >= ware.cover && s.ware.cover.is_some() && s.strengths[0] >= ware.strength);
         }
+        if ware.carried && self.carried().is_some() {
+            return false;
+        }
         self.find(&ware.classfile).is_none_or(|i| {
             let s = &self.stacks[i];
             s.count() < ware.max || s.strengths.iter().any(|&v| v < ware.strength)
         })
+    }
+
+    /// Le rocher ou la jarre qu'il porte.
+    pub fn carried(&self) -> Option<&Ware> {
+        self.stacks.iter().map(|s| &s.ware).find(|w| w.carried)
     }
 
     /// CheckForMaxInventory avant un achat ; un bouclier identique est refusé.
@@ -433,8 +447,8 @@ impl Inventory {
         }
         self.sort();
         // À mains nues, on prend aussitôt en main ce que l'on ramasse. Un meilleur bouclier aussi.
-        let takes = weapon.is_empty() && ware.tab == Tab::Weapon;
-        if takes {
+        let takes = ware.carried || (weapon.is_empty() && ware.tab == Tab::Weapon);
+        if takes && !ware.carried {
             self.melee.clone_from(&ware.classfile);
         }
         self.weapon = if takes { self.locate(&ware.classfile, Tab::Weapon) } else { self.locate(&weapon, held) };
@@ -516,7 +530,7 @@ impl Inventory {
             return true;
         }
         let tab = self.stacks[i].ware.tab;
-        let in_hand = i == self.weapon;
+        let (in_hand, carried) = (i == self.weapon, self.stacks[i].ware.carried);
         self.stacks.remove(i);
         let shift = |at: usize| if at > i { at - 1 } else { at };
         (self.weapon, self.shield) = (shift(self.weapon), shift(self.shield));
@@ -526,8 +540,8 @@ impl Inventory {
             self.shield = best(tab).unwrap_or(0);
         } else if in_hand {
             self.weapon = match best(tab) {
-                Some(other) => other,
-                None => self.locate(&self.melee, Tab::Weapon),
+                Some(other) if !carried => other,
+                _ => self.locate(&self.melee, Tab::Weapon),
             };
         }
         true
@@ -645,6 +659,18 @@ mod tests {
         assert_eq!(bag.weapon().ware.name, "epee");
         bag.take_back(ware("lance", Tab::Weapon, 5, 10.0, 8), 4.0);
         assert!(bag.cycle(Tab::Weapon) && bag.weapon().strengths == [4.0]);
+    }
+
+    #[test]
+    fn rocher_a_bout_de_bras() {
+        let mut bag = Inventory::default();
+        bag.add(ware("epee", Tab::Weapon, 1, 10.0, 5), 1);
+        let rock = Ware { carried: true, ..ware("rocher", Tab::Weapon, 1, 10.0, 100) };
+        bag.add(rock.clone(), 1);
+        // Il passe en main, et l'on n'en porte pas deux.
+        assert!(bag.weapon().ware.name == "rocher" && !bag.accepts(&Ware { classfile: "jarre".into(), ..rock }));
+        bag.throw_weapon();
+        assert!(bag.weapon().ware.name == "epee" && bag.carried().is_none());
     }
 
     #[test]

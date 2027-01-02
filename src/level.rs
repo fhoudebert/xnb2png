@@ -84,6 +84,7 @@ struct Image {
 }
 
 /// Objet posé dans le niveau, que l'on peut ramasser.
+#[derive(Clone)]
 pub struct Item {
     pub id: i32,
     pub classfile: String,
@@ -150,6 +151,16 @@ struct Flash {
     strength: f32,
 }
 const FLASH_TIME: f32 = 0.35;
+
+/// Lampe du Soleil (ApolloHeal) : brisée, elle se reforme au bout de RespawnTime.
+struct Sun {
+    id: i32,
+    at: Vec2,
+    away: Option<(f32, Vec<Piece>, Crate)>,
+}
+const SUN_TIME: f32 = 25.0;
+/// Délai avant que revienne une jarre à Respawn.
+const REFILL_TIME: f32 = 15.0;
 const FLASH_TEXTURE: &str = "Lights/light";
 
 /// Halo de Krypton (Light2D) : texture teintée, de demi-côté `range`.
@@ -387,6 +398,12 @@ pub struct Level {
     pub color: [f32; 4],
     /// Ce qui n'est pas affiché, par motif.
     pub skipped: HashMap<String, usize>,
+    suns: Vec<Sun>,
+    /// Rochers posés sur une trappe, et ce qui vient d'en tomber.
+    poised: Vec<(i32, String, Vec2)>,
+    pub dropped: Vec<(String, Vec2)>,
+    /// Jarres emportées qui reviendront : combien de temps, et leurs images.
+    refills: Vec<(f32, Item, Vec<Piece>)>,
 }
 
 pub struct Camera {
@@ -484,9 +501,13 @@ fn cast(level: &str) -> Vec<(String, (String, String, String, String, usize))> {
     let one = |class: &str, mood: &str, n| (class.to_string(), (class.to_string(), mood.to_string(), String::new(), "UP".to_string(), n));
     match level.to_lowercase().as_str() {
         "forest-grove" => vec![one(HIND, "STATIONARY", 1), one(STAG, "STATIONARY", 1), one(DRYAD, "SCARED", 4)],
+        "ares-eris" => vec![one(GLADIATOR, "COMBAT", 8)],
         _ => vec![],
     }
 }
+
+/// Renfort de l'arène d'Éris.
+pub const GLADIATOR: &str = "ares\\gladitor-eris";
 
 /// Artémis en biche, le joueur en cerf, et les dryades que redeviennent les loups.
 pub const HIND: &str = "forest\\deer_artemis";
@@ -572,6 +593,8 @@ struct Parser<'a> {
     fleeting: HashSet<i32>,
     crates: Vec<Crate>,
     chests: Vec<Chest>,
+    suns: Vec<Sun>,
+    poised: Vec<(i32, String, Vec2)>,
     skipped: HashMap<String, usize>,
     tags: HashMap<String, Vec<i32>>,
     switches: Vec<Switch>,
@@ -782,6 +805,15 @@ impl Parser<'_> {
             self.skip("objet de classe introuvable");
             return (vec![], false);
         };
+        if class.kind() == "INVISIBLEWALL" && class.flag("CollidePlayer") {
+            let (w, h, solid) = (number(e, "Width"), number(e, "Height"), self.solids.len());
+            let id = text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0);
+            self.add_solid(Outline::rectangle(w, h).to_vec(), position, number(e, "Rotation"), Kind::Glass, false);
+            if self.solids.len() > solid {
+                self.walls.push(Wall { id, solid, center: (position.0 / UNIT, position.1 / UNIT), toughness: None, broken: false });
+            }
+            return (vec![], false);
+        }
         if class.flag("NoDraw") || class.flag("EditorOnly") || class.flag("MapOnly") || matches!(class.kind(), "DEBUGTEXT" | "MAPTEXT") {
             return (vec![], false);
         }
@@ -981,7 +1013,7 @@ impl Parser<'_> {
         }
         // Engine.cs : sans BodyTotalStength, 25 par unité de surface.
         let zone = Polygon::rectangle((position.0 / UNIT, position.1 / UNIT), (w, h), rotation);
-        if let Some(zone) = zone.filter(|_| layer == GAME && !wall && matches!(class.kind(), "BASIC" | "HERACLES_STATUE" | "WINE_POT") && class.flag("BreakableBody") && class.flag("Solid")) {
+        if let Some(zone) = zone.filter(|_| layer == GAME && !wall && (class.flag("ApolloHeal") || matches!(class.kind(), "BASIC" | "HERACLES_STATUE" | "WINE_POT" | "APOLLO_MACHINE")) && class.flag("BreakableBody") && class.flag("Solid")) {
             let center = (position.0 / UNIT, position.1 / UNIT);
             let spill = Spill {
                 at: center,
@@ -991,7 +1023,13 @@ impl Parser<'_> {
                 always: class.drops.clone(),
             };
             let toughness = class.number("BodyTotalStength").filter(|n| *n > 0.0).unwrap_or(w * h * 25.0);
-            self.crates.push(Crate { id, zone, center, half: (bounds.0 / 2.0, bounds.1 / 2.0), toughness, spill, fixed: class.kind() == "HERACLES_STATUE" || class.flag("Static") || class.flag("Rope"), fall: None, sunk: 0.0 });
+            self.crates.push(Crate { id, zone, center, half: (bounds.0 / 2.0, bounds.1 / 2.0), toughness, spill, fixed: matches!(class.kind(), "HERACLES_STATUE" | "APOLLO_MACHINE") || class.flag("ApolloHeal") || class.flag("Static") || class.flag("Rope"), fall: None, sunk: 0.0 });
+        }
+        if classfile.contains("drop_boulder") && layer == GAME {
+            self.poised.push((id, inventory::path(classfile), spot));
+        }
+        if class.flag("ApolloHeal") && layer == GAME {
+            self.suns.push(Sun { id, at: spot, away: None });
         }
         if let Some(rider) = self.riders.get_mut(&id) {
             (rider.upright, rider.thing) = (upright, true);
@@ -1077,6 +1115,8 @@ impl Level {
             fleeting: HashSet::new(),
             crates: Vec::new(),
             chests: Vec::new(),
+            suns: Vec::new(),
+            poised: Vec::new(),
             tags: HashMap::new(),
             switches: Vec::new(),
             zones: Vec::new(),
@@ -1176,7 +1216,7 @@ impl Level {
             }
             let gate = parser.presence(e);
             // Les ruines des statues (« s- ») attendent leur heure, invisibles.
-            let ruin = text(e, "NonVisible") == Some("true") && kind == "Brush" && text(e, "Tag").is_some_and(|t| t.starts_with("s-"));
+            let ruin = text(e, "NonVisible") == Some("true") && kind == "Brush" && text(e, "Tag").is_some_and(|t| t.starts_with("s-") || t == "darkness");
             if (text(e, "NonVisible") == Some("true") && !ruin) || (text(e, "Disabled") == Some("true") && gate.is_free()) {
                 continue;
             }
@@ -1194,6 +1234,10 @@ impl Level {
             }
             if kind == "Brush" {
                 let mut brush = parser.brush(e, layer, position);
+                if tag == Some("darkness") {
+                    // ApolloUpdate : Color.Black.
+                    brush.iter_mut().for_each(|p| p.color = [0.0, 0.0, 0.0, 1.0]);
+                }
                 if let (Some(tag), Some(piece)) = (tag, brush.iter().next()) {
                     parser.painted.entry(tag.to_string()).or_default().push((piece.id, piece.color, if ruin { 0.0 } else { 1.0 }));
                 }
@@ -1319,7 +1363,7 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pools: parser.pools, ambients: parser.ambients, slabs: parser.slabs, fountains: parser.fountains, pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
+        Ok(Level { pools: parser.pools, ambients: parser.ambients, slabs: parser.slabs, fountains: parser.fountains, pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![], suns: parser.suns, poised: parser.poised, dropped: vec![], refills: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -1331,6 +1375,14 @@ impl Level {
         found.is_some()
     }
 
+    /// Une bête lancée pousse la porte devant elle, si rien ne la verrouille.
+    pub fn shove(&mut self, at: Vec2, reach: f32) {
+        for door in self.doors.iter_mut().filter(|d| !d.opening && !d.side && d.lock.open()) {
+            let center = self.solids[door.solid].shape.center;
+            door.opening = (center.0 - at.0).abs() < reach && (center.1 - at.1).abs() < door.length / 2.0 + 2.0;
+        }
+    }
+
     /// Retire et renvoie l'objet le plus proche que touche le joueur.
     pub fn take_item(&mut self, player: (f32, f32), body: (f32, f32), accept: impl Fn(&Item) -> bool) -> Option<Item> {
         let distance = |i: &Item| (i.position.0 - player.0).hypot(i.position.1 - player.1);
@@ -1338,8 +1390,13 @@ impl Level {
             .filter(|&i| doors::overlaps(player, body, self.items[i].position, self.items[i].size) && accept(&self.items[i]))
             .min_by(|&a, &b| distance(&self.items[a]).total_cmp(&distance(&self.items[b])))?;
         let item = self.items.remove(index);
-        self.memory.removed.insert(item.id);
-        self.pieces.retain(|p| p.id != item.id);
+        let pieces: Vec<Piece> = self.pieces.extract_if(.., |p| p.id == item.id).collect();
+        // Les jarres d'eau reviennent toujours : un lieu d'apparition y veille au jardin.
+        if (self.fleeting.contains(&item.id) && item.classfile.starts_with("Carry")) || item.classfile.ends_with("daphne-water") {
+            self.refills.push((REFILL_TIME, item.clone(), pieces));
+        } else {
+            self.memory.removed.insert(item.id);
+        }
         Some(item)
     }
 
@@ -1487,6 +1544,9 @@ impl Level {
         for door in self.doors.iter_mut().filter(|d| d.id == id && open && !locked) {
             door.opening = true;
         }
+        if open && !locked {
+            self.give_way(id);
+        }
     }
 
     /// Portes et passages scellés, avec leur étiquette.
@@ -1589,6 +1649,12 @@ impl Level {
         let (broken, kept): (Vec<Crate>, Vec<Crate>) = std::mem::take(&mut self.crates).into_iter().partition(|c| c.toughness <= 0.0);
         self.crates = kept;
         for c in broken {
+            if let Some(i) = self.suns.iter().position(|s| s.id == c.id) {
+                let pieces = self.pieces.extract_if(.., |p| p.id == c.id).collect();
+                self.lights.iter_mut().filter(|l| l.id == c.id).for_each(|l| l.on = false);
+                self.suns[i].away = Some((SUN_TIME, pieces, c));
+                continue;
+            }
             self.memory.removed.insert(c.id);
             self.pieces.retain(|p| p.id != c.id);
             self.loosen(c.center, c.half);
@@ -1774,16 +1840,25 @@ impl Level {
 
     /// Torche du joueur : elle éclaire comme les lampes du niveau. None : éteinte.
     pub fn lantern(&mut self, flame: Option<(Vec2, f32)>) {
-        const LANTERN: i32 = i32::MIN;
-        if !self.lights.iter().any(|l| l.id == LANTERN) {
+        self.flare(i32::MIN, flame);
+    }
+
+    /// Ce que le feu d'Apollon éclaire.
+    pub fn beacon(&mut self, flame: Option<(Vec2, f32)>) {
+        self.flare(i32::MIN + 1, flame);
+    }
+
+    /// Une lumière qui se déplace, connue par ce numéro.
+    fn flare(&mut self, id: i32, flame: Option<(Vec2, f32)>) {
+        if !self.lights.iter().any(|l| l.id == id) {
             if flame.is_none() {
                 return;
             }
             // PackedValue, lu en dernier, l'emporte : blanche.
             let color = [1.0; 3];
-            self.lights.push(Light { id: LANTERN, on: false, texture: FLASH_TEXTURE.to_string(), position: (0.0, 0.0), rotation: 0.0, range: 0.0, color, intensity: 0.6, additive: false });
+            self.lights.push(Light { id, on: false, texture: FLASH_TEXTURE.to_string(), position: (0.0, 0.0), rotation: 0.0, range: 0.0, color, intensity: 0.6, additive: false });
         }
-        for light in self.lights.iter_mut().filter(|l| l.id == LANTERN) {
+        for light in self.lights.iter_mut().filter(|l| l.id == id) {
             light.on = flame.is_some();
             if let Some(((x, y), range)) = flame {
                 (light.position, light.range) = ((x * UNIT, y * UNIT), range * UNIT);
@@ -1799,7 +1874,7 @@ impl Level {
     /// CauseExplosion : brise les murs dont le centre est à moins de `size`, avec une lueur.
     pub fn explode(&mut self, at: (f32, f32), size: f32) {
         self.flashes.push(Flash { position: (at.0 * UNIT, at.1 * UNIT), range: size * 2.0 * UNIT, left: FLASH_TIME, total: FLASH_TIME, strength: 1.0 });
-        let near = |w: &Wall| !w.broken && (w.center.0 - at.0).hypot(w.center.1 - at.1) < size;
+        let near = |w: &Wall| !w.broken && self.solids[w.solid].kind != Kind::Glass && (w.center.0 - at.0).hypot(w.center.1 - at.1) < size;
         let fallen: Vec<usize> = (0..self.walls.len()).filter(|&i| near(&self.walls[i])).collect();
         self.shatter(&fallen);
         for c in self.crates.iter_mut().filter(|c| (c.center.0 - at.0).hypot(c.center.1 - at.1) < size) {
@@ -1839,6 +1914,7 @@ impl Level {
         });
         self.settle(dt);
         self.slide(dt);
+        self.renew(dt);
         self.drive();
         self.beat();
         for s in self.switches.iter_mut().filter(|s| s.kind == Trip::Lever) {
@@ -1856,6 +1932,68 @@ impl Level {
             for piece in self.pieces.iter_mut().filter(|p| p.id == h.id) {
                 (piece.position, piece.rotation) = ((x * UNIT, y * UNIT), h.rotation);
             }
+        }
+    }
+
+    /// Ce qui revient avec le temps : lampes du Soleil et jarres.
+    fn renew(&mut self, dt: f32) {
+        let mut back = Vec::new();
+        for sun in &mut self.suns {
+            let Some((mut left, pieces, mut lamp)) = sun.away.take() else { continue };
+            left -= dt;
+            if left > 0.0 {
+                sun.away = Some((left, pieces, lamp));
+                continue;
+            }
+            lamp.toughness = 100.0;
+            self.crates.push(lamp);
+            self.lights.iter_mut().filter(|l| l.id == sun.id).for_each(|l| l.on = true);
+            back.extend(pieces);
+        }
+        self.refills.iter_mut().for_each(|r| r.0 -= dt);
+        for (_, item, pieces) in self.refills.extract_if(.., |r| r.0 <= 0.0) {
+            self.items.push(item);
+            back.extend(pieces);
+        }
+        if !back.is_empty() {
+            let at = self.pieces.iter().position(|p| p.layer > GAME).unwrap_or(self.pieces.len());
+            self.pieces.splice(at..at, back);
+        }
+    }
+
+    /// Lampes du Soleil allumées.
+    pub fn lamps(&self) -> Vec<Vec2> {
+        self.suns.iter().filter(|s| s.away.is_none()).map(|s| s.at).collect()
+    }
+
+    /// Brise toutes les lampes, sans retour.
+    pub fn extinguish(&mut self) {
+        let ids: Vec<i32> = self.suns.drain(..).map(|s| s.id).collect();
+        self.crates.iter_mut().filter(|c| ids.contains(&c.id)).for_each(|c| c.toughness = 0.0);
+        self.lights.iter_mut().filter(|l| ids.contains(&l.id)).for_each(|l| l.on = false);
+        self.smash();
+    }
+
+    /// Une explosion vient d'avoir lieu.
+    pub fn blown(&self) -> bool {
+        self.flashes.iter().any(|f| f.strength >= 1.0 && f.left >= f.total - 0.1)
+    }
+
+    /// Piques et lames s'arrêtent pour de bon.
+    pub fn disarm(&mut self) {
+        self.hazards.clear();
+    }
+
+    /// La trappe s'ouvre : ce qui reposait dessus tombe.
+    fn give_way(&mut self, id: i32) {
+        let Some(door) = self.doors.iter().find(|d| d.id == id && d.side) else { return };
+        let (at, half) = (self.solids[door.solid].shape.center, door.length / 2.0 + 1.0);
+        let above = |p: Vec2| (p.0 - at.0).abs() < half && p.1 < at.1 + 2.0 && p.1 > at.1 - 14.0;
+        let mines: Vec<(i32, String, Vec2)> = self.items.iter().filter(|i| i.classfile.contains("mine")).map(|i| (i.id, inventory::path(&i.classfile), (i.position.0 / UNIT, i.position.1 / UNIT))).filter(|m| above(m.2)).collect();
+        self.items.retain(|i| !mines.iter().any(|m| m.0 == i.id));
+        for (id, classfile, spot) in self.poised.extract_if(.., |p| above(p.2)).chain(mines) {
+            self.pieces.retain(|p| p.id != id);
+            self.dropped.push((classfile, spot));
         }
     }
 

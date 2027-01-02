@@ -35,6 +35,8 @@ pub struct Keep {
     pub risen: bool,
     /// Passages au Léthé (LetheAttempts) ; non enregistré.
     pub lethe: u32,
+    /// Ce qu'Apollon a confisqué : classe et solidités (SpecialSavedObjects).
+    pub seized: Vec<(String, Vec<f32>)>,
 }
 
 /// Une partie, à l'instant où elle est enregistrée.
@@ -93,6 +95,10 @@ impl Save {
             let fields: Vec<&dyn Display> = std::iter::once(classfile as &dyn Display).chain(strengths.iter().map(|s| s as &dyn Display)).collect();
             line(out, "objet", &fields);
         }
+        for (classfile, strengths) in &keep.seized {
+            let fields: Vec<&dyn Display> = std::iter::once(classfile as &dyn Display).chain(strengths.iter().map(|s| s as &dyn Display)).collect();
+            line(out, "saisi", &fields);
+        }
         line(out, "mains", &[&pack.weapon, &pack.shield, &pack.melee]);
         for worn in &pack.worn {
             line(out, "habit", &[worn]);
@@ -143,6 +149,7 @@ impl Save {
             "pieces" => keep.purse.coins = f.next()?,
             "recette" => keep.purse.recipes.push(f.text()?),
             "objet" => pack.stacks.push((f.text()?, f.rest()?)),
+            "saisi" => keep.seized.push((f.text()?, f.rest()?)),
             "mains" => (pack.weapon, pack.shield, pack.melee) = (f.text()?, f.text()?, f.text()?),
             "habit" => pack.worn.push(f.text()?),
             "histoire" => keep.saga.world.extend(f.rest::<String>()?),
@@ -318,6 +325,7 @@ mod tests {
     fn sample() -> Save {
         let mut keep = Keep { health: Some(0.1 + 0.2), potions: [0.0, 12.5, 0.0], ..Keep::default() };
         keep.purse.coins = 42;
+        keep.seized.push(("Arme/arc".into(), vec![12.0, 3.5]));
         keep.bag.add(ware("Arme/lance longue").unwrap(), 2);
         keep.bag.add(ware("Trait/fleche").unwrap(), 7);
         keep.bag.cycle(Tab::Arrows);

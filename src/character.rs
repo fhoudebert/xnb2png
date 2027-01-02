@@ -82,6 +82,20 @@ pub struct Traits {
     /// IgnoreWater, et IgnorePoison.
     pub dry: bool,
     pub immune: bool,
+    /// HeadHitOnly : seuls les coups à la tête portent.
+    pub head_only: bool,
+    /// StartingHealthPercentage : part de santé au départ.
+    pub start: f32,
+    /// StatueAnimation : il garde cette pose tant qu'on n'approche pas.
+    pub statue: Option<String>,
+    /// ApolloPowers : la lumière du Soleil le protège.
+    pub sunlit: bool,
+    /// GodDeath : il meurt en dieu.
+    pub divine: bool,
+    /// BoneTextureScale : dieux, statues et géants ont des images plus fines.
+    pub grain: f32,
+    /// PotionType.STATIC : rien ne le déplace.
+    pub rooted: bool,
     pub wild: Wild,
 }
 
@@ -111,6 +125,13 @@ impl Default for Traits {
             walks: false,
             dry: false,
             immune: false,
+            head_only: false,
+            start: 1.0,
+            statue: None,
+            sunlit: false,
+            divine: false,
+            grain: 1.0,
+            rooted: false,
             drops: vec![],
             nimble: false,
             wild: Wild::default(),
@@ -151,6 +172,8 @@ pub struct Character {
     pub name: String,
     /// Geste continu (ConstantUse) du personnage au repos.
     pub habit: Option<String>,
+    /// RandomStatueAnimations : poses d'une statue, une par personnage.
+    pub poses: Vec<String>,
 }
 
 fn invalid(message: String) -> io::Error {
@@ -158,7 +181,8 @@ fn invalid(message: String) -> io::Error {
 }
 
 /// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
-const TRAITS: [&str; 41] = [
+const TRAITS: [&str; 48] = [
+    "ActivePotions", "BoneTextureScale", "HeadHitOnly", "StartingHealthPercentage", "StatueAnimation", "ApolloPowers", "GodDeath",
     "Reform", "ReformTime", "ReformDistance", "ShadeDie", "NymphDie", "IgnoreWater", "IgnorePoison",
     "BaseMovementForce", "ForceMultiply_Air", "TurnMultiply", "Maxspeed_Running", "Maxspeed_Walking", "Maxspeed_Fly", "Density", "AI_AutoJump",
     "AIRetreatProb", "AIJumpAttackProb", "AIType",
@@ -239,7 +263,7 @@ fn attacks_within(xml: &str) -> Option<f32> {
             && element(b, "AIType").is_some_and(|t| t.split_whitespace().any(|w| w == "PLAYER"))
             && !GATES.iter().any(|g| b.contains(g))
     };
-    xml.split("<CharacterAction>").skip(1).filter(attack).map(|b| element(b, "FocusDistance").and_then(|d| d.parse().ok()).unwrap_or(0.0)).reduce(f32::max)
+    xml.split("<CharacterAction>").skip(1).filter_map(|b| b.split("</CharacterAction>").next()).filter(attack).map(|b| element(b, "FocusDistance").and_then(|d| d.parse().ok()).unwrap_or(0.0)).reduce(f32::max)
 }
 
 /// StateBehavoir à ForceWalk, sans condition ni but : il marche toujours.
@@ -261,7 +285,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     let mut fields: Vec<(&str, Option<String>)> = TRAITS.iter().map(|&t| (t, None)).collect();
     let mut choices: [Option<Vec<String>>; 4] = Default::default();
     let (mut sells, mut display, mut habit, mut free) = (None, None, None, None);
-    let (mut teaches, mut resets) = (None, None);
+    let (mut teaches, mut resets, mut poses) = (None, None, None);
     let (mut attacks, mut drops, mut walks) = (None, None, false);
     let (mut fears, mut spread) = (None, None);
     let mut part = Part::default();
@@ -284,6 +308,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
             line(Line::Armor, "ArmorUpgradeBuy", "ArmorUpgradeMaxLevel", 8).or_else(|| line(Line::Skill, "WeaponUpgradeBuy", "WeaponUpgradeMaxLevel", 4))
         });
         resets = resets.or_else(|| element(&xml, "ResetOnReEnter").map(|t| t == "true"));
+        poses = poses.or_else(|| string_list(&xml, "RandomStatueAnimations"));
         walks |= self::walks(&xml);
         drops = drops.or_else(|| string_list(&xml, "ItemDrops"));
         sells = sells.or_else(|| offers(&xml));
@@ -379,6 +404,13 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         walks,
         dry: flag("IgnoreWater"),
         immune: flag("IgnorePoison"),
+        head_only: flag("HeadHitOnly"),
+        start: number("StartingHealthPercentage").unwrap_or(1.0),
+        statue: field("StatueAnimation").map(str::to_string),
+        sunlit: flag("ApolloPowers"),
+        divine: flag("GodDeath"),
+        rooted: field("ActivePotions").is_some_and(|p| p.contains("STATIC")),
+        grain: number("BoneTextureScale").unwrap_or(1.0),
         nimble: flag("IgnoreTraps"),
     };
     Ok(Character {
@@ -397,6 +429,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         resets: resets == Some(true),
         name: display.unwrap_or_else(|| name.to_string()),
         habit,
+        poses: poses.unwrap_or_default(),
         choices: choices.into_iter().flatten().filter(|l| !l.is_empty()).collect(),
     })
 }
@@ -428,7 +461,7 @@ mod tests {
         fs::write(dir.join("fils.xml"), "<C><!-- <Skinfile>non</Skinfile> --><BaseFile>zone\\Base</BaseFile><CharacterColor>Blue</CharacterColor></C>").unwrap();
         let c = load(&dir, "fils").unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(c, Character { traits: Traits::default(), part: Part::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, spread: 0.0, items: vec![], hands: None, choices: vec![], sells: vec![], gifts: vec![], teaches: None, resets: false, name: "fils".into(), habit: None });
+        assert_eq!(c, Character { traits: Traits::default(), part: Part::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, spread: 0.0, items: vec![], hands: None, choices: vec![], sells: vec![], gifts: vec![], teaches: None, resets: false, name: "fils".into(), habit: None, poses: vec![] });
     }
 
     #[test]
@@ -437,6 +470,8 @@ mod tests {
         assert_eq!(attacks_within(&action("")), Some(30.0));
         assert_eq!(attacks_within(&action("<IsTriggered>fight</IsTriggered>")), None);
         assert_eq!(attacks_within("<CharacterAction><AIType>PLAYER</AIType></CharacterAction>"), None);
+        // Les conditions d'un dialogue qui suit ne regardent pas l'attaque.
+        assert_eq!(attacks_within(&(action("") + "<DialogType><IsTriggered>fight</IsTriggered></DialogType>")), Some(30.0));
     }
 
     #[test]

@@ -287,6 +287,8 @@ pub struct Part {
     /// Ennemis et frayeurs, et NoTargetUnlessTriggered : quand on peut s'en prendre à lui.
     pub feuds: Vec<Feud>,
     pub spared: Option<String>,
+    /// Une action sans condition lui fait voir le joueur à travers les murs (IgnoreLOS).
+    pub keen: bool,
 }
 
 impl Part {
@@ -302,6 +304,8 @@ impl Part {
         let event = |name| child(root, name).map(Event::read).filter(|e| !e.is_idle());
         self.last_death = self.last_death.take().or_else(|| event("EventOnDeath"));
         self.death = self.death.take().or_else(|| event("EventOnSelfDeath"));
+        let keen = |a: Node| flag(a, "IgnoreLOS") && Gate::read(a).is_free() && text(a, "AIType").is_some_and(|t| t.split_whitespace().any(|w| w == "PLAYER"));
+        self.keen |= root.descendants().filter(|n| n.has_tag_name("CharacterAction")).any(keen);
         self.borrow(root);
     }
 
