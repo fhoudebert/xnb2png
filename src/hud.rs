@@ -378,11 +378,27 @@ impl Hud {
         }
     }
 
-    /// AddConsoleText : une ligne au-dessus de la barre de vie.
+    /// AddConsoleText : un message au-dessus de la barre de vie.
     pub fn note(&self, text: &str, opacity: f32, screen: (f32, f32)) -> Vec<Quad> {
         let mut p = Painter { hud: self, screen, quads: vec![] };
-        let width = self.medium.as_ref().map_or(0.0, |(f, _)| f.width(text));
-        p.label(text, ((screen.0 - width) / 2.0).round(), screen.1 - 150.0, width, opacity);
+        let Some((font, _)) = &self.medium else { return vec![] };
+        // Un billet prend plusieurs lignes : elles montent.
+        let lines = wrap(text, (screen.0 * 0.6).min(900.0), font);
+        for (i, line) in lines.iter().rev().enumerate() {
+            let width = font.width(line);
+            p.label(line, ((screen.0 - width) / 2.0).round(), screen.1 - 150.0 - font.line * i as f32, width, opacity);
+        }
+        p.quads
+    }
+
+    /// Objectifs en cours, en haut à gauche.
+    pub fn objectives(&self, list: &[(&str, bool)], screen: (f32, f32)) -> Vec<Quad> {
+        let mut p = Painter { hud: self, screen, quads: vec![] };
+        let Some((font, _)) = &self.medium else { return vec![] };
+        for (i, (text, done)) in list.iter().enumerate() {
+            let text = format!("{} {text}", if *done { "x" } else { "-" });
+            p.label(&text, MARGIN * 2.0, MARGIN * 2.0 + (font.line + 4.0) * i as f32, font.width(&text), if *done { 0.5 } else { 1.0 });
+        }
         p.quads
     }
 
@@ -416,6 +432,15 @@ impl Hud {
         let mut p = Painter { hud: self, screen, quads: vec![] };
         // Un quart de gris transparent : « menu-fill » n'a pas de centre, comme pour les bandeaux.
         p.part("ui-itembox-cap", [0.0, 0.0, screen.0, screen.1], [0.3, 0.1, 0.3, 0.3], [0.0, 0.0, 0.0, 0.5]);
+        let center = |p: &mut Painter, text: &str, y: f32| {
+            let width = self.medium.as_ref().map_or(0.0, |(f, _)| f.width(text));
+            p.label(text, ((screen.0 - width) / 2.0).round(), y, width, 1.0);
+        };
+        center(&mut p, help, screen.1 - 115.0);
+        if panel.desk == Desk::Journal && panel.offers.is_empty() {
+            // Rien que des objectifs.
+            return p.quads;
+        }
         let (x, y) = Self::panel_origin(panel, screen);
         let rows = panel.rows();
         let tall = 50.0 * rows.len().max(1) as f32;
@@ -433,12 +458,7 @@ impl Hud {
         if rows.end < panel.offers.len() {
             p.sprite("ui-arrow", x - 10.0, y + tall + 12.0, WHITE);
         }
-        let center = |p: &mut Painter, text: &str, y: f32| {
-            let width = self.medium.as_ref().map_or(0.0, |(f, _)| f.width(text));
-            p.label(text, ((screen.0 - width) / 2.0).round(), y, width, 1.0);
-        };
         center(&mut p, title, (y - h - 70.0).max(60.0));
-        center(&mut p, help, screen.1 - 115.0);
         for (row, i) in rows.enumerate() {
             let offer = &panel.offers[i];
             let Some(article) = catalog.get(&offer.classfile) else { continue };

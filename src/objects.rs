@@ -20,6 +20,10 @@ impl Class {
     pub fn text(&self, name: &str) -> Option<&str> {
         self.fields.get(name).map(String::as_str)
     }
+    /// A-t-elle un champ composé de ce nom ?
+    pub fn has(&self, name: &str) -> bool {
+        self.fields.keys().any(|k| k.strip_prefix(name).is_some_and(|rest| rest.starts_with('.')))
+    }
     pub fn flag(&self, name: &str) -> bool {
         self.text(name) == Some("true")
     }

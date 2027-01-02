@@ -24,6 +24,7 @@ pub mod sentry;
 pub mod shots;
 pub mod trade;
 pub mod skin;
+pub mod story;
 pub mod tdict;
 pub mod traps;
 pub mod waypoints;

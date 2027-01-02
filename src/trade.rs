@@ -227,6 +227,8 @@ pub enum Desk {
     Chest,
     /// Pièces d'armure possédées : on choisit celles qui se voient.
     Wear,
+    /// Billets ramassés : on les relit.
+    Journal,
 }
 
 /// Liste ouverte à l'écran : le joueur y choisit au lieu de bouger.
@@ -260,6 +262,12 @@ impl Panel {
     pub fn craft(purse: &Purse) -> Self {
         let offers = purse.recipes.iter().map(|r| Offer { classfile: r.clone(), amount: None, recipe: false }).collect();
         Panel::new(Desk::Craft, offers, 0)
+    }
+
+    /// Le carnet : billets et lettres.
+    pub fn journal(bag: &Inventory) -> Self {
+        let notes = bag.stacks.iter().filter(|s| s.ware.note.is_some());
+        Panel::new(Desk::Journal, notes.map(|s| Offer { classfile: s.ware.classfile.clone(), amount: None, recipe: false }).collect(), 0)
     }
 
     pub fn wardrobe(bag: &Inventory) -> Self {
@@ -299,7 +307,7 @@ impl Panel {
             Desk::Buy if offer.recipe => Some(article.recipe_price),
             Desk::Buy => Some(article.price),
             Desk::Sell => article.resale,
-            Desk::Craft | Desk::Chest | Desk::Wear => None,
+            Desk::Craft | Desk::Chest | Desk::Wear | Desk::Journal => None,
         }
     }
 
@@ -309,7 +317,7 @@ impl Panel {
         match self.desk {
             Desk::Buy => !article.unported && self.price(offer, catalog).is_some_and(|p| p <= purse.coins),
             Desk::Craft => !article.unported && article.needs.iter().all(|(name, n)| bag.count(name) >= *n),
-            Desk::Sell | Desk::Chest => true,
+            Desk::Sell | Desk::Chest | Desk::Journal => true,
             Desk::Wear => bag.worn().any(|w| w == offer.classfile),
         }
     }
@@ -322,6 +330,9 @@ impl Panel {
         if article.unported && self.desk != Desk::Sell {
             return Some(refused(format!("{} : effet pas encore porté", article.name)));
         }
+        if self.desk == Desk::Journal {
+            return None;
+        }
         if self.desk == Desk::Wear {
             bag.wear(&offer.classfile);
             return Some(Deal { text: article.name.clone(), done: true });
@@ -330,7 +341,7 @@ impl Panel {
             return Some(refused(format!("Max {} {}", article.ware.max.max(1), article.ware.plural)));
         }
         let text = match self.desk {
-            Desk::Wear => String::new(),
+            Desk::Wear | Desk::Journal => String::new(),
             Desk::Sell => {
                 bag.remove(&offer.classfile, 1);
                 purse.coins += price;

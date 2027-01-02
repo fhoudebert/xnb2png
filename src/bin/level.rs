@@ -5,7 +5,7 @@
 //! Haut et Bas pour escalader, Bas + Espace pour descendre d'une plateforme, E pour les portes et
 //! pour ramasser, J pour frapper (Haut ou Bas orientent le coup), K pour lever le bouclier,
 //! tenir J avec un arc, un javelot ou une bombe pour viser (Haut, Bas) et relâcher pour tirer,
-//! I pour lancer l'arme en main, 1 armes, 2 flèches, 3 bombes, 4 fioles, C pour fabriquer, V pour choisir l'armure visible, Q pour changer de bouclier, F pour boire un nectar. L : éclairage.
+//! I pour lancer l'arme en main, 1 armes, 2 flèches, 3 bombes, 4 fioles, C pour fabriquer, V pour choisir l'armure visible, N pour le carnet (billets et objectifs), Q pour changer de bouclier, F pour boire un nectar. L : éclairage.
 //! Un piège ou une mine en main : J ou clic gauche le pose, I ou clic du milieu le lance.
 //! F5 : enregistrer la partie, F9 : reprendre la dernière ; --continue la reprend dès le lancement.
 #[path = "../gpu.rs"]
@@ -16,7 +16,7 @@ use gpu::Gpu;
 use sdl3::event::Event;
 use sdl3::keyboard::{Keycode, Mod, Scancode};
 use sdl3::mouse::MouseButton;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ use xnb2png::font::{self, Font};
 use xnb2png::game::{Input, Play};
 use xnb2png::hud::{self, Fades, Hud, Pointer, Quad};
 use xnb2png::inventory::{Inventory, Potion, Tab, Ware};
-use xnb2png::level::{self, Camera, Level};
+use xnb2png::level::{self, Camera, Level, Signal};
 use xnb2png::loot::{Gain, Loot, Spill};
 use xnb2png::memory::Memory;
 use xnb2png::particles::Particles;
@@ -41,6 +41,7 @@ use xnb2png::scene::{Mode, Vertex};
 use xnb2png::sentry;
 use xnb2png::shots::{Launch, Owner, Shots, Trap};
 use xnb2png::skin::Skin;
+use xnb2png::story::{Cue, Deed, Saga, Story, Talk};
 use xnb2png::trade::{self, Line, Catalog, Desk, Offer, Panel};
 use xnb2png::traps;
 use xnb2png::xnb;
@@ -98,6 +99,17 @@ struct Scene {
     no_followers: bool,
     /// Dernier message, et le temps qu'il reste affiché.
     note: (String, f32),
+    /// Messages qui attendent leur tour.
+    notes: VecDeque<String>,
+    story: Story,
+    /// Le joueur est entré : les événements du niveau ont commencé.
+    entered: bool,
+    /// Story::turn la dernière fois que le niveau et ses habitants en ont tenu compte.
+    heeded: u32,
+    /// Ce que l'on vient de prendre : entité du niveau, s'il en est une, et classe.
+    picked: Vec<(Option<i32>, String)>,
+    /// L'histoire demande une sauvegarde automatique.
+    autosave: bool,
     shield_key: String,
     /// Équipements déjà chargés, par classe.
     outfits: HashMap<String, Equipment>,
@@ -135,10 +147,14 @@ impl Scene {
             }
         });
         let xml = find(content, "Settings/Singleplayer.xml").and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
-        let memory = keep.levels.get(&name.to_lowercase()).filter(|_| !forgets(&xml, name));
+        let memory = keep.levels.get(&name.to_lowercase()).filter(|m| !forgets(&xml, name, m));
         if let Some(memory) = memory {
             level.recall(memory);
         }
+        let story = Story::load(content, name, memory.map_or_else(Default::default, |m| m.triggers.clone()));
+        let known = |c: &str| story.holds(&keep.saga, None, c);
+        level.lift(known);
+        level.veil(known);
         let particles = Particles::load(content, &mut level.textures, seed);
         let left = memory.map_or(&[][..], |m| &m.left);
         let spills: Vec<Spill> = level.spills().cloned().chain(level.npcs.iter().map(Npc::spill)).chain([Spill { always: left.iter().map(|l| l.classfile.clone()).collect(), ..Spill::default() }]).collect();
@@ -152,7 +168,7 @@ impl Scene {
         let kept = memory.filter(|m| m.staying).map(|m| &m.stocks);
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], autosave: false, shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -195,7 +211,7 @@ impl Scene {
 
     /// Engine.SaveLevel : l'état du niveau, au moment d'en sortir ou, `staying`, d'enregistrer la partie.
     fn remember(&self, crowd: Option<&Crowd>, staying: bool) -> (String, Memory) {
-        let mut memory = Memory { staying, ..self.level.remember() };
+        let mut memory = Memory { staying, triggers: self.story.local.clone(), ..self.level.remember() };
         if staying {
             memory.stocks = self.stocks.iter().filter_map(|(i, offers)| Some((self.shops.get(*i)?.id, offers.clone()))).collect();
         }
@@ -209,7 +225,139 @@ impl Scene {
     /// Montre un message au-dessus de la barre de vie.
     fn say(&mut self, text: &str) {
         println!("{text}");
-        self.note = (text.to_string(), 3.0);
+        // Le temps de lire un billet.
+        self.note = (text.to_string(), (text.len() as f32 / 14.0).clamp(3.0, 15.0));
+    }
+
+    /// Message de l'histoire : il attend que le précédent ait été lu.
+    fn announce(&mut self, text: String) {
+        if self.note.1 > 0.0 {
+            self.notes.push_back(text);
+        } else {
+            self.say(&text);
+        }
+    }
+
+    /// Trigger d'un objet que l'on vient de prendre, d'ouvrir ou d'emprunter.
+    fn whisper(&mut self, saga: &mut Saga, id: i32) {
+        let words = self.level.charm(id).and_then(|c| c.words.clone());
+        if let Some(words) = words.filter(|w| !self.story.holds(saga, None, w)) {
+            self.story.add(saga, &words);
+        }
+    }
+
+    /// Ce que l'on a pris sert aussi l'histoire ; un billet se lit aussitôt.
+    fn follow(&mut self, content: &Path, keep: &mut Keep) {
+        for (id, classfile) in std::mem::take(&mut self.picked) {
+            if let Some(event) = Cue::load(content, &classfile).taken {
+                self.story.run(&mut keep.saga, &event, None);
+            }
+            if let Some(id) = id {
+                self.whisper(&mut keep.saga, id);
+            }
+            if let Some(note) = keep.bag.stacks.iter().find(|s| s.ware.classfile == classfile).and_then(|s| s.ware.note.clone()) {
+                self.say(&note);
+            }
+        }
+    }
+
+    /// Un pas d'histoire : zones, interrupteurs, morts, rencontres, puis leurs effets.
+    fn unfold(&mut self, play: &Play, mut crowd: Option<&mut Crowd>, keep: &mut Keep) {
+        if !std::mem::replace(&mut self.entered, true) {
+            self.story.enter(&mut keep.saga);
+        }
+        self.story.wait(&mut keep.saga, STEP);
+        let here = play.body.position;
+        if play.fighter.alive() {
+            for (signal, words) in self.level.tread(here, play.size()) {
+                match (signal, crowd.as_deref_mut()) {
+                    (Signal::Level, _) => self.story.add(&mut keep.saga, &words),
+                    (Signal::World, _) => self.story.add_world(&mut keep.saga, &words),
+                    (Signal::Alarm, Some(crowd)) => crowd.provoke(here, &self.level.solids),
+                    (Signal::Alarm, None) => {}
+                }
+            }
+        }
+        for i in std::mem::take(&mut self.level.tripped) {
+            let switch = &self.level.switches[i];
+            let (words, story, saga) = (switch.words.clone(), &mut self.story, &mut keep.saga);
+            match (switch.pulled, switch.world) {
+                (true, true) => story.add_world(saga, &words),
+                (true, false) => story.add(saga, &words),
+                (false, true) => story.drop_world(saga, &words),
+                (false, false) => story.drop_level(&words),
+            }
+        }
+        for event in std::mem::take(&mut self.level.omens) {
+            self.story.run(&mut keep.saga, &event, None);
+        }
+        // Avant les rencontres : qui est là, et qui a déjà quitté la scène ?
+        self.fulfil(crowd.as_deref_mut(), keep);
+        if let Some(crowd) = crowd.as_deref_mut() {
+            for (who, event) in std::mem::take(&mut crowd.dirges) {
+                self.story.run(&mut keep.saga, &event, Some(who));
+            }
+            let met = {
+                let (story, saga) = (&self.story, &keep.saga);
+                play.fighter.alive().then(|| crowd.hails(here, &self.level.solids, |who, c| story.holds(saga, Some(who), c))).flatten()
+            };
+            if let Some((who, name, talk)) = met {
+                self.hear(&mut keep.saga, who, name, talk);
+            }
+        }
+        self.fulfil(crowd, keep);
+        if self.note.1 <= 0.0 {
+            if let Some(next) = self.notes.pop_front() {
+                self.say(&next);
+            }
+        }
+    }
+
+    /// Un personnage parle au joueur. Le texte des dialogues n'est pas dans Content.
+    fn hear(&mut self, saga: &mut Saga, who: i32, name: &str, talk: &Talk) {
+        self.announce(format!("{name} vous parle (texte absent)"));
+        self.story.talk(saga, talk, who);
+    }
+
+    /// Applique les effets en attente, puis ce qu'ils changent aux conditions de chacun.
+    fn fulfil(&mut self, mut crowd: Option<&mut Crowd>, keep: &mut Keep) {
+        for deed in self.story.deeds() {
+            let level = &mut self.level;
+            match deed {
+                Deed::Rouse(tag) => level.rouse(&tag),
+                Deed::Quell(tag) => level.quell(&tag),
+                Deed::Seal(name) => level.seal(&name),
+                Deed::Unseal(name) => level.unseal(&name),
+                Deed::Light(name, on) => level.light(&name, on),
+                Deed::Remove(name) => {
+                    level.erase(&name);
+                    crowd.iter_mut().for_each(|c| c.remove(&name));
+                }
+                Deed::Kill(name) => crowd.iter_mut().for_each(|c| c.kill(&name)),
+                Deed::Alone(who) => crowd.iter_mut().for_each(|c| c.alone(who)),
+                Deed::Forfeit(word) => {
+                    let given: Vec<(String, usize)> = keep.bag.stacks.iter().filter(|s| s.ware.forfeit.as_ref() == Some(&word)).map(|s| (s.ware.classfile.clone(), s.count())).collect();
+                    for (classfile, n) in given {
+                        keep.bag.remove(&classfile, n);
+                    }
+                }
+                Deed::Say(text) => self.announce(text),
+                Deed::Save => self.autosave = true,
+            }
+        }
+        if std::mem::replace(&mut self.heeded, self.story.turn) != self.story.turn {
+            let (story, saga) = (&self.story, &keep.saga);
+            self.level.veil(|c| story.holds(saga, None, c));
+            if let Some(crowd) = crowd {
+                crowd.heed(|who, c| story.holds(saga, Some(who), c));
+            }
+        }
+    }
+
+    /// Avant de quitter le niveau : rien ne doit rester en suspens.
+    fn conclude(&mut self, crowd: Option<&mut Crowd>, keep: &mut Keep) {
+        self.story.wait(&mut keep.saga, f32::INFINITY);
+        self.fulfil(crowd, keep);
     }
 
     /// La partie telle qu'elle est.
@@ -296,11 +444,15 @@ impl Scene {
                 Desk::Sell => (shop, "Haut, Bas : choisir   Entrée : vendre   Tab : acheter   Échap : fermer"),
                 Desk::Craft => ("Fabrication", "Haut, Bas : choisir   Entrée : fabriquer   Échap : fermer"),
                 Desk::Wear => ("Armures", "Haut, Bas : choisir   Entrée : montrer cette pièce   Échap : fermer"),
+                Desk::Journal => ("Carnet", "Haut, Bas : choisir   Échap : fermer"),
                 Desk::Chest => ("Coffre", "Haut, Bas : choisir   Entrée : prendre   Échap : fermer"),
             };
+            if panel.desk == Desk::Journal {
+                quads.extend(hud.objectives(&self.story.objectives(&keep.saga), screen));
+            }
             quads.extend(hud.panel(panel, title, help, &self.catalog, &keep.bag, &keep.purse, screen));
         }
-        if self.note.1 > 0.0 {
+        if self.note.1 > 0.0 && self.panel.as_ref().is_none_or(|p| p.desk != Desk::Journal) {
             quads.extend(hud.note(&self.note.0, self.note.1.min(1.0), screen));
         }
         quads
@@ -332,10 +484,10 @@ enum Action {
     Gained(Gain),
 }
 
-/// ResetLevelOnReenterUnlessTriggered : le niveau repart de zéro tant qu'un événement n'a pas eu
-/// lieu. Les déclencheurs ne sont pas portés : il n'a jamais lieu.
-fn forgets(xml: &str, name: &str) -> bool {
-    map_has(xml, name, "<ResetLevelOnReenterUnlessTriggered>")
+/// ResetLevelOnReenterUnlessTriggered : le niveau repart de zéro tant que ce déclencheur n'y a pas eu lieu.
+fn forgets(xml: &str, name: &str, memory: &Memory) -> bool {
+    const TAG: &str = "<ResetLevelOnReenterUnlessTriggered>";
+    map_has(xml, name, TAG) && !memory.staying && !memory.triggers.iter().any(|t| map_has(xml, name, &format!("{TAG}{t}<")))
 }
 
 /// Vrai si la <Map> de ce niveau, dans Singleplayer.xml, contient `what`.
@@ -372,8 +524,8 @@ fn barred(lock: &Lock, bag: &Inventory) -> Option<String> {
 }
 
 /// Ce que ferait la touche d'action ici : texte de l'info-bulle et point désigné (pixels).
-fn hint(scene: &Scene, crowd: Option<&Crowd>, position: (f32, f32), size: (f32, f32), bag: &Inventory) -> Option<(String, (f32, f32))> {
-    let level = &scene.level;
+fn hint(scene: &Scene, crowd: Option<&Crowd>, position: (f32, f32), size: (f32, f32), keep: &Keep) -> Option<(String, (f32, f32))> {
+    let (level, bag) = (&scene.level, &keep.bag);
     if let Some((i, at)) = level.door_at(position, size) {
         return Some((barred(&level.doors[i].lock, bag).unwrap_or_else(|| "E  Open".to_string()), at));
     }
@@ -392,6 +544,15 @@ fn hint(scene: &Scene, crowd: Option<&Crowd>, position: (f32, f32), size: (f32, 
     if let Some(i) = level.chest_at(position, size) {
         let chest = &level.chests[i];
         return Some((barred(&chest.lock, bag).unwrap_or_else(|| "E  Open".to_string()), (chest.position.0, chest.position.1 - chest.size.1 / 2.0 * level::UNIT)));
+    }
+    if let Some(i) = level.lever_at(position, size) {
+        let lever = &level.switches[i];
+        let text = if lever.pulled { "E  Switch Off" } else { "E  Switch On" };
+        return Some((text.to_string(), (lever.position.0, lever.position.1 - lever.size.1 / 2.0 * level::UNIT)));
+    }
+    let holds = |who, c: &str| scene.story.holds(&keep.saga, Some(who), c);
+    if let Some((_, above)) = crowd.and_then(|c| c.talker(units(position), holds)) {
+        return Some(("E  Talk".to_string(), above));
     }
     if let Some((_, above)) = crowd.and_then(|c| c.merchant(units(position))) {
         return Some(("E  Trade".to_string(), above));
@@ -449,12 +610,16 @@ fn pick_up(scene: &mut Scene, position: (f32, f32), size: (f32, f32), bag: &mut 
                 bag.take_back(ware.clone(), strength);
                 return Some(Action::Taken(name, ware.tab));
             }
+            if let Gain::Ware(ware, _) = &gain {
+                scene.picked.push((None, ware.classfile.clone()));
+            }
             return Some(taken(name, gain, bag));
         };
         let (name, tab) = (ware.name.clone(), ware.tab);
         bag.take_back(ware, strength);
         return Some(Action::Taken(name, tab));
     };
+    scene.picked.push((Some(item.id), xnb2png::inventory::path(&item.classfile)));
     Some(taken(item.name, wares.get(&item.classfile)?.clone(), bag))
 }
 
@@ -560,6 +725,18 @@ fn open_craft(content: &Path, scene: &mut Scene, keep: &Keep) {
     scene.panel = Some(Panel::craft(&keep.purse));
 }
 
+/// Carnet : billets ramassés et objectifs en cours.
+fn open_journal(content: &Path, scene: &mut Scene, keep: &Keep) {
+    let panel = Panel::journal(&keep.bag);
+    for offer in &panel.offers {
+        scene.catalog.learn(content, &offer.classfile);
+    }
+    if panel.offers.is_empty() && scene.story.objectives(&keep.saga).is_empty() {
+        return scene.say("Carnet vide : ni billet, ni objectif");
+    }
+    scene.panel = Some(panel);
+}
+
 fn open_wardrobe(content: &Path, scene: &mut Scene, keep: &Keep) {
     let panel = Panel::wardrobe(&keep.bag);
     if panel.offers.is_empty() {
@@ -584,7 +761,6 @@ fn open_chest(content: &Path, scene: &mut Scene, keep: &mut Keep, i: usize) {
     let mut offers: Vec<Offer> = Vec::new();
     for name in names {
         if !scene.catalog.learn(content, &name) {
-            // Les notes ne se portent pas encore.
             continue;
         }
         let classfile = xnb2png::inventory::path(&name);
@@ -593,6 +769,7 @@ fn open_chest(content: &Path, scene: &mut Scene, keep: &mut Keep, i: usize) {
             None => offers.push(Offer { classfile, amount: Some(1), recipe: false }),
         }
     }
+    scene.whisper(&mut keep.saga, id);
     store(scene, i, &offers);
     if offers.is_empty() {
         scene.say("Empty");
@@ -635,6 +812,7 @@ fn undo(scene: &mut Scene, keep: &mut Keep, id: i32, lock: &Lock) -> bool {
     keep.bag.remove(&classfile, 1);
     scene.say(&format!("{name} -1"));
     scene.level.unlock(id);
+    scene.level.herald(id);
     true
 }
 
@@ -660,6 +838,7 @@ fn press(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fa
         }
         Press::Close => return false,
         Press::Confirm => {
+            let chosen = panel.offers.get(panel.at).map(|o| o.classfile.clone());
             if let Some(deal) = panel.choose(&scene.catalog, &mut keep.bag, &mut keep.purse) {
                 scene.say(&deal.text);
                 if deal.done {
@@ -671,7 +850,11 @@ fn press(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fa
                             panel.select(panel.at);
                         }
                         (Desk::Buy, None) => _ = scene.stocks.insert(panel.owner, panel.offers.clone()),
-                        (Desk::Chest, _) => store(scene, panel.owner, &panel.offers),
+                        (Desk::Chest, _) => {
+                            store(scene, panel.owner, &panel.offers);
+                            scene.picked.extend(chosen.map(|c| (None, c)));
+                            scene.follow(content, keep);
+                        }
                         _ => {}
                     }
                     reload = dress(content, scene, play, &keep.bag);
@@ -697,8 +880,8 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         if matches!(panel.desk, Desk::Buy | Desk::Sell) {
             fades.coins = 5.0;
         }
-        // L'atelier et la garde-robe suspendent le jeu ; devant un marchand ou un coffre, il continue sans nous.
-        if matches!(panel.desk, Desk::Craft | Desk::Wear) {
+        // L'atelier, la garde-robe et le carnet suspendent le jeu ; devant un marchand ou un coffre, il continue sans nous.
+        if matches!(panel.desk, Desk::Craft | Desk::Wear | Desk::Journal) {
             return false;
         }
         input = Input::default();
@@ -742,6 +925,7 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         receive(play, keep, fades, gain);
     }
     scene.level.animate(STEP);
+    scene.unfold(play, crowd, keep);
     fades.update();
     (keep.health, keep.armor) = (Some(play.fighter.health), Some(play.fighter.armor));
     keep.potions = POTIONS.map(|p| play.fighter.left(p));
@@ -798,25 +982,41 @@ fn drink(play: &mut Play, bag: &mut Inventory) {
     }
 }
 
-fn interact(content: &Path, scene: &mut Scene, play: &mut Play, crowd: Option<&Crowd>, size: (f32, f32), keep: &mut Keep) -> Action {
+fn interact(content: &Path, scene: &mut Scene, play: &mut Play, mut crowd: Option<&mut Crowd>, size: (f32, f32), keep: &mut Keep) -> Action {
     let position = play.position();
-    if scene.level.open_door(position, size) {
-        return Action::None;
-    }
     if let Some((i, _)) = scene.level.door_at(position, size) {
         let (id, lock) = (scene.level.doors[i].id, scene.level.doors[i].lock.clone());
+        if scene.level.open_door(position, size) {
+            scene.whisper(&mut keep.saga, id);
+            return Action::None;
+        }
         undo(scene, keep, id, &lock);
         return Action::None;
     }
     if let Some(action) = pick_up(scene, position, size, &mut keep.bag) {
+        scene.follow(content, keep);
         return action;
     }
     if let Some(i) = scene.level.chest_at(position, size) {
         open_chest(content, scene, keep, i);
         return Action::None;
     }
-    if let Some((who, _)) = crowd.and_then(|c| c.merchant(units(position))) {
-        if crowd.is_some_and(|c| c.calm(units(position))) {
+    if let Some(i) = scene.level.lever_at(position, size) {
+        scene.level.pull(i);
+        return Action::None;
+    }
+    if let Some(crowd) = crowd.as_deref_mut() {
+        let here = units(position);
+        let (story, saga) = (&scene.story, &keep.saga);
+        let holds = |who, c: &str| story.holds(saga, Some(who), c);
+        let said = crowd.talker(here, holds).and_then(|(i, _)| crowd.address(i, here, holds));
+        if let Some((who, name, talk)) = said {
+            scene.hear(&mut keep.saga, who, name, talk);
+            return Action::None;
+        }
+    }
+    if let Some((who, _)) = crowd.as_ref().and_then(|c| c.merchant(units(position))) {
+        if crowd.as_ref().is_some_and(|c| c.calm(units(position))) {
             open_shop(content, scene, keep, who, Desk::Buy);
         }
         return Action::None;
@@ -831,6 +1031,10 @@ fn interact(content: &Path, scene: &mut Scene, play: &mut Play, crowd: Option<&C
         undo(scene, keep, id, &lock);
         return Action::None;
     }
+    let id = portal.id;
+    scene.whisper(&mut keep.saga, id);
+    let level = &scene.level;
+    let portal = &level.portals[i];
     match &portal.leads {
         Leads::Level(to) => Action::Travel { to: to.clone(), door: portal.door_id.clone() },
         Leads::Here => {
@@ -959,7 +1163,7 @@ fn arrival(scene: &Scene, keep: &Keep, crouched: bool) -> Save {
 }
 
 /// Quick Save : enregistre la partie et la renvoie, si c'est permis.
-fn quick_save(shelf: Option<&Shelf>, scene: &mut Scene, play: &Play, crowd: Option<&Crowd>, keep: &Keep) -> Option<Save> {
+fn quick_save(shelf: Option<&Shelf>, scene: &mut Scene, play: &Play, crowd: Option<&Crowd>, keep: &mut Keep) -> Option<Save> {
     if !play.fighter.alive() {
         return None;
     }
@@ -967,6 +1171,8 @@ fn quick_save(shelf: Option<&Shelf>, scene: &mut Scene, play: &Play, crowd: Opti
         scene.say(reason);
         return None;
     }
+    // Un événement à retardement ne se perd pas dans la partie.
+    scene.story.wait(&mut keep.saga, f32::INFINITY);
     let save = scene.save(play, crowd, keep);
     match shelf.map(|s| s.put("rapide", &save)) {
         Some(Ok(path)) => {
@@ -1011,7 +1217,7 @@ struct Shot {
 
 /// Rejoue « action:durée,... » (left, right, up, down, walk, jump, use, shield, attack, throw, hold,
 /// weapon, arrows, bombs, guard, drink, wait). « throw » tient la touche de lancer, « attack+hold »
-/// celle d'attaque. « @dx;dy » vise à la souris, en unités depuis le joueur. Listes : craft, wear, next,
+/// celle d'attaque. « @dx;dy » vise à la souris, en unités depuis le joueur. Listes : craft, wear, journal, next,
 /// prev, ok, tab, close. « revisit » sort du niveau et y revient ; « save » et « load » (avec --saves)
 /// enregistrent et reprennent la partie.
 fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error>> {
@@ -1062,9 +1268,10 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                         "item" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Item),
                         "craft" => open_craft(content, &mut scene, &keep),
                         "revisit" => travel = Some((scene.name.clone(), String::new())),
-                        "save" => _ = quick_save(options.shelf.as_ref(), &mut scene, &play, crowd.as_ref(), &keep),
+                        "save" => _ = quick_save(options.shelf.as_ref(), &mut scene, &play, crowd.as_ref(), &mut keep),
                         "load" => loading = Some(options.shelf.as_ref().ok_or("load demande --saves")?.latest(content)?),
                         "wear" => open_wardrobe(content, &mut scene, &keep),
+                        "journal" => open_journal(content, &mut scene, &keep),
                         "next" | "prev" | "ok" | "tab" | "close" => {
                             let geste = match action {
                                 "next" => Press::Step(1),
@@ -1081,7 +1288,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                     }
                 }
                 if action == "use" && i == 0 {
-                    match interact(content, &mut scene, &mut play, crowd.as_ref(), size, &mut keep) {
+                    match interact(content, &mut scene, &mut play, crowd.as_mut(), size, &mut keep) {
                         Action::Gained(gain) => receive(&mut play, &mut keep, &mut fades, gain),
                         Action::Taken(name, tab) => {
                             println!("ramassé : {name} ({tab:?})");
@@ -1110,6 +1317,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
             continue;
         }
         if let Some((to, door)) = travel {
+            scene.conclude(crowd.as_mut(), &mut keep);
             keep.levels.extend([scene.remember(crowd.as_ref(), false)]);
             scene = Scene::load(content, &to, Some((&scene.name, &door)), &keep, SCRIPT_SEED)?;
             continue;
@@ -1132,7 +1340,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
         let camera = Camera { center: play.position(), zoom: screen.1 / 1080.0 };
         let interface = scene.interface(&play, crowd.as_ref(), &keep, fades, &camera, screen);
         let center = Some(play.position());
-        let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep.bag).filter(|_| scene.panel.is_none());
+        let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep).filter(|_| scene.panel.is_none());
         drop((play, crowd));
         scene.hero = hero;
         return Ok(Shot { scene, drawn, center, interface, hint });
@@ -1226,7 +1434,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         let mut fades = Fades::default();
         let mut camera: Option<Camera> = None;
         let (mut accumulator, mut jump, mut action, mut attack, mut throw) = (0.0_f32, false, false, false, false);
-        let (mut switch, mut thirsty, mut craft, mut wardrobe) = (None, false, false, false);
+        let (mut switch, mut thirsty, mut craft, mut wardrobe, mut journal) = (None, false, false, false, false);
         let (mut quick, mut reprise) = (false, false);
         let mut presses: Vec<Press> = Vec::new();
         // Souris : position (pixels), mouvement à venir, et qui commande, d'elle ou du clavier.
@@ -1256,13 +1464,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                         Scancode::Down | Scancode::S => presses.push(Press::Step(1)),
                         Scancode::Return | Scancode::KpEnter | Scancode::E => presses.push(Press::Confirm),
                         Scancode::Tab => presses.push(Press::Swap),
-                        Scancode::Escape | CRAFT | Scancode::V => presses.push(Press::Close),
+                        Scancode::Escape | CRAFT | Scancode::V | Scancode::N => presses.push(Press::Close),
                         _ => {}
                     },
                     Event::KeyDown { scancode: Some(Scancode::F5), repeat: false, .. } => quick = true,
                     Event::KeyDown { scancode: Some(Scancode::F9), repeat: false, .. } => reprise = true,
                     Event::KeyDown { scancode: Some(CRAFT), repeat: false, .. } => craft = true,
                     Event::KeyDown { scancode: Some(Scancode::V), repeat: false, .. } => wardrobe = true,
+                    Event::KeyDown { scancode: Some(Scancode::N), repeat: false, .. } => journal = true,
                     Event::KeyDown { scancode: Some(Scancode::Space), repeat: false, .. } => jump = true,
                     Event::KeyDown { scancode: Some(Scancode::E), repeat: false, .. } => action = true,
                     Event::KeyDown { scancode: Some(Scancode::J), repeat: false, .. } => (attack, mouse) = (true, false),
@@ -1303,8 +1512,19 @@ fn run() -> Result<(), Box<dyn Error>> {
                 if std::mem::take(&mut wardrobe) && play.fighter.alive() {
                     open_wardrobe(content, &mut scene, &keep);
                 }
+                if std::mem::take(&mut journal) && play.fighter.alive() {
+                    open_journal(content, &mut scene, &keep);
+                }
+                // SaveGame d'un événement : sans un mot, et sauf en plein combat.
+                if scene.autosave && play.fighter.alive() && scene.refuses(play, crowd.as_ref()).is_none() {
+                    scene.autosave = false;
+                    last_save = scene.save(play, crowd.as_ref(), &keep);
+                    if let Some(Err(e)) = options.shelf.as_ref().map(|s| s.put("auto", &last_save)) {
+                        scene.say(&format!("Partie non écrite : {e}"));
+                    }
+                }
                 if std::mem::take(&mut quick) {
-                    if let Some(save) = quick_save(options.shelf.as_ref(), &mut scene, play, crowd.as_ref(), &keep) {
+                    if let Some(save) = quick_save(options.shelf.as_ref(), &mut scene, play, crowd.as_ref(), &mut keep) {
                         last_save = save;
                     }
                 }
@@ -1372,7 +1592,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     drink(play, &mut keep.bag);
                 }
                 if std::mem::take(&mut action) && play.fighter.alive() {
-                    match interact(content, &mut scene, play, crowd.as_ref(), size, &mut keep) {
+                    match interact(content, &mut scene, play, crowd.as_mut(), size, &mut keep) {
                         Action::Gained(gain) => receive(play, &mut keep, &mut fades, gain),
                         Action::Taken(_, tab) => {
                             match tab {
@@ -1443,7 +1663,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             let quads = scene.level.build(view, screen, collisions, &dynamic);
             let mut top = over(&scene, view, screen);
             if let Some(play) = &play {
-                let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep.bag).filter(|_| play.fighter.alive() && scene.panel.is_none());
+                let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep).filter(|_| play.fighter.alive() && scene.panel.is_none());
                 add_bubble(&mut top, &scene, hint, play.position().1 - size.1 / 2.0 * level::UNIT, view, screen);
                 top.extend(scene.interface(play, crowd.as_ref(), &keep, fades, view, screen));
                 if let Some(hud) = scene.hud.as_ref().filter(|_| mouse || scene.panel.is_some()) {
@@ -1458,6 +1678,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         };
         let (loaded, wanted) = match &next {
             Next::Travel { to, door } => {
+                scene.conclude(crowd.as_mut(), &mut keep);
                 keep.levels.extend([scene.remember(crowd.as_ref(), false)]);
                 (Scene::load(content, to, Some((&scene.name, door)), &keep, seed()), to)
             }

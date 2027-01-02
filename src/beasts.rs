@@ -16,9 +16,7 @@ const AWAY: Vec2 = (42.0, 28.0);
 const ASLEEP: Vec2 = (90.0, 60.0);
 /// AISearchTime : il cherche ce temps-là celui qu'il a perdu de vue.
 const SEARCH: f32 = 13.0;
-/// dog_bite : AIRangeMin, AIRangeMax et AI_RunPassTime ; AIJumpAttackRange.
-const BITE: (f32, f32) = (3.0, 6.0);
-const RUN_PAST: f32 = 2.0;
+/// AIJumpAttackRange.
 const POUNCE: f32 = 10.0;
 /// Force d'un saut : Mass * 5000 pendant un pas.
 const SPRING: f32 = 5000.0 * STEP;
@@ -119,7 +117,23 @@ pub struct Beast {
     pub hobbled: bool,
     /// Il mord pendant ce pas.
     pub bites: bool,
+    pub jaws: Jaws,
+    /// IgnoreLOS : aucun mur ne lui cache sa proie.
+    pub keen: bool,
+    /// Il contourne un obstacle jusqu'à ce moment.
+    detour: f32,
 }
+
+/// D'où il mord (AIRangeMin, AIRangeMax), et le temps qu'il passe ensuite à dépasser sa proie (AI_RunPassTime).
+#[derive(Clone, Copy)]
+pub struct Jaws {
+    pub near: f32,
+    pub reach: f32,
+    pub run_past: f32,
+}
+
+/// dog_bite.
+const BITE: Jaws = Jaws { near: 3.0, reach: 6.0, run_past: 2.0 };
 
 impl Beast {
     pub fn new(kind: Kind, wild: Wild, state: &str, home: Vec2, seed: i32) -> Beast {
@@ -130,7 +144,7 @@ impl Beast {
             kind, wild, habit, mood: habit, flying: kind == Kind::Bird && habit == Mood::Wander, home, dice, time: 0.0,
             pace: 0.0, next_pace: 0.0, path: vec![], last: None, next_search: 0.0, stroll: None, seen: home, stuck: 0.0, last_bite: f32::MIN,
             retreat_until: 0.0, next_roll: 0.0, next_jump: 0.0, turn: Turn::No, still_since: 0.0, rising: 0.0, gesture: None,
-            next_gesture: first, tilt: 0.0, fallen: 0.0, hero: home, hobbled: false, bites: false,
+            next_gesture: first, tilt: 0.0, fallen: 0.0, hero: home, hobbled: false, bites: false, jaws: BITE, keen: false, detour: 0.0,
         }
     }
 
@@ -147,9 +161,9 @@ impl Beast {
         matches!(self.mood, Mood::Hunt | Mood::Seek(_))
     }
 
-    /// Trop loin du joueur pour qu'on s'en occupe.
+    /// Trop loin du joueur pour qu'on s'en occupe. Une bête en chasse, emportée par sa course, revient.
     pub fn asleep(&self, at: Vec2, sense: Option<&Sense>) -> bool {
-        sense.is_some_and(|s| (s.hero.0 - at.0).abs() > ASLEEP.0 || (s.hero.1 - at.1).abs() > ASLEEP.1)
+        !self.hunting() && sense.is_some_and(|s| (s.hero.0 - at.0).abs() > ASLEEP.0 || (s.hero.1 - at.1).abs() > ASLEEP.1)
     }
 
     fn become_(&mut self, mood: Mood) {
@@ -190,13 +204,15 @@ impl Beast {
     fn notice(&mut self, at: Vec2, sight: Option<f32>, sense: &Sense, solids: &[Solid]) {
         let far = distance(at, sense.hero);
         let offscreen = (sense.hero.0 - at.0).abs() > AWAY.0 || (sense.hero.1 - at.1).abs() > AWAY.1;
+        let keen = self.keen;
+        let sees = || keen || clear(solids, at, sense.hero);
         let heard = sense.alive && !offscreen && far < sense.noise;
         let sight = sight.or((sense.hostile && self.wild.hunts).then_some(50.0));
         match self.mood {
             Mood::Hunt => {
                 if !sense.alive {
                     self.become_(Mood::Return);
-                } else if far > sight.unwrap_or(30.0) || !clear(solids, at, sense.hero) {
+                } else if far > sight.unwrap_or(30.0) || !sees() {
                     self.become_(Mood::Seek(self.time + SEARCH));
                 } else {
                     self.seen = sense.hero;
@@ -209,7 +225,7 @@ impl Beast {
             }
             _ => {
                 let watched = sense.alive && sight.is_some_and(|d| far < d);
-                if (watched || heard) && clear(solids, at, sense.hero) {
+                if (watched || heard) && sees() {
                     if self.wild.hunts {
                         self.seen = sense.hero;
                         self.become_(Mood::Hunt);
@@ -288,7 +304,7 @@ impl Beast {
     fn hunt(&mut self, at: Vec2, v: Vec2, grounded: bool, sense: &Sense) -> Steer {
         let (dx, far) = (sense.hero.0 - at.0, distance(at, sense.hero));
         let way = if dx < 0.0 { -1.0 } else { 1.0 };
-        if self.last_bite > self.time - RUN_PAST {
+        if self.last_bite > self.time - self.jaws.run_past {
             return Steer { way: if v.0 > 0.0 { 1.0 } else { -1.0 }, ..Steer::default() };
         }
         let mut pounce = false;
@@ -307,7 +323,7 @@ impl Beast {
         if self.retreat_until > self.time && far < 25.0 {
             return Steer { way: -way, ..Steer::default() };
         }
-        if far < BITE.1 {
+        if far < self.jaws.reach {
             self.bites = true;
             self.last_bite = self.time;
         }
@@ -316,7 +332,7 @@ impl Beast {
             self.next_jump = self.time + 1.0 + self.dice.roll() * 3.0;
         }
         let jump = if pounce { Some(0.4) } else { above.then(|| leap(at, sense.hero)) }.filter(|_| grounded);
-        let way = if far < BITE.0 { -way } else if dx.abs() > BITE.1 { way } else { 0.0 };
+        let way = if far < self.jaws.near { -way } else if dx.abs() > self.jaws.reach { way } else { 0.0 };
         Steer { way, jump, ..Steer::default() }
     }
 
@@ -342,7 +358,16 @@ impl Beast {
                 }
                 self.follow(at, grounded, slow, self.seen, graph, solids)
             }
-            (Mood::Hunt, Some(sense)) => self.hunt(at, v, grounded, sense),
+            (Mood::Hunt, Some(sense)) => {
+                // Arrêtée par un mur loin de sa proie, elle prend le chemin des points de passage.
+                if self.stuck > 1.0 && distance(at, sense.hero) > self.jaws.near {
+                    (self.detour, self.stuck, self.next_search) = (self.time + 4.0, 0.0, 0.0);
+                }
+                if self.detour > self.time && distance(at, sense.hero) > self.jaws.near {
+                    return self.follow(at, grounded, slow, sense.hero, graph, solids);
+                }
+                self.hunt(at, v, grounded, sense)
+            }
             (Mood::Seek(until), _) => {
                 if until < self.time || distance(at, self.seen) < 3.0 {
                     self.become_(Mood::Return);
@@ -425,7 +450,8 @@ impl Beast {
             body.force = (body.force.0 + force(steer.way, v.0), body.force.1 + force(lift, v.1) - body.weight());
             return;
         }
-        body.friction = 4.0;
+        // Coincée entre un sol et un mur, une lourde bête se dégage.
+        body.friction = if self.stuck > 0.3 { 0.0 } else { 4.0 };
         // Il traverse par dessous les plateformes vers lesquelles il saute.
         body.intent.airborne = ground.is_none();
         let forward = v.0 * steer.way;

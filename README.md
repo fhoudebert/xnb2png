@@ -39,7 +39,7 @@ descendre d’une plateforme, E pour ouvrir une porte, changer de niveau ou rama
 (le coup part dès qu’il est chargé ; Haut ou Bas l’orientent), K pour lever le bouclier, 1 pour changer d’arme,
 Q de bouclier, F pour boire un nectar (ou réparer l’armure, sans nectar ou en pleine santé). 2 prend les flèches et javelots, 3 les bombes : tenir J pour viser (Haut et Bas
 règlent l’angle, un pointillé montre le trajet), relâcher pour tirer. I lance l’arme de corps à corps tenue ; E la reprend. 4 prend une fiole, attaquer la boit. E parle aux marchands et
-ouvre les coffres (avec un crochet s’ils sont verrouillés, comme les passages) ; C ouvre la fabrication, V le choix des pièces d’armure visibles. `--weapon Weapons/doru --shield Shields/Hoplon` équipe le joueur au départ,
+ouvre les coffres (avec un crochet s’ils sont verrouillés, comme les passages) ; C ouvre la fabrication, V le choix des pièces d’armure visibles, N le carnet (billets et objectifs). E tire aussi les leviers. `--weapon Weapons/doru --shield Shields/Hoplon` équipe le joueur au départ,
 `--item Weapons/bomb:3` (répétable) ajoute des objets à l’inventaire,
 `--coins 200` remplit la bourse, `--recipe Weapons/bomb` (répétable) apprend une recette,
 `--at 669,-287` le place ailleurs, `--hostile` rend agressifs tous les personnages armés. La physique (src/physics.rs) reprend la partie de Farseer utile à un
@@ -111,9 +111,8 @@ secondes et demie, ignorent armure et bouclier, et projettent en l’air. Les la
 Acropolis-Lemnos) tournent sans arrêt ; un bouclier les arrête. Les unes et les autres blessent aussi les adversaires.
 Une porte, un passage ou un coffre verrouillé s’ouvre avec un crochet, ou quand une explosion l’atteint. S’il est scellé, il
 faut sa clé (E la ramasse ; elle est consommée) ; certains personnages la lâchent à leur mort. Les sceaux sans clé
-attendent l’histoire. `--item Consumables/lockpick01:3` et `--item Keys/armoury-key` en donnent au départ.
-Simplifié : on crochète et on descelle aussitôt, sans les secondes d’attente. Absents : notes (Keys/note-*), éclats
-et sons des lames.
+dépendent de l’histoire, plus bas. `--item Consumables/lockpick01:3` et `--item Keys/armoury-key` en donnent au départ.
+Simplifié : on crochète et on descelle aussitôt, sans les secondes d’attente. Absents : éclats et sons des lames.
 
 ## Sentinelles
 src/sentry.rs reprend Sentry.cs : au sol, aux murs ou au plafond, elles s’ouvrent quand le joueur est en vue, visent, chargent
@@ -133,13 +132,30 @@ en marchant (Maj) ou accroupi, on les approche. Chiens de garde et loups attaque
 parfois devant une arme et cherchent treize secondes celui qu’ils ont perdu. Le chien de l’Agora ne fuit que si on le frappe.
 Oiseaux et petites bêtes éclatent, chiens et cerfs s’effondrent ; tous lâchent le butin de leur fiche.
 Écarts : un animal bloqué change de but, et un chien se retourne même au pas. Cerfs et chevaux s’affaissent sans corps
-articulé. Absents : monter à cheval, loup géant, chimère, bêtes légendaires (le niveau les désactive jusqu’à l’histoire),
-géants, poissons, proies que les loups chassent, sons.
+articulé. Le loup géant et la chimère attendent leur tour dans l’histoire ; ils
+n’ont que leurs crocs, sans souffle ni replis en cours de combat, et la chimère s’égare parfois d’un étage à l’autre.
+Absents : monter à cheval, géants, poissons, proies que les loups chassent, sons.
+
+## Histoire : déclencheurs et objectifs
+src/story.rs reprend les déclencheurs d’Engine.cs : des mots retenus pour le niveau (LevelTriggers) ou toute la partie
+(WorldTriggers), et les conditions qui les combinent (« a !b », « a || b », parenthèses). En naissent des événements :
+descellement ou fermeture de portes, lampes, apparition, départ ou mort de personnages, messages, sauvegardes.
+Ce qui les provoque : zones invisibles, leviers (E), cibles (un coup ou un trait), dalles, objets ramassés, coffres et
+portes, vases brisés, mort d’un personnage ou de toute sa troupe, et dialogues.
+Les objectifs de Settings/Objectives.xml s’affichent quand on les reçoit ou les accomplit ; le carnet (N) les garde, avec
+les billets ramassés. Exemple : le billet de Forest-hunterhouse fait paraître les trois bêtes légendaires dans Forest ;
+la nymphe de Forest y appelle le loup géant.
+Le texte des dialogues n’est pas dans Content : un message le signale et leurs effets ont lieu aussitôt.
+Absents : scénarios écrits en C# pour un niveau (Village.cs, Agora.cs, Ares.cs...) et donc la suite de quêtes qui en
+dépendent, personnages qui marchent vers un but (GoToObjectID), combats entre personnages, monte-charge, plateformes et
+roues que commandent certains leviers, apparitions en série (Spawner), zones de caméra et de musique. Un garde qu’une
+zone d’alarme fait réagir est aussitôt hostile. On tire un levier sans attendre.
 
 ## Mémoire des niveaux
 src/memory.rs reprend Engine.SaveLevel : portes ouvertes, serrures crochetées, coffres, murs et caisses brisés, objets
 ramassés ou laissés par terre, morts et blessés se retrouvent en revenant. Comme dans le jeu, reviennent à leur état
-d’origine les marchands et leur stock, les gardes et objets marqués Respawn, et les salles d’Aphrodite et de Dionysos.
+d’origine les marchands et leur stock, les gardes et objets marqués Respawn, et les salles d’Aphrodite et de Dionysos
+tant que leur épreuve n’est pas finie.
 Dans le jeu, les gardes reviennent aussi sans changer de niveau, une fois loin de la caméra ; pas ici.
 
 ## Parties enregistrées
@@ -151,10 +167,11 @@ dans ce second cas, avec toute sa santé.
 Ce sont des fichiers texte (src/save.rs), dans `$XDG_DATA_HOME/apotheon-rust` (d’habitude ~/.local/share/apotheon-rust)
 ou dans le dossier donné par `--saves` ; les parties du jeu d’origine ne sont ni lues ni touchées. Un fichier abîmé est
 signalé et on essaie le précédent. Comme dans le jeu, les gardes reviennent quand on reprend une partie.
-Absents : menu des parties, vignettes, points de sauvegarde déclenchés par l’histoire.
+Les événements qui demandent une sauvegarde l’obtiennent, une fois le combat fini. Les parties d’avant les déclencheurs se relisent.
+Absents : menu des parties, vignettes.
 
 ## Reste à faire
-Géants, poissons, chevaux à monter, reste de l’IA (qui pourra suivre les points de passage), éclats des objets cassés, cordes, notes à lire, sceaux levés par l’histoire, objets mobiles (dont les bateaux), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Géants, poissons, chevaux à monter, reste de l’IA (qui pourra suivre les points de passage), éclats des objets cassés, cordes, scénarios propres à chaque niveau, objets mobiles (dont les bateaux et les monte-charge), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,

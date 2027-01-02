@@ -3,7 +3,7 @@ use crate::actors::Npc;
 use crate::level::UNIT;
 use crate::physics::Vec2;
 use crate::trade::Offer;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Objet laissé par terre : classe, place et, pour une arme entamée, solidité.
 #[derive(Clone, PartialEq, Debug)]
@@ -47,6 +47,16 @@ pub struct Memory {
     pub left: Vec<Left>,
     /// Étals entamés, par marchand.
     pub stocks: HashMap<i32, Vec<Offer>>,
+    /// LevelTriggers.
+    pub triggers: BTreeSet<String>,
+    /// Portes et passages que l'histoire a scellés ou descellés.
+    pub sealed: HashMap<i32, bool>,
+    /// Leviers et cibles actionnés, ou remis en place.
+    pub pulled: HashMap<i32, bool>,
+    /// Lampes allumées ou éteintes.
+    pub lit: HashMap<i32, bool>,
+    /// Dialogues tenus : personnage, UseClass et nombre.
+    pub said: HashMap<(i32, i32), u32>,
 }
 
 impl Memory {
@@ -55,6 +65,7 @@ impl Memory {
     pub fn settle(&self, npcs: &mut Vec<Npc>) {
         npcs.retain(|n| n.returns(self.staying) || !self.removed.contains(&n.spawn.id));
         for npc in npcs.iter_mut().filter(|n| !n.returns(self.staying)) {
+            npc.said = self.said.iter().filter(|(k, _)| k.0 == npc.spawn.id).map(|(k, n)| (k.1, *n)).collect();
             let Some(person) = self.people.get(&npc.spawn.id) else { continue };
             npc.health = Some(person.health);
             npc.dormant = false;

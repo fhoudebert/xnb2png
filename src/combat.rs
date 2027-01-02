@@ -56,6 +56,8 @@ pub struct Weapon {
     /// AIRangeMin et AIRangeMax : d'où un adversaire frappe.
     pub near: f32,
     pub reach: f32,
+    /// AI_RunPassTime : une bête qui a mordu continue sa course.
+    pub run_past: f32,
     /// AIRangeThrowMax.
     pub throw_reach: f32,
     pub hands: bool,
@@ -112,6 +114,7 @@ impl Weapon {
             no_interrupt: class.flag("NoChargeInterupt"),
             near: n("AIRangeMin", 4.0),
             reach: n("AIRangeMax", 6.0),
+            run_past: n("AI_RunPassTime", 0.0),
             throw_reach: n("AIRangeThrowMax", 30.0),
             hands: class.flag("Hands"),
             throwable: class.flag("Solid") && !class.flag("NotThrowable") && !class.flag("Hands"),
@@ -145,6 +148,7 @@ impl Default for Weapon {
             no_interrupt: true,
             near: 0.25,
             reach: 5.0,
+            run_past: 0.0,
             throw_reach: 0.0,
             hands: true,
             throwable: false,
@@ -476,9 +480,9 @@ impl<'a> Fighter<'a> {
         self.death = Some(Death { at: f32::MIN, fall: "death-quick01", settled: true });
     }
 
-    /// Une morsure : le coup part sans charge (NoCharge).
-    pub fn bite(&mut self, arms: &Weapon) {
-        let until = self.time + arms.strike[0];
+    /// Une morsure : le coup part sans charge (NoCharge), et dure au moins le temps d'atteindre la proie.
+    pub fn bite(&mut self, arms: &Weapon, speed: f32) {
+        let until = self.time + arms.strike[0].max((arms.reach / speed.max(1.0)).min(0.7));
         (self.strike_until, self.release_until) = (until, until);
         (self.struck_alive, self.wall_struck, self.battered) = (0, false, false);
         self.struck.clear();
@@ -521,7 +525,7 @@ impl<'a> Fighter<'a> {
     }
 
     /// Il tombe vers la gauche ou vers la droite, en avant ou en arrière selon son regard.
-    fn die(&mut self, to_left: bool, facing_left: bool) {
+    pub fn die(&mut self, to_left: bool, facing_left: bool) {
         self.health = 0.0;
         self.death = Some(Death { at: self.time, fall: if to_left == facing_left { "death-quick01" } else { "death-quick02" }, settled: false });
     }
