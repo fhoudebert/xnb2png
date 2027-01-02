@@ -8,6 +8,7 @@ use xnb2png::character::find;
 use xnb2png::crowd::Crowd;
 use xnb2png::game::Play;
 use xnb2png::hud::Quad;
+use xnb2png::noise;
 use xnb2png::physics::{Vec2, STEP};
 use xnb2png::story::Saga;
 use xnb2png::scene::{Mode, Vertex};
@@ -199,6 +200,7 @@ impl Scene {
             Some(at) if at <= self.since => {
                 if let Some(at) = crowd.morph("sea\\thetis_sea", "sea\\thetis_fish") {
                     self.particles.trigger("dust-spawn", at, None);
+                    noise::cue("spawn", at);
                 }
                 self.heeded = self.story.turn.wrapping_sub(1);
             }

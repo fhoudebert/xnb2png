@@ -3,6 +3,7 @@ use super::{Keep, Scene};
 use xnb2png::crowd::Crowd;
 use xnb2png::game::Play;
 use xnb2png::level::{DRYAD, HIND, STAG};
+use xnb2png::noise;
 use xnb2png::physics::{Vec2, STEP};
 use xnb2png::waypoints::{clear, distance};
 
@@ -82,6 +83,7 @@ impl Scene {
                 self.reshape(play, crowd, keep);
                 if let Some(at) = crowd.morph(ARTEMIS, HIND) {
                     self.particles.trigger("dust-spawn", at, None);
+                    noise::cue("spawn", at);
                 }
                 (self.hunt.ahead, self.hunt.health, self.hunt.hurt) = (false, health, f32::MIN);
                 self.relight();
@@ -98,10 +100,12 @@ impl Scene {
                 self.hunt.change = None;
                 if let Some(stag) = crowd.role(STAG) {
                     self.particles.trigger("dust-spawn", here, None);
+                    noise::cue("spawn", here);
                     play.transform(stag);
                     self.story.add(&mut keep.saga, "StartWolveSpawn");
                     for at in crowd.swap(DRYAD, None) {
                         self.particles.trigger("dust-spawn", at, None);
+                        noise::cue("spawn", at);
                     }
                 }
             }
@@ -139,6 +143,7 @@ impl Scene {
         crowd.lure(HIND, next.filter(|_| runs), pace);
         if runs && self.mirror(at) {
             self.particles.trigger("dust-spawn", at, None);
+            noise::cue("spawn", at);
             crowd.morph(HIND, ARTEMIS);
             let fit = health / most;
             crowd.arm(ARTEMIS, if fit < 0.45 { Some(1) } else if fit < 0.75 { Some(0) } else { None });
@@ -172,10 +177,12 @@ impl Scene {
     /// DeerToHuman : il reprend sa forme, et les loups la leur.
     fn reshape(&mut self, play: &mut Play, crowd: &mut Crowd, _keep: &mut Keep) {
         self.particles.trigger("dust-spawn", play.body.position, None);
+        noise::cue("spawn", play.body.position);
         play.revert();
         self.story.drop_level("StartWolveSpawn");
         for at in crowd.swap(WOLF, Some(DRYAD)) {
             self.particles.trigger("dust-spawn", at, None);
+            noise::cue("spawn", at);
         }
     }
 }

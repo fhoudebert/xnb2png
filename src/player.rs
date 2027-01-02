@@ -14,6 +14,9 @@ pub struct Player<'a> {
     current: usize,
     time: f32,
     transition: Option<Transition>,
+    /// Ce que demande l'image que l'on vient d'atteindre (KeyframeTrigger).
+    pub trigger: Option<&'a str>,
+    shown: usize,
     /// Dernière pose locale de l'animation courante : départ des transitions.
     states: Vec<Pose>,
 }
@@ -37,7 +40,7 @@ fn lerp(a: Pose, b: Pose, u: f32) -> Pose {
 impl<'a> Player<'a> {
     pub fn new(anims: &'a [Animation], start: usize) -> Self {
         let states = anims[start].local_pose(0.0).1;
-        Player { anims, current: start, time: 0.0, transition: None, states }
+        Player { anims, current: start, time: 0.0, transition: None, trigger: None, shown: 0, states }
     }
 
     /// Animation demandée : la cible si une transition est en cours.
@@ -115,11 +118,15 @@ impl<'a> Player<'a> {
                 self.current = target;
                 self.time = self.wrap(over);
                 self.transition = None;
+                self.shown = usize::MAX;
             }
             None => self.time = self.wrap(self.time + dt),
         }
         let (k, local) = anims[self.current].local_pose(self.time);
         self.states.clone_from(&local);
+        if std::mem::replace(&mut self.shown, k) != k {
+            self.trigger = Some(anims[self.current].keyframes[k].trigger.as_str()).filter(|t| !t.is_empty());
+        }
         (&anims[self.current], k, local)
     }
 }

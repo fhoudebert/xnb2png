@@ -260,7 +260,7 @@ mod tests {
     use crate::waypoints::Waypoint;
 
     fn solid(x: f32, y: f32, w: f32, h: f32) -> Solid {
-        Solid { shape: Polygon::rectangle((x, y), (w, h), 0.0).unwrap(), kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false }
+        Solid { shape: Polygon::rectangle((x, y), (w, h), 0.0).unwrap(), kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false, surface: Default::default() }
     }
 
     /// Sol, trou à sauter, puis une corniche où mène une échelle.

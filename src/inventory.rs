@@ -131,6 +131,10 @@ pub struct Ware {
     pub forfeit: Option<String>,
     /// CARRY_ITEM : on n'en porte qu'un, en main.
     pub carried: bool,
+    /// Ce qu'on entend en le ramassant, en le prenant en main et en s'en servant.
+    pub chime: String,
+    pub draw: String,
+    pub sip: Option<String>,
 }
 
 /// Un chemin de classe, toujours avec des « / » simples.
@@ -166,6 +170,20 @@ fn tab(class: &Class) -> Option<Tab> {
         "SYMBOL" => Some(Lesson::read(class).map_or(Tab::Misc, |_| Tab::Skill)),
         "ARMOR" => Plate::read(class).map(|_| Tab::Armor),
         _ => None,
+    }
+}
+
+/// Items.cs : le bruit de ce qu'on ramasse.
+fn chime(class: &Class) -> &str {
+    match class.kind() {
+        _ if class.text("PickupSound").is_some_and(|s| !s.is_empty()) => class.text("PickupSound").unwrap_or_default(),
+        "SYMBOL" => "UI_PickUp_DivineItem",
+        "SHIELD" => "Pickup_Weapon_Large",
+        "WEAPON" if class.text("SoundClass") == Some("Bow") => "Pickup_Weapon_Arrow",
+        "WEAPON" if class.number("Height").unwrap_or(1.0) > 3.0 => "Pickup_Weapon_Long",
+        "WEAPON" if class.number("MaxDamage").unwrap_or(0.0) > 15.0 => "Pickup_Weapon_Large",
+        "WEAPON" | "BUNDLE" => "Pickup_Weapon_Small",
+        _ => "Item_Small_Pickup",
     }
 }
 
@@ -205,6 +223,9 @@ impl Ware {
             note: class.text("ItemInfo").filter(|_| class.kind() == "NOTE" || (class.kind() == "SYMBOL" && Lesson::read(&class).is_none())).map(str::to_string),
             forfeit: class.text("RemoveFromInventoryOnTrigger").map(str::to_string),
             carried: class.kind() == "CARRY_ITEM" || class.flag("DropOnSwitch"),
+            chime: chime(&class).to_string(),
+            draw: class.text("SoundClass").map(|s| format!("Combat_Weapon_{s}_Draw")).unwrap_or_default(),
+            sip: class.text("UseSound").filter(|s| !s.is_empty()).map(str::to_string),
             classfile,
         };
         Some((ware, 1))
@@ -231,6 +252,9 @@ impl Ware {
             note: None,
             forfeit: None,
             carried: false,
+            chime: String::new(),
+            draw: String::new(),
+            sip: None,
         }
     }
 

@@ -7,8 +7,9 @@ use crate::equipment::Equipment;
 use crate::scene::Frame;
 use crate::level::UNIT;
 use crate::inventory::{Potion, Ware};
-use crate::physics::{Body, Intent, Kind, Polygon, Solid, Touch, Vec2, STEP};
+use crate::physics::{underfoot, Body, Intent, Kind, Polygon, Solid, Surface, Touch, Vec2, STEP};
 use crate::water::{self, Pool};
+use crate::noise;
 use crate::shots::{Ammo, Explosion, Launch, Owner, SNARE_TIME};
 use crate::player::Player;
 
@@ -260,12 +261,17 @@ impl<'a> Play<'a> {
         if deep.is_some() {
             if !self.swimming {
                 self.splashed = true;
+                noise::cue(if self.on_ground { "FX_Water_WalkInto" } else { "FX_Water_JumpInto" }, self.body.position);
             }
             (self.swimming, self.dry_at) = (true, self.time + 0.25);
             self.fighter.douse();
         }
         // InWaterAnimation tient un quart de seconde hors de l'eau.
-        self.swimming &= self.dry_at > self.time && self.wall == 0.0;
+        if self.swimming && (self.dry_at <= self.time || self.wall != 0.0) {
+            self.swimming = false;
+            noise::cue("FX_Water_Surfacing", self.body.position);
+        }
+        self.fighter.muffled = self.swimming;
         let Some(deep) = deep.filter(|_| self.wall == 0.0) else { return false };
         let way = |less: bool, more: bool| f32::from(u8::from(more)) - f32::from(u8::from(less));
         let way = (way(input.left, input.right), way(input.up || input.jump_held, input.down));
@@ -276,6 +282,11 @@ impl<'a> Play<'a> {
         self.body.crouched = false;
         self.body.intent = Intent { up: input.up, down: input.down, airborne: true, ..self.body.intent };
         true
+    }
+
+    /// Ce qu'il a sous les pieds.
+    fn ground_kind(&self, solids: &[Solid]) -> Surface {
+        underfoot(solids, self.body.position.0, self.body.position.1 + self.size.1 / 2.0)
     }
 
     fn movement(&mut self, solids: &[Solid], mut input: Input) {
@@ -373,6 +384,7 @@ impl<'a> Play<'a> {
                 self.wall = 0.0;
             }
             self.next_jump = self.time + 0.3;
+            self.fighter.leap(self.ground_kind(solids));
             self.on_ground = false;
             self.was_on_ground = false;
             self.last_ground = f32::MIN;
@@ -464,6 +476,11 @@ impl<'a> Play<'a> {
         }
     }
 
+    /// La tête sous l'eau (InWater).
+    pub fn under_water(&self) -> bool {
+        self.swimming
+    }
+
     pub fn titanic(&self) -> bool {
         self.titan.is_some()
     }
@@ -553,6 +570,9 @@ impl<'a> Play<'a> {
         self.body.intent = Intent { down: input.down, jumping_down: drops, ..Intent::default() };
         guise.ground = guise.beast.ride(&mut self.body, guise.ground, &mut self.facing_left, (if alive { way } else { 0.0 }, input.walk, jump.then_some(BOUND)), solids, moves);
         self.stance = guise.beast.animate(&mut guise.animation, moves, &self.body, guise.ground, self.facing_left, alive);
+        let (x, feet) = (self.body.position.0, self.body.position.1 + self.size.1 / 2.0);
+        (self.fighter.at, self.fighter.stepped) = (self.body.position, guise.animation.trigger.take());
+        self.fighter.tread(|| underfoot(solids, x, feet));
         (self.on_ground, self.wall) = (guise.ground.is_some(), 0.0);
         self.guise = Some(guise);
     }
@@ -682,6 +702,7 @@ impl<'a> Play<'a> {
         }
         self.body.force = (self.body.force.0 + push.0, self.body.force.1 + push.1);
         self.last_velocity_x = self.body.velocity.0;
+        let falling = self.body.velocity.1;
         let touches = self.body.step(solids, STEP);
 
         // Plafond : contact venu du dessus, ou sur le côté de la tête.
@@ -725,6 +746,9 @@ impl<'a> Play<'a> {
         self.on_ground = ground.is_some() && self.body.velocity.1 > -20.0;
         if let Some((tangent, solid)) = ground.filter(|_| self.on_ground) {
             self.tangent = tangent;
+            if self.time - self.last_ground > 0.1 && !self.swimming {
+                self.fighter.land(falling, solids[solid].surface);
+            }
             self.last_ground = self.time;
             self.body.intent.on_top_only = solids[solid].kind == Kind::TopOnly;
         }
@@ -858,6 +882,8 @@ impl<'a> Play<'a> {
         self.fighter.burn(self.traits(), self.facing_left, true);
         self.fighter.act(wants, &self.gear.arms, self.gear.moveset(), guarded, &self.animation);
         self.stance = self.fighter.advance(&mut self.animation, self.pace, &self.gear.arms);
+        let (x, feet) = (self.body.position.0, self.body.position.1 + self.size.1 / 2.0);
+        self.fighter.tread(|| underfoot(solids, x, feet));
         let limbs = self.limbs();
         self.set_down(&limbs);
         if let Some(charge) = self.fighter.loosed.take() {

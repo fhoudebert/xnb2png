@@ -100,7 +100,7 @@ mod tests {
 
     #[test]
     fn il_tombe_en_morceaux_et_se_releve() {
-        let floor = [Solid { shape: Polygon::rectangle((0.0, 4.5), (100.0, 1.0), 0.0).unwrap(), kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false }];
+        let floor = [Solid { shape: Polygon::rectangle((0.0, 4.5), (100.0, 1.0), 0.0).unwrap(), kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false, surface: Default::default() }];
         let standing = vec![Pose { x: 0.0, y: -60.0, rotation: 0.0 }, Pose { x: 5.0, y: 40.0, rotation: 1.0 }];
         let mut bones = Bones::new((7.5, 15.0), false, 4);
         let mut poses = standing.clone();
