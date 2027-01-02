@@ -99,6 +99,13 @@ impl Pads {
         (live(self.axis(Axis::RightX), RIGHT_DEAD), live(self.axis(Axis::RightY), RIGHT_DEAD))
     }
 
+    /// VibrationManager.Vibrate : force de 0 à 1, en secondes. Celles qui ne vibrent pas l'ignorent.
+    pub fn rumble(&mut self, force: f32, seconds: f32) {
+        // Le jeu laisse la secousse retomber peu à peu ; on la fait plus courte.
+        let (force, time) = ((force * 65535.0) as u16, (seconds * 600.0) as u32);
+        self.open.iter_mut().for_each(|g| _ = g.set_rumble(force, force, time));
+    }
+
     pub fn holds(&self, grip: Grip) -> bool {
         (0..KNOBS).any(|i| self.down[i] && grip == Grip::Pad(knob(i)))
     }

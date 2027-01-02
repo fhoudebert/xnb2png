@@ -3,7 +3,19 @@
 Portage d’étude en Rust, sous Linux. Les fichiers du jeu ne sont pas fournis.
 
 ## Prérequis
-Rust récent (testé avec 1.97), cmake, paquets de développement X11 (ou Wayland).
+Rust récent (testé avec 1.97), cmake, paquets de développement X11 (ou Wayland), et de PulseAudio ou PipeWire pour que SDL sache leur parler.
+Sous Fedora : `sudo dnf install cmake gcc-c++ libX11-devel libXext-devel libXcursor-devel libXi-devel libXrandr-devel libXfixes-devel libXScrnSaver-devel libXtst-devel libxkbcommon-devel wayland-devel mesa-libEGL-devel pulseaudio-libs-devel pipewire-devel alsa-lib-devel dbus-devel systemd-devel`.
+
+## L’application
+    cargo run --release --bin apotheon
+    paquet/appimage.sh [icône.png]
+
+`apotheon` cherche le jeu tout seul : la variable `APOTHEON_CONTENT`, le dossier déjà choisi, à côté du programme (ou de l’AppImage), le dossier courant, puis les
+bibliothèques Steam (Flatpak compris) et les dossiers de GOG. Faute de mieux, il le demande et s’en souvient (`dossier-du-jeu`, à côté des parties). Les options de `level`
+marchent aussi : `apotheon --continue`, `apotheon <dossier du jeu> Agora --play`.
+Le script construit `target/Apotheon-x86_64.AppImage` : le programme et son icône, sans aucun fichier du jeu. L’icône se range dans `paquet/apotheon.png`, que git
+ignore. Il télécharge appimagetool et son amorce au premier passage. Une AppImage ne tourne que sur un système au moins aussi récent que celui qui l’a construite.
+L’étude des scènes bonus est dans `BONUS.md`.
 
 ## Commandes
     cargo run --release -- <dossier_xnb> <dossier_png>
@@ -171,7 +183,7 @@ leçons du début, Héra, dieux peints qui paraissent pendant qu’elle parle, m
 de l’Olympe et le village. Ouvrir le carnet (N) tient lieu de carte pour la leçon qui le demande. Un symbole de dieu
 emporte aussi le joueur vers l’Agora ou l’Acropole, comme dans le jeu.
 Écarts : Zeus ne foudroie pas vraiment le joueur, l’écran s’assombrit et l’on se retrouve au village ; la chute du ciel
-qui suit n’est pas jouée. Absente : la leçon de la roulade.
+qui suit n’est pas jouée. Les leçons de la roulade et du regard s’effacent une fois suivies.
 
 ## Combats entre personnages, frayeurs et apparitions
 src/feuds.rs reprend les CharacterAction des fiches : qui s’en prend à qui, à quelle distance, avec quelle force, et qui
@@ -234,7 +246,7 @@ secoue le navire en frappant du pied, et appelle tritons et barracudas à mi-san
 Lui mort, la mer se retire et le navire s’échoue ; son symbole attend au-dessus du pont.
 Écarts : une coque traverse les quais ; le balancement est un peu amorti ; la pierre des séismes ne blesse pas en éclatant ;
 les cavaliers chargent et dépassent le joueur sans chercher leur chemin. Absents : caisses, tonneaux et provisions qui flottent pendant le combat, explosion du
-trident, pouvoir du symbole (roulade en l’air).
+trident. Le symbole de Poséidon permet de rouler une fois en l’air.
 À essayer : `level <Content> Sea-hub --play --at 125,-418`, `Sea-posideon --play --at 406,-84 --item Weapons/trident --item Weapons/javelin`,
 `Sea-Temple --play --at 294,-84`, `Sea-Quake --play --at 356,-806`, `Sea-HorseIsland --play --at 160,-190`,
 `Sea-B2-island --play --at 440,-590`.
@@ -373,7 +385,7 @@ souris ou la ligne choisie, coins sombres, halo). Une partie commence à village
 parties, les autres `emplacement2` et `emplacement3`. Les réglages sont dans `reglages.conf`, à côté.
 Tous les mots du menu tiennent dans la table `ENGLISH` : une autre langue sera une table de plus.
 Écarts : ni Online ni Local ; les confirmations s’affichent dans le bandeau ; derrière le menu de
-pause, le jeu est assombri au lieu d’être flou. Absents : difficulté, vignettes des parties.
+pause, le jeu est assombri au lieu d’être flou. Absent : l’autel de l’Olympe qui change la difficulté.
 `--menu down,ok,60`, avec `--capture`, rejoue des gestes (down, up, left, right, ok, back, ou un nombre de pas à attendre).
 
 ## Vidéos
@@ -388,11 +400,23 @@ prise est échangée avec l’ancienne. Reset All rend celles d’origine. Flèc
 Mouse Control : « Positional » désigne un point de l’écran ; « Directional », réglage d’origine du jeu, fait tourner le viseur autour du joueur.
 src/keys.rs reprend Keybind.cs et DefaultKeys, src/pad.rs lit les manettes, qu’on peut brancher en cours de partie. Il n’y a rien à activer : l’affichage et
 les réglages suivent ce que l’on vient de toucher, clavier ou manette.
-À la manette : stick gauche pour aller, A sauter, RT frapper, LT bouclier, RB lancer, X agir, Y nectar, LB changer de bouclier, croix haut et bas changer d’objet,
+À la manette : stick gauche pour aller, A sauter, B rouler, RT frapper, LT bouclier, RB lancer, X agir, Y nectar, LB changer de bouclier, croix haut et bas changer d’objet,
 croix droite changer de case, croix gauche carnet, Back fabrication, stick gauche enfoncé armure, stick droit enfoncé regarder au loin, Start pause. Le stick droit
 vise ; lâché, le joueur vise de lui-même l’adversaire le plus proche devant lui (ControlsFunc.SetFocus).
-Écarts : Walk, Armor et Journal sont propres au portage, et leurs boutons sont ceux que le jeu donne à ses cartes et à Prev Inventory ; pas de vibrations.
+Écarts : Walk, Armor et Journal sont propres au portage, et leurs boutons sont ceux que le jeu donne à ses cartes et à Prev Inventory .
+La manette vibre quand le joueur est blessé, et un saut s’écourte en lâchant A (HoldToJump).
 Resolution et FullScreen ne changent la fenêtre qu’avec Apply. En plein écran, l’image a toujours la taille du bureau.
+
+## Roulade
+Ctrl, ou B à la manette : six dixièmes de seconde, une fois par seconde, vers la direction tenue ou droit devant. En roulant, on passe sous les coups hauts et les
+plafonds bas, derrière l’adversaire, et l’on éteint ses flammes ; on ne frappe ni ne pare, mais le coup demandé part à la fin. Dans l’eau, c’est un élan de brasse.
+Les adversaires roulent aussi, selon leur fiche (AIRollProb) : pirates, pillards, squelettes, officiers, satyres.
+Écarts : au clavier, le jeu ne roule pas sans direction tenue ; ses adversaires roulent aussi en reculant ; ici, seulement pour passer dans le dos.
+
+## Difficulté
+Warrior, Champion ou Olympian (CFunc.DamageHit), par emplacement. On la choisit en commençant une partie, puis dans Options pendant le jeu ; Olympian s’ouvre
+une fois l’histoire finie et ne se quitte plus. Écart : Champion par défaut, comme le portage jusqu’ici, là où le jeu commence en Warrior.
+Chaque partie enregistrée garde une image, montrée dans Load Game. Manque l’option Shadows : le portage ne dessine pas les ombres portées.
 
 ## Parties enregistrées
 F5 enregistre, F9 reprend la partie la plus récente, `level <Content> --continue` aussi dès le lancement.

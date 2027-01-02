@@ -11,11 +11,50 @@ use crate::player::{Overlay, Player};
 use crate::inventory::{Lesson, Potion, Skill};
 use crate::scene::Frame;
 use crate::shots::Explosion;
+use std::cell::Cell;
 
-/// Difficulté « Medium » : ce que le joueur encaisse, inflige, et la lenteur des adversaires.
-const TAKEN: f32 = 0.495;
-const DEALT: f32 = 1.1;
-pub const FOE_CHARGE: f32 = 0.75;
+/// Difficulty : « Warrior », « Champion » et « Olympian ».
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Difficulty {
+    Easy,
+    #[default]
+    Medium,
+    Hard,
+}
+
+thread_local! {
+    /// Celle de la partie en cours : les coups se règlent de partout dans le code.
+    static DIFFICULTY: Cell<Difficulty> = const { Cell::new(Difficulty::Medium) };
+}
+
+pub fn difficulty() -> Difficulty {
+    DIFFICULTY.get()
+}
+
+pub fn set_difficulty(to: Difficulty) {
+    DIFFICULTY.set(to);
+}
+
+impl Difficulty {
+    fn easy(self) -> bool {
+        self == Difficulty::Easy
+    }
+
+    /// Part des coups que le joueur encaisse.
+    fn taken(self) -> f32 {
+        if self.easy() { 0.33 } else { 0.495 }
+    }
+
+    /// Part des coups qu'il inflige.
+    fn dealt(self) -> f32 {
+        if self.easy() { 1.3 } else { 1.1 }
+    }
+
+    /// Lenteur des adversaires à armer leurs coups.
+    pub fn foe_charge(self) -> f32 {
+        if self.easy() { 0.5 } else { 0.75 }
+    }
+}
 /// ScreenManager.WeaponMaxPush.
 const MAX_PUSH: f32 = 20000.0;
 /// CharacterClass.HealthRechargeMax et HealthRechargeTimeAfterHit.
@@ -394,6 +433,8 @@ pub struct Fighter<'a> {
     /// ShowHealthAlpha : la barre au-dessus d'un adversaire s'efface.
     pub shown: f32,
     escape: Option<f32>,
+    /// C'est le joueur.
+    pub hero: bool,
     burn_until: f32,
     next_burn: f32,
     /// Entravé par un piège, il ne peut que marcher.
@@ -457,6 +498,7 @@ impl<'a> Fighter<'a> {
             recoil: 0.0,
             shown: 0.0,
             escape: None,
+            hero: false,
             burn_until: 0.0,
             next_burn: 0.0,
             snared_until: 0.0,
@@ -624,6 +666,16 @@ impl<'a> Fighter<'a> {
         self.charge > 0.0 || self.release_until > self.time || self.shield_up
     }
 
+    /// Ni étourdi, ni en plein coup : il peut rouler (AnimReleaseTime).
+    pub fn nimble(&self) -> bool {
+        self.alive() && [self.stunned_until, self.release_until, self.recover_until, self.drink_until].iter().all(|t| *t <= self.time)
+    }
+
+    /// Il renonce au coup qu'il préparait et baisse la garde.
+    pub fn drop_guard(&mut self) {
+        (self.charge, self.shield_up, self.overlay) = (0.0, false, None);
+    }
+
     /// Visée, tant que le lancer se prépare.
     pub fn aiming(&self) -> Option<f32> {
         (self.throwing && self.charge > 0.0).then_some(self.aim)
@@ -734,7 +786,7 @@ impl<'a> Fighter<'a> {
             return;
         }
         self.shown = 2.0;
-        let dies = self.suffer(BURN_DAMAGE * if player { TAKEN } else { 1.0 }, false, traits, player, false);
+        let dies = self.suffer(BURN_DAMAGE * if player { difficulty().taken() } else { 1.0 }, false, traits, player, false);
         if player {
             self.health = self.health.max(1.0);
         } else if dies {
@@ -753,7 +805,7 @@ impl<'a> Fighter<'a> {
             return;
         }
         self.shown = 2.0;
-        let dies = self.suffer(damage * TAKEN, false, traits, true, false);
+        let dies = self.suffer(damage * difficulty().taken(), false, traits, true, false);
         if !deadly {
             self.health = self.health.max(1.0);
         } else if dies {
@@ -807,7 +859,8 @@ impl<'a> Fighter<'a> {
         if self.next_stamina < self.time && self.stamina < 1.0 {
             self.stamina += STAMINA_RECHARGE;
         }
-        if self.next_health < self.time && self.health < RECHARGE_MAX.min(self.max_health) {
+        let mends = !(self.hero && difficulty() == Difficulty::Hard);
+        if mends && self.next_health < self.time && self.health < RECHARGE_MAX.min(self.max_health) {
             self.health += self.recharge;
         }
         // Ce qui dépasse le plafond s'effrite peu à peu.
@@ -1041,7 +1094,7 @@ impl<'a> Fighter<'a> {
     fn suffer(&mut self, damage: f32, interrupts: bool, traits: &Traits, player: bool, flinch: bool) -> bool {
         self.last_hit = self.time;
         self.next_health = self.time + RECHARGE_DELAY;
-        if damage > 5.0 && interrupts && flinch {
+        if damage > 5.0 && interrupts && flinch && !(player && difficulty().easy()) {
             self.interrupt();
         }
         if self.armor > 1.0 {
@@ -1055,7 +1108,7 @@ impl<'a> Fighter<'a> {
             self.health -= damage;
         }
         // EscapeDeath : le joueur à bout de forces a deux secondes de sursis.
-        if player && self.health <= 1.0 && *self.escape.get_or_insert(self.time) > self.time - 2.0 {
+        if player && difficulty() != Difficulty::Hard && self.health <= 1.0 && *self.escape.get_or_insert(self.time) > self.time - 2.0 {
             self.health = 1.0;
         }
         if flinch {
@@ -1240,7 +1293,7 @@ pub fn land(mut target: Target, blow: &Blow) -> Outcome {
         victim.next_flinch = victim.time + 0.5;
     }
     // Entre les deux géants, la difficulté ne compte pas.
-    let mut damage = blow.damage * if target.traits.colossal { 1.0 } else if target.player { TAKEN } else { DEALT };
+    let mut damage = blow.damage * if target.traits.colossal { 1.0 } else if target.player { difficulty().taken() } else { difficulty().dealt() };
     if !target.player {
         victim.shown = 2.0;
     }
@@ -1374,6 +1427,26 @@ mod tests {
     }
 
     #[test]
+    fn la_difficulte_regle_les_coups() {
+        let anims = animations();
+        let moves = Moves { anims: &anims, names: &NAMES };
+        let traits = Traits { health: 100.0, ..Traits::default() };
+        // Ce qui reste au joueur après un coup de 20 alors qu'il armait le sien, et s'il l'arme encore.
+        let after = |to: Difficulty, damage: f32| {
+            set_difficulty(to);
+            let mut v = Fighter::new(moves, &traits);
+            (v.time, v.charge) = (1.0, 0.5);
+            let dies = v.suffer(damage * difficulty().taken(), true, &traits, true, true);
+            (v.health, v.charge > 0.0, dies)
+        };
+        assert_eq!(after(Difficulty::Easy, 20.0), (100.0 - 20.0 * 0.33, true, false));
+        assert_eq!(after(Difficulty::Medium, 20.0), (100.0 - 20.0 * 0.495, false, false));
+        // Le dernier souffle ne sauve pas l'Olympien.
+        assert!(!after(Difficulty::Medium, 500.0).2 && after(Difficulty::Hard, 500.0).2);
+        set_difficulty(Difficulty::Medium);
+    }
+
+    #[test]
     fn les_geants_se_frappent_sans_la_difficulte() {
         let anims = animations();
         let moves = Moves { anims: &anims, names: &NAMES };
@@ -1400,10 +1473,10 @@ mod tests {
         let (mut a, mut v) = (swinging(moves), Fighter::new(moves, &Traits { health: 100.0, ..Traits::default() }));
         v.time = 1.0;
         let first = hit(&mut a, &mut v, None, &[limb("torso", 5.0, 0.0)], false).unwrap();
-        assert_eq!((first.outcome, v.health), (Outcome::Hurt, 100.0 - 20.0 * DEALT));
+        assert_eq!((first.outcome, v.health), (Outcome::Hurt, 100.0 - 20.0 * difficulty().dealt()));
         assert!(first.force.0 > 0.0 && first.force.0 <= MAX_PUSH);
         let second = hit(&mut a, &mut v, None, &[limb("torso", 5.0, 0.0)], false).unwrap();
-        assert_eq!((second.outcome, v.health), (Outcome::Pushed, 100.0 - 20.0 * DEALT));
+        assert_eq!((second.outcome, v.health), (Outcome::Pushed, 100.0 - 20.0 * difficulty().dealt()));
     }
 
     #[test]
@@ -1414,7 +1487,7 @@ mod tests {
         v.time = 1.0;
         assert!(hit(&mut a, &mut v, None, &[limb("torso", 9.0, 0.0)], false).is_none());
         hit(&mut a, &mut v, None, &[limb("head", 5.0, 0.0)], false).unwrap();
-        assert!((v.health - (100.0 - 40.0 * DEALT)).abs() < 1e-3);
+        assert!((v.health - (100.0 - 40.0 * difficulty().dealt())).abs() < 1e-3);
     }
 
     #[test]
@@ -1426,7 +1499,7 @@ mod tests {
         let mut guard = Guard { cover: Cover::Medium, strength: 45.0, full: 45.0, mirror: false };
         let result = hit(&mut a, &mut v, Some(&mut guard), &[limb("torso", 5.0, 0.0)], true).unwrap();
         assert_eq!((result.outcome, v.health), (Outcome::Blocked, 100.0));
-        assert!((guard.strength - (45.0 - 20.0 * TAKEN / 2.0)).abs() < 1e-4);
+        assert!((guard.strength - (45.0 - 20.0 * difficulty().taken() / 2.0)).abs() < 1e-4);
         assert!(a.stunned_until > a.time && a.strike_until <= a.time);
     }
 
@@ -1490,7 +1563,7 @@ mod tests {
         // Trois fois cinq points : mortel pour un adversaire, jamais pour le joueur.
         assert_eq!(burnt(false), (0.0, false));
         let (health, alive) = burnt(true);
-        assert!(alive && (health - (12.0 - 3.0 * 5.0 * TAKEN)).abs() < 1e-3, "{health}");
+        assert!(alive && (health - (12.0 - 3.0 * 5.0 * difficulty().taken())).abs() < 1e-3, "{health}");
     }
 
     #[test]

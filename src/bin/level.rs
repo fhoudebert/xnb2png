@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 use xnb2png::actors::{self, Fixed, Hero, Npc};
+use xnb2png::combat;
 use xnb2png::crowd::Crowd;
 use xnb2png::dialogue::{self, Chat, State};
 use xnb2png::doors::{self, Leads, Lock};
@@ -168,6 +169,8 @@ struct Scene {
     gaze: ((f32, f32), f32),
     /// À cheval, la caméra regarde devant (LookAround), en pixels.
     lead: (f32, f32),
+    /// Partie tout juste écrite, dont il faut prendre l'image (SavedGameImage).
+    snap: Option<PathBuf>,
     /// « Look Around » : où la caméra doit aller, tant qu'on tient la touche.
     look: Option<(f32, f32)>,
     /// Le joueur est entré : les événements du niveau ont commencé.
@@ -324,7 +327,7 @@ impl Scene {
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
         let tide = if level.compass.is_some() { sea::charts(content, name, keep, &mut level.textures) } else { Default::default() };
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), look: None, autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), slow: 1.0, zoom: 1.0, voiced: false, uttering: vec![], score: Score::read(&xml, name), tune: memory.and_then(|m| m.music.clone()), intense: false, triumph: 0.0, battle: 0.0, whim: Dice::new(seed ^ 1), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), tags: ["1", "2", "3", "4", "Q"].map(String::from), pad: false };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), snap: None, look: None, autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), slow: 1.0, zoom: 1.0, voiced: false, uttering: vec![], score: Score::read(&xml, name), tune: memory.and_then(|m| m.music.clone()), intense: false, triumph: 0.0, battle: 0.0, whim: Dice::new(seed ^ 1), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), tags: ["1", "2", "3", "4", "Q"].map(String::from), pad: false };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -637,16 +640,18 @@ impl Scene {
         let knows = |scene: &Scene, keep: &Keep, word: &str| scene.story.holds(&keep.saga, None, word);
         // Les leçons s'effacent une fois suivies.
         let lessons: &[(&str, bool)] = &match name {
-            "village-act1" => [
+            "village-act1" => vec![
                 ("wall1", input.jump),
                 ("wall4", knows(self, keep, "FirstRaiderKilled")),
                 ("wall5", knows(self, keep, "objectives-shown")),
                 ("wall6", input.down && input.jump),
+                ("wall7", play.tumbling() && knows(self, keep, "tyrant-start")),
             ],
-            "village-act1-blacksmith" => [("wall1", input.shield), ("", false), ("", false), ("", false)],
-            "village-act1-market" => [("wall1", self.look.is_some()), ("", false), ("", false), ("", false)],
-            "village-act1-hunter" => [("wall1", play.gear.missile.is_some()), ("wall2", knows(self, keep, "hunterdoor")), ("", false), ("", false)],
-            _ => [("", false); 4],
+            "village-act1-boat" => vec![("wall1", play.tumbling()), ("PlayerRolled", play.tumbling() && knows(self, keep, "captain-attack"))],
+            "village-act1-blacksmith" => vec![("wall1", input.shield)],
+            "village-act1-market" => vec![("wall1", self.look.is_some())],
+            "village-act1-hunter" => vec![("wall1", play.gear.missile.is_some()), ("wall2", knows(self, keep, "hunterdoor"))],
+            _ => vec![],
         };
         for (word, _) in lessons.iter().filter(|l| l.1) {
             if !knows(self, keep, word) {
@@ -1945,6 +1950,11 @@ impl AudioCallback<f32> for Speaker {
     }
 }
 
+/// PosiedonSymbol.
+fn tide_blessed(bag: &Inventory) -> bool {
+    bag.stacks.iter().any(|s| s.ware.classfile.to_lowercase().contains("sym-poseidon"))
+}
+
 /// Donne au joueur ce que l'inventaire désigne.
 fn dress(content: &Path, scene: &mut Scene, play: &mut Play, bag: &Inventory) -> bool {
     let changed = scene.equip(content, bag);
@@ -1953,6 +1963,7 @@ fn dress(content: &Path, scene: &mut Scene, play: &mut Play, bag: &Inventory) ->
     }
     play.gear = scene.gear.clone();
     play.fighter.outfit(bag.max_armor());
+    play.tide_blessed = tide_blessed(bag);
     (play.held, play.spent) = (bag.held(), false);
     play.carry();
     changed
@@ -2145,8 +2156,7 @@ fn seed() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(SCRIPT_SEED, |t| t.as_nanos() as u64)
 }
 
-fn options() -> Result<Options, Box<dyn Error>> {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+fn options(mut args: Vec<String>) -> Result<Options, Box<dyn Error>> {
     let mut value = |flag: &str| {
         let i = args.iter().position(|a| a == flag)?;
         (i + 1 < args.len()).then(|| args.drain(i..i + 2).nth(1)).flatten()
@@ -2254,6 +2264,7 @@ fn save_game(shelf: Option<(&Shelf, Option<u32>)>, scene: &mut Scene, play: &Pla
     match shelf.map(|(s, n)| n.map_or_else(|| s.put("rapide", &save), |n| s.keep(n, &save))) {
         Some(Ok(path)) => {
             println!("{}", path.display());
+            scene.snap = Some(path);
             scene.say("Game Saved");
         }
         // Elle sert quand même tant que le programme tourne.
@@ -2274,6 +2285,7 @@ fn enter<'a>(hero: &'a Hero, scene: &Scene, keep: &Keep) -> Option<Play<'a>> {
     play.gear = scene.gear.clone();
     play.held = keep.bag.held();
     play.fighter.outfit(keep.bag.max_armor());
+    play.tide_blessed = tide_blessed(&keep.bag);
     play.fighter.armor = keep.armor.unwrap_or(play.fighter.armor);
     if let Some(health) = keep.health {
         play.fighter.health = health;
@@ -2347,6 +2359,8 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                     attack: action.contains("attack") && i == 0,
                     throw: action.contains("throw") && i == 0,
                     hold: action.contains("throw") || action.contains("hold"),
+                    roll: action.contains("roll"),
+                    short_hops: false,
                 };
                 advance(content, &mut scene, &mut play, crowd.as_mut(), &mut keep, &mut fades, input);
                 listen(&mut desk, &mut band, &mut scene, &play, crowd.as_ref(), &keep);
@@ -2524,6 +2538,8 @@ struct Stage {
     gpu: Gpu,
     format: wgpu::TextureFormat,
     config: Option<wgpu::SurfaceConfiguration>,
+    /// VSync.
+    sync: bool,
 }
 
 impl Stage {
@@ -2532,7 +2548,7 @@ impl Stage {
         if self.config.as_ref().is_none_or(|c| (c.width, c.height) != (width, height)) {
             let mut c = self.surface.get_default_config(&self.adapter, width, height).ok_or("surface non gérée")?;
             c.format = self.format;
-            c.present_mode = wgpu::PresentMode::Fifo;
+            c.present_mode = if self.sync { wgpu::PresentMode::Fifo } else { wgpu::PresentMode::AutoNoVsync };
             self.surface.configure(&self.gpu.device, &c);
             self.config = Some(c);
         }
@@ -2549,6 +2565,43 @@ impl Stage {
 
 fn apply(settings: &Settings, desk: &mut Option<sound::Desk>) {
     desk.iter_mut().for_each(|d| d.levels = settings.volumes.map(|v| v as f32 / 100.0));
+}
+
+/// VSync, et la difficulté de l'emplacement en cours.
+fn tune(settings: &Settings, stage: &mut Stage, slot: u32) {
+    if std::mem::replace(&mut stage.sync, settings.vsync) != settings.vsync {
+        stage.config = None;
+    }
+    combat::set_difficulty(settings.hardness[(slot as usize).clamp(1, 3) - 1]);
+}
+
+/// Largeur de l'image d'une partie.
+const THUMB: u32 = 480;
+
+fn save_picture(path: &Path, (width, height): (u32, u32), pixels: &[u8]) -> Result<(), Box<dyn Error>> {
+    let mut enc = png::Encoder::new(fs::File::create(path)?, width, height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()?.write_image_data(pixels)?;
+    Ok(())
+}
+
+fn read_picture(path: &Path) -> Option<xnb::Texture> {
+    let mut reader = png::Decoder::new(std::io::BufReader::new(fs::File::open(path).ok()?)).read_info().ok()?;
+    let mut rgba = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut rgba).ok()?;
+    (info.color_type == png::ColorType::Rgba && info.bit_depth == png::BitDepth::Eight).then_some(xnb::Texture { width: info.width, height: info.height, rgba })
+}
+
+/// Prépare l'image de la partie que le menu désigne. `shown` : celle qu'on a déjà chargée.
+fn show_picture(menu: &mut Menu, stage: &mut Stage, shown: &mut Option<PathBuf>) {
+    let wanted = menu.glimpse();
+    if *shown != wanted {
+        let image = wanted.as_deref().and_then(read_picture);
+        menu.sight = image.as_ref().map(|i| (i.width, i.height));
+        image.iter().for_each(|i| stage.gpu.set_film(i));
+        *shown = wanted;
+    }
 }
 
 /// VideoApply : plein écran, ou fenêtre de la taille choisie.
@@ -2864,7 +2917,7 @@ impl Hall<'_> {
         let shelf = self.options.shelf.as_ref();
         let mut menu = Menu::new(shelf.cloned(), 1, false, self.names.clone(), settings.clone());
         (menu.sizes, menu.reel) = (self.sizes.clone(), film_path(&self.options.content, OUTRO).is_some());
-        let (mut last, mut late) = (Instant::now(), 0.0_f32);
+        let (mut last, mut late, mut picture) = (Instant::now(), 0.0_f32, None);
         loop {
             let size = stage.window.size_in_pixels();
             let screen = (size.0 as f32, size.1 as f32);
@@ -2885,6 +2938,7 @@ impl Hall<'_> {
             if menu.settings != *settings {
                 settings.clone_from(&menu.settings);
                 apply(settings, desk);
+                tune(settings, stage, 1);
                 keep_settings(shelf, settings);
             }
             for act in asked {
@@ -2896,7 +2950,7 @@ impl Hall<'_> {
                         if !self.watch(stage, hands, desk, band, OUTRO, menu::ENGLISH.skip_credits)? {
                             return Ok(None);
                         }
-                        last = Instant::now();
+                        (last, picture) = (Instant::now(), None);
                     }
                     _ => {}
                 }
@@ -2916,6 +2970,7 @@ impl Hall<'_> {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 continue;
             }
+            show_picture(&mut menu, stage, &mut picture);
             let Some(frame) = stage.frame(size)? else { continue };
             self.paint(&menu, &stage.gpu, &frame.texture.create_view(&Default::default()), size);
             stage.gpu.queue.present(frame);
@@ -2966,21 +3021,33 @@ fn capture_home(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 fn write_png(path: &Path, pixels: &[u8]) -> Result<(), Box<dyn Error>> {
-    let mut enc = png::Encoder::new(fs::File::create(path)?, CAPTURE.0, CAPTURE.1);
-    enc.set_color(png::ColorType::Rgba);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.write_header()?.write_image_data(pixels)?;
-    Ok(())
+    save_picture(path, CAPTURE, pixels)
 }
 
-fn run() -> Result<(), Box<dyn Error>> {
-    let options = options()?;
+/// L'icône de la fenêtre : celle de l'application, sinon celle qui accompagne le jeu.
+fn icon(content: &Path) -> Option<xnb::Texture> {
+    let program = std::env::current_exe().ok();
+    let beside = std::env::var_os("APPDIR").map(PathBuf::from).into_iter().chain(program.iter().filter_map(|p| p.parent()).map(Path::to_path_buf)).chain(content.parent().map(Path::to_path_buf));
+    beside.filter_map(|d| find(&d, "apotheon.png")).find_map(|p| read_picture(&p))
+}
+
+/// Joue, ou rejoue un script, selon ces arguments.
+pub fn play(args: Vec<String>) -> Result<(), Box<dyn Error>> {
+    let options = options(args)?;
     if let Some(path) = &options.capture {
         return if options.name.is_empty() { capture_home(&options, path) } else { capture(&options, path) };
     }
     let content = &options.content;
+    // Sous ce nom, le bureau reconnaît la fenêtre et lui donne l'icône de l'application.
+    _ = sdl3::set_app_metadata(Some("Apotheon"), Some(env!("CARGO_PKG_VERSION")), Some("apotheon"));
     let sdl = sdl3::init()?;
-    let window = sdl.video()?.window("Apotheon", 1280, 720).position_centered().resizable().high_pixel_density().build()?;
+    let mut window = sdl.video()?.window("Apotheon", 1280, 720).position_centered().resizable().high_pixel_density().build()?;
+    if let Some(mut image) = icon(content) {
+        let (w, h) = (image.width, image.height);
+        if let Ok(icon) = sdl3::surface::Surface::from_data(&mut image.rgba, w, h, w * 4, sdl3::pixels::PixelFormat::RGBA32) {
+            window.set_icon(icon);
+        }
+    }
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     // Sûr : la surface est déclarée après la fenêtre, donc détruite avant elle.
     let surface = unsafe { instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::from_display_and_window(&window, &window)?)? };
@@ -2991,7 +3058,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let formats = surface.get_capabilities(&adapter).formats;
     let format = formats.iter().copied().find(|f| !f.has_srgb_suffix()).ok_or("pas de format non sRGB")?;
     let gpu = Gpu::new(&adapter, format, &[], wgpu::AddressMode::Repeat)?;
-    let mut stage = Stage { surface, window, adapter, gpu, format, config: None };
+    let mut stage = Stage { surface, window, adapter, gpu, format, config: None, sync: true };
     let pads = sdl.gamepad().map_err(|e| eprintln!("manettes : {e}")).ok().map(Pads::new);
     let mut hands = Hands { events: sdl.event_pump()?, mouse: sdl.mouse(), pads, pad: false };
     let sizes = window_sizes(content, &stage.window);
@@ -3037,6 +3104,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     'level: loop {
         // Le viseur remplace la flèche du système tant qu'on joue.
         sdl.mouse().show_cursor(!options.playing);
+        if scene.name.eq_ignore_ascii_case("village-end") && !settings.finished {
+            settings.finished = true;
+            keep_settings(options.shelf.as_ref(), &settings);
+        }
+        tune(&settings, &mut stage, slot);
         let shelf = options.shelf.as_ref().map(|s| s.slot(slot));
         desk.iter_mut().for_each(sound::Desk::clear);
         scene.show(&mut stage.gpu);
@@ -3065,6 +3137,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         let mut last = Instant::now();
         // Le menu ouvert par-dessus la partie, et le temps qu'il a à rattraper.
         let (mut pause, mut idle): (Option<Menu>, f32) = (None, 0.0);
+        let (mut picture, mut vigor) = (None, 0.0_f32);
         let next = 'frames: loop {
             let density = stage.window.size_in_pixels().0 as f32 / stage.window.size().0.max(1) as f32;
             let mut asked = None;
@@ -3174,7 +3247,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let mut menu = Menu::new(options.shelf.clone(), slot, true, names.clone(), settings.clone());
                 menu.sizes.clone_from(&sizes);
                 menu.grasp(hands.pad);
-                pause = Some(menu);
+                (pause, picture) = (Some(menu), None);
                 noise::flat("UI_Menu_Click");
             }
             for verb in verbs {
@@ -3197,7 +3270,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     Verb::NextItem | Verb::PrevItem => switch = Some((keep.bag.current(), verb == Verb::PrevItem)),
                     Verb::NextKind | Verb::PrevKind => switch = keep.bag.beside(verb == Verb::PrevKind).map(|t| (t, false)).or(switch),
                     // Ceux que l'on tient.
-                    Verb::Shield | Verb::Look | Verb::Walk | Verb::Up | Verb::Down | Verb::Left | Verb::Right => {}
+                    Verb::Shield | Verb::Look | Verb::Walk | Verb::Up | Verb::Down | Verb::Left | Verb::Right | Verb::Roll => {}
                 }
             }
             let now = Instant::now();
@@ -3207,6 +3280,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             if let Some(menu) = pause.as_ref().filter(|m| m.settings != settings) {
                 settings.clone_from(&menu.settings);
                 apply(&settings, &mut desk);
+                tune(&settings, &mut stage, slot);
                 keep_settings(options.shelf.as_ref(), &settings);
                 crowd.iter_mut().for_each(|c| c.captions = options.subtitles || settings.subtitles);
             }
@@ -3276,8 +3350,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                 if scene.autosave && play.fighter.alive() && (play.titanic() || scene.refuses(play, crowd.as_ref()).is_none()) {
                     scene.autosave = false;
                     last_save = scene.save(play, crowd.as_ref(), &keep);
-                    if let Some(Err(e)) = shelf.as_ref().map(|s| s.put("auto", &last_save)) {
-                        scene.say(&format!("Partie non écrite : {e}"));
+                    match shelf.as_ref().map(|s| s.put("auto", &last_save)) {
+                        Some(Ok(path)) => scene.snap = Some(path),
+                        Some(Err(e)) => scene.say(&format!("Partie non écrite : {e}")),
+                        None => {}
                     }
                 }
                 if std::mem::take(&mut quick) {
@@ -3392,6 +3468,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                         attack: std::mem::take(&mut attack),
                         throw: std::mem::take(&mut throw),
                         hold: holds(Verb::Attack) || holds(Verb::Throw),
+                        roll: holds(Verb::Roll) && !busy,
+                        short_hops: hands.pad,
                     };
                     reload |= advance(content, &mut scene, play, crowd.as_mut(), &mut keep, &mut fades, input);
                     listen(&mut desk, &mut band, &mut scene, play, crowd.as_ref(), &keep);
@@ -3466,6 +3544,17 @@ fn run() -> Result<(), Box<dyn Error>> {
             let zoom = i8::from(held(Scancode::PageUp)) - i8::from(held(Scancode::PageDown));
             view.zoom = (view.zoom * 2.0_f32.powf(f32::from(zoom) * dt)).clamp(0.02, 8.0);
 
+            if let Some(menu) = &mut pause {
+                show_picture(menu, &mut stage, &mut picture);
+            }
+            if let Some(play) = &play {
+                // Le jeu secoue la manette à chaque coup reçu, et plus longtemps pour une explosion.
+                let now = play.fighter.health + play.fighter.armor;
+                let lost = std::mem::replace(&mut vigor, now) - now;
+                if let Some(pads) = hands.pads.as_mut().filter(|_| hands.pad && lost > 0.5) {
+                    pads.rumble(0.5, if lost > 20.0 { 0.7 } else { 0.5 });
+                }
+            }
             let Some(frame) = stage.frame((width, height))? else { continue };
             let mut quads = scene.level.build(view, screen, collisions, &dynamic);
             // Comme dans le jeu, les particules passent sous la carte de lumière.
@@ -3495,6 +3584,13 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
             }
             let light = lights.then(|| scene.level.lighting(view, screen));
+            if let Some(path) = scene.snap.take_if(|_| scene.shade < 0.05) {
+                let size = (THUMB, (THUMB * height / width).max(1));
+                let image = stage.gpu.capture(size, &quads, light.as_ref(), &over(&scene, view, screen));
+                if let Err(e) = save_picture(&path.with_extension("png"), size, &image) {
+                    eprintln!("image de la partie : {e}");
+                }
+            }
             stage.gpu.draw_lit(&frame.texture.create_view(&Default::default()), (width, height), &quads, light.as_ref(), &top);
             stage.gpu.queue.present(frame);
         };
@@ -3527,8 +3623,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                 } else {
                     crouched = false;
                     last_save = arrival(&arrived, &keep, false);
-                    if let Some(Err(e)) = shelf.as_ref().map(|s| s.put("auto", &last_save)) {
-                        arrived.say(&format!("Partie non écrite : {e}"));
+                    match shelf.as_ref().map(|s| s.put("auto", &last_save)) {
+                        Some(Ok(path)) => arrived.snap = Some(path),
+                        Some(Err(e)) => arrived.say(&format!("Partie non écrite : {e}")),
+                        None => {}
                     }
                     // Mourir aussitôt ne condamne pas à recommencer blessé.
                     (last_save.keep.health, last_save.keep.armor) = (None, None);
@@ -3549,7 +3647,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    match play(std::env::args().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Erreur : {e}");
