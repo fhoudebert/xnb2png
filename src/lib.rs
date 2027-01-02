@@ -21,6 +21,7 @@ pub mod save;
 pub mod scene;
 pub mod loot;
 pub mod memory;
+pub mod movers;
 pub mod sentry;
 pub mod shots;
 pub mod trade;

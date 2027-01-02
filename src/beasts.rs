@@ -611,7 +611,7 @@ mod tests {
     use crate::waypoints::Waypoint;
 
     fn floor() -> Vec<Solid> {
-        vec![Solid { shape: Polygon::rectangle((0.0, 2.0), (400.0, 1.0), 0.0).unwrap(), kind: Matter::Plain, climbable: false }]
+        vec![Solid { shape: Polygon::rectangle((0.0, 2.0), (400.0, 1.0), 0.0).unwrap(), kind: Matter::Plain, climbable: false, motion: (0.0, 0.0), lift: false }]
     }
 
     fn graph() -> Graph {

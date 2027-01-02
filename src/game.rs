@@ -647,6 +647,11 @@ impl<'a> Play<'a> {
         self.hero.traits().team
     }
 
+    /// Debout sur quelque chose.
+    pub fn grounded(&self) -> bool {
+        self.on_ground
+    }
+
     pub fn facing_left(&self) -> bool {
         self.facing_left
     }

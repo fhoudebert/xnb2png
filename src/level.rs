@@ -11,11 +11,12 @@ use crate::waypoints::{Graph, Waypoint};
 use crate::inventory;
 use crate::objects::{self, State};
 use crate::scene::{Mode, Vertex};
+use crate::movers::{Motion, Rig, Stop};
 use crate::story::{Cue, Event, Gate};
 use crate::tdict::{self, Bounds};
 use crate::xnb::{self, Texture};
 use roxmltree::{Document, Node};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::fs;
 use std::path::Path;
@@ -57,7 +58,7 @@ enum Shape {
 
 #[derive(Clone)]
 struct Piece {
-    /// Identifiant de l'entité (0 pour les brosses).
+    /// Identifiant de l'entité (0 pour les brosses que rien n'entraîne).
     id: i32,
     layer: usize,
     /// Chemin de la texture relatif à Content, sans extension.
@@ -240,6 +241,31 @@ struct Veil {
     away: Option<(Vec<Piece>, Vec<Item>, Vec<Chest>)>,
 }
 
+/// Ce que l'on note d'une charge en lisant le niveau.
+#[derive(Clone, Copy, Default)]
+struct Rider {
+    solid: Option<usize>,
+    spot: (f32, f32),
+    upright: bool,
+    thing: bool,
+}
+
+/// Ce qu'un mobile entraîne, tel qu'au départ.
+struct Load {
+    id: i32,
+    /// IgnoreTransformRotation, et les interrupteurs : ils suivent sans tourner.
+    upright: bool,
+    /// Solide et sa forme de départ.
+    solid: Option<(usize, Polygon)>,
+    /// Images, par rang, avec position et angle de départ.
+    pieces: Vec<(usize, (f32, f32), f32)>,
+    /// Halos, de même.
+    lights: Vec<(usize, f32)>,
+    /// Sa place, en pixels ; `thing` : coffre, objet, passage ou interrupteur, à déplacer aussi.
+    spot: (f32, f32),
+    thing: bool,
+}
+
 /// Piège tendu dès le départ : mâchoires ouvertes ou mine.
 pub struct Snare {
     pub id: i32,
@@ -279,6 +305,16 @@ pub struct Level {
     /// Ce qui s'est brisé ou descellé, et que l'histoire attend.
     pub omens: Vec<Event>,
     veils: Vec<Veil>,
+    /// Mobiles, leurs charges et leurs points d'arrêt.
+    pub rigs: Vec<Rig>,
+    loads: Vec<Vec<Load>>,
+    pub stops: Vec<Stop>,
+    /// Objets qu'un scénario a retirés, pour un temps peut-être.
+    hidden: HashSet<i32>,
+    /// Personnages déplacés par un mobile : identifiant, position (unités) et angle ajouté.
+    pub carried: Vec<(i32, Vec2, f32)>,
+    /// Le joueur, pour les monte-charge.
+    watcher: Option<Vec2>,
     pub items: Vec<Item>,
     pub snares: Vec<Snare>,
     /// Dans l'ordre de dessin.
@@ -463,6 +499,11 @@ struct Parser<'a> {
     zones: Vec<Zone>,
     charms: HashMap<i32, Charm>,
     veils: Vec<Veil>,
+    rigs: Vec<Rig>,
+    cargo: Vec<Vec<i32>>,
+    stops: Vec<Stop>,
+    /// Tout ce qu'un mobile entraîne : solides, place et allure.
+    riders: HashMap<i32, Rider>,
 }
 
 impl Parser<'_> {
@@ -476,7 +517,7 @@ impl Parser<'_> {
         let (px, py) = (position.0 / UNIT, position.1 / UNIT);
         let world = local.iter().map(|&(x, y)| (px + x * c - y * s, py + x * s + y * c)).collect();
         if let Some(shape) = Polygon::new(world) {
-            self.solids.push(Solid { shape, kind, climbable });
+            self.solids.push(Solid { shape, kind, climbable, motion: (0.0, 0.0), lift: false });
         }
     }
 
@@ -529,7 +570,8 @@ impl Parser<'_> {
             .or_else(|| child(e, "Color").map(rgba))
             .unwrap_or([1.0; 4]);
         Some(Piece {
-            id: 0,
+            // Seules celles qu'un mobile entraîne ont besoin d'être retrouvées.
+            id: text(e, "ID").and_then(|t| t.parse().ok()).filter(|id| self.riders.contains_key(id)).unwrap_or(0),
             layer,
             texture: texture.replace('\\', "/"),
             position,
@@ -584,6 +626,40 @@ impl Parser<'_> {
         });
     }
 
+    /// Mobile ou point d'arrêt ; faux si l'entité sert aussi à autre chose.
+    fn rig(&mut self, e: Node) -> bool {
+        let (Some(classfile), Some(at)) = (text(e, "Classfile"), child(e, "Position")) else { return false };
+        let at = (number(at, "X"), number(at, "Y"));
+        let id = text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0);
+        let tag = text(e, "Tag").map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+        let list = |name| child(e, name).into_iter().flat_map(|l| l.children()).filter_map(|i| i.text()?.trim().parse().ok()).collect::<Vec<i32>>();
+        if classfile.contains("waypoint_elevator") {
+            self.stops.push(Stop { id, at, links: list("WaypointIDList"), tag });
+            return true;
+        }
+        let motion = match classfile {
+            c if c.ends_with("MoverSin") => Motion::Sway,
+            c if c.starts_with("Physics\\Mover") => Motion::Glide,
+            c if c.starts_with("Physics\\Spinner") || c.starts_with("Physics\\Ring") => Motion::Spin,
+            c if c.starts_with("Physics\\Transformer") => Motion::Still,
+            c if c.starts_with("Elevators\\") => Motion::Lift,
+            _ => return false,
+        };
+        let on = |name| text(e, name) == Some("true");
+        // StartOn, sauf si On_EditorSet l'a éteint.
+        let start = on("On") || !on("On_EditorSet");
+        let mut rig = Rig::new(id, tag, motion, start, at, number(e, "Rotation"), number(e, "SpinRotation"));
+        rig.sealed = on("Sealed");
+        let mut cargo = list("TransformWith");
+        // Un anneau et un monte-charge s'entraînent eux-mêmes.
+        if motion == Motion::Lift || classfile.starts_with("Physics\\Ring") {
+            cargo.push(id);
+        }
+        self.rigs.push(rig);
+        self.cargo.push(cargo);
+        false
+    }
+
     /// Zone à déclencheur ; faux si l'entité n'en est pas une.
     fn zone(&mut self, e: Node) -> bool {
         let (Some(class), Some(at)) = (text(e, "Classfile"), child(e, "Position")) else { return false };
@@ -629,6 +705,8 @@ impl Parser<'_> {
         let door = matches!(class.kind(), "DOOR" | "ACHERON_DOOR") && class.flag("Solid");
         // Seuls les pans de décor : les meubles cassables n'arrêtent pas le joueur ici.
         let wall = class.flag("BreakableBody") && class.flag("CharacterCollide") && class.flag("Tile") && class.flag("Solid");
+        let lift = class.kind() == "ELEVATOR";
+        let upright = matches!(class.kind(), "SWITCH" | "TARGETSWITCH" | "WEIGHTSWITCH") || class.flag("IgnoreTransformRotation");
         let wall_kind = if class.flag("TopOnly") { Kind::TopOnly } else { Kind::Plain };
         let toughness = class.number("BodyTotalStength").filter(|_| class.kind() != "DESTROYABLE");
         // Objet lumineux (feu, lampe) : la couleur nommée l'emporte sur celle de la classe.
@@ -818,6 +896,14 @@ impl Parser<'_> {
             let toughness = class.number("BodyTotalStength").filter(|n| *n > 0.0).unwrap_or(w * h * 25.0);
             self.crates.push(Crate { id, zone, center, half: (bounds.0 / 2.0, bounds.1 / 2.0), toughness, spill, fixed: class.flag("Static") || class.flag("Rope"), fall: None, sunk: 0.0 });
         }
+        if let Some(rider) = self.riders.get_mut(&id) {
+            (rider.upright, rider.thing) = (upright, true);
+        }
+        if lift && layer == GAME {
+            let solid = self.solids.len();
+            self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, Kind::Plain, false);
+            self.solids[solid..].iter_mut().for_each(|s| s.lift = true);
+        }
         if door {
             let solid = self.solids.len();
             self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, Kind::Plain, false);
@@ -886,6 +972,10 @@ impl Level {
             zones: Vec::new(),
             charms: HashMap::new(),
             veils: Vec::new(),
+            rigs: Vec::new(),
+            cargo: Vec::new(),
+            stops: Vec::new(),
+            riders: HashMap::new(),
             skipped: HashMap::new(),
         };
 
@@ -893,7 +983,12 @@ impl Level {
         let mut back = Vec::new();
         let mut placed = Vec::new();
         let entities = child(root, "Entities").into_iter().flat_map(|e| e.children());
-        for e in entities.filter(|e| e.has_tag_name("Entity")) {
+        let entities: Vec<Node> = entities.filter(|e| e.has_tag_name("Entity")).collect();
+        for e in entities.iter().filter(|e| text(**e, "Classfile").is_some()) {
+            parser.rig(*e);
+        }
+        parser.riders = parser.cargo.iter().flatten().map(|id| (*id, Rider::default())).collect();
+        for e in entities {
             let kind = e.attribute(("http://www.w3.org/2001/XMLSchema-instance", "type")).unwrap_or("?");
             if let (Some(tag), Some(id)) = (text(e, "Tag").map(str::trim).filter(|t| !t.is_empty()), text(e, "ID").and_then(|t| t.parse().ok())) {
                 parser.tags.entry(tag.to_string()).or_default().push(id);
@@ -905,6 +1000,9 @@ impl Level {
                 // Corps du jeu : ellipse de la taille de l'entité.
                 if text(e, "Classname") != Some("Player") {
                     parser.outlines.push(Outline::new(Outline::ellipse(w / 2.0, h / 2.0), position, 0.0, [1.0; 4]));
+                }
+                if let Some(rider) = text(e, "ID").and_then(|t| t.parse().ok()).and_then(|id: i32| parser.riders.get_mut(&id)) {
+                    rider.spot = position;
                 }
                 placed.push(Placed {
                     class: text(e, "Classname").unwrap_or("").to_string(),
@@ -948,6 +1046,7 @@ impl Level {
                 continue;
             };
             let position = (number(position, "X") * UNIT, number(position, "Y") * UNIT);
+            let (id, solid) = (text(e, "ID").and_then(|t| t.parse::<i32>().ok()).unwrap_or(0), parser.solids.len());
             if kind == "Brush" {
                 pieces.extend(parser.brush(e, layer, position));
             } else {
@@ -963,6 +1062,9 @@ impl Level {
                 } else {
                     pieces.extend(object);
                 }
+            }
+            if let Some(rider) = parser.riders.get_mut(&id) {
+                (rider.solid, rider.spot) = (Some(solid).filter(|s| *s < parser.solids.len()), position);
             }
         }
         // Engine insère chaque SendToBack en tête du plan : le dernier finit derrière les autres.
@@ -1041,10 +1143,18 @@ impl Level {
             })
         };
         let [green, red, orange] = ["Green", "Red", "Orange"].map(|n| player_color(&parser.colors_xml, n).map_or([1.0; 3], |c| c.map(|v| f32::from(v) / 255.0)));
+        // Les portes et murs redessinés par-dessus suivent aussi : plusieurs images par entité.
+        let load = |id: &i32| {
+            let Rider { solid, spot, upright, thing } = *parser.riders.get(id)?;
+            let pieces = ordered.iter().enumerate().filter(|(_, p)| p.id == *id).map(|(i, p)| (i, p.position, p.rotation)).collect();
+            let lights = parser.lights.iter().enumerate().filter(|(_, l)| l.id == *id).map(|(i, l)| (i, l.rotation)).collect();
+            Some(Load { id: *id, upright, solid: solid.map(|s| (s, parser.solids[s].shape.clone())), pieces, lights, spot, thing })
+        };
+        let loads = parser.cargo.iter().map(|ids| ids.iter().filter_map(load).collect()).collect();
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
+        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -1226,6 +1336,7 @@ impl Level {
         for id in self.sealed(tag) {
             self.release(id, tag != "firstdoor");
         }
+        self.rigs.iter_mut().filter(|r| r.tag.as_deref() == Some(tag)).for_each(|r| r.on = !r.on);
         for id in self.tags.get(tag).cloned().unwrap_or_default() {
             if let Some(on) = self.lights.iter().find(|l| l.id == id).map(|l| l.on) {
                 self.switch_light(id, !on);
@@ -1236,6 +1347,7 @@ impl Level {
     /// RemoveLevelTrigger : elles se scellent de nouveau, sans se refermer.
     pub fn quell(&mut self, tag: &str) {
         let shut = self.sealed(tag);
+        self.rigs.iter_mut().filter(|r| r.tag.as_deref() == Some(tag)).for_each(|r| r.on = !r.on);
         for id in self.tags.get(tag).cloned().unwrap_or_default() {
             if self.locks(id).next().is_some() && !shut.contains(&id) {
                 self.shut(id, false);
@@ -1257,6 +1369,7 @@ impl Level {
     /// Event.TurnOn et TurnOff.
     pub fn light(&mut self, name: &str, on: bool) {
         if let Some(id) = self.named(name) {
+            self.rigs.iter_mut().filter(|r| r.id == id).for_each(|r| r.on = on);
             self.switch_light(id, on);
         }
     }
@@ -1385,6 +1498,7 @@ impl Level {
         memory.opened.extend(self.doors.iter().filter(|d| d.opening).map(|d| d.id));
         memory.chests.extend(self.chests.iter().filter_map(|c| Some((c.id, c.contents.clone()?))));
         memory.sunk = self.crates.iter().filter(|c| c.sunk > 0.0).map(|c| (c.id, c.sunk)).collect();
+        memory.moved = self.rigs.iter().filter(|r| r.altered()).map(|r| (r.id, (r.on, r.at.0, r.at.1, r.angle))).collect();
         memory.left.clear();
         memory.stocks.clear();
         memory
@@ -1460,6 +1574,15 @@ impl Level {
         for (&id, &on) in &memory.lit {
             self.switch_light(id, on);
         }
+        for i in 0..self.rigs.len() {
+            let rig = &mut self.rigs[i];
+            if let Some(&(on, x, y, angle)) = memory.moved.get(&rig.id) {
+                (rig.on, rig.at, rig.angle) = (on, (x, y), angle);
+                rig.stirred();
+                self.haul(i);
+            }
+        }
+        self.solids.iter_mut().for_each(|s| s.motion = (0.0, 0.0));
         // Les zones déjà traversées ont laissé leur mot.
         self.zones.retain(|z| z.signal == Signal::Alarm || !z.words.split_whitespace().all(|w| memory.triggers.contains(w)));
         self.slide(f32::MAX);
@@ -1530,6 +1653,7 @@ impl Level {
         });
         self.settle(dt);
         self.slide(dt);
+        self.drive();
         for s in self.switches.iter_mut().filter(|s| s.kind == Trip::Lever) {
             let goal = if s.pulled { LEVER_TURN } else { 0.0 };
             if s.turn != goal {
@@ -1555,6 +1679,125 @@ impl Level {
                 continue;
             }
             displace(door, step, &mut self.solids, &mut self.pieces);
+        }
+    }
+
+    /// Un pas pour les mobiles, puis pour tout ce qu'ils entraînent.
+    fn drive(&mut self) {
+        for i in 0..self.loads.len() {
+            let rig = &mut self.rigs[i];
+            rig.step(&self.stops, self.watcher);
+            let moving = rig.stirred();
+            // À l'arrêt, les solides ne poussent plus personne.
+            for (solid, _) in self.loads[i].iter().filter_map(|l| l.solid.as_ref()) {
+                self.solids[*solid].motion = (0.0, 0.0);
+            }
+            if moving {
+                self.haul(i);
+            }
+        }
+    }
+
+    /// ObjectTransformUpdate : remet chaque charge à sa place par rapport au mobile.
+    fn haul(&mut self, i: usize) {
+        if self.loads[i].iter().flat_map(|l| l.pieces.iter().map(|p| (p.0, l.id))).any(|(rank, id)| self.pieces.get(rank).is_none_or(|p| p.id != id)) {
+            self.rank(i);
+        }
+        let (rig, turned) = (&self.rigs[i], self.rigs[i].turned());
+        for load in &self.loads[i] {
+            // BreakableBodyBreak : ce qui est brisé ne suit plus ; une porte ouverte non plus.
+            if self.memory.removed.contains(&load.id) || (load.thing && self.doors.iter().any(|d| d.id == load.id && d.opening)) {
+                continue;
+            }
+            let angle = if load.upright { 0.0 } else { turned };
+            if let Some((solid, shape)) = &load.solid {
+                let to = rig.carry(shape.center);
+                let (solid, hidden) = (&mut self.solids[*solid], self.hidden.contains(&load.id));
+                let from = solid.shape.center;
+                solid.shape = shape.moved(shape.center, if hidden { (1e6, to.1) } else { to }, angle);
+                solid.motion = (to.0 - from.0, to.1 - from.1);
+                if let Kind::VLadder { top } = &mut solid.kind {
+                    *top += solid.motion.1;
+                }
+            }
+            let place = |p: (f32, f32)| {
+                let (x, y) = rig.carry((p.0 / UNIT, p.1 / UNIT));
+                (x * UNIT, y * UNIT)
+            };
+            for (rank, position, rotation) in &load.pieces {
+                let piece = &mut self.pieces[*rank];
+                // Un interrupteur tourne déjà par lui-même.
+                piece.position = place(*position);
+                if !load.upright {
+                    piece.rotation = rotation + angle;
+                }
+            }
+            let spot = place(load.spot);
+            for (rank, rotation) in &load.lights {
+                (self.lights[*rank].position, self.lights[*rank].rotation) = (spot, rotation + angle);
+            }
+            if !load.thing {
+                if load.solid.is_none() && load.pieces.is_empty() && load.lights.is_empty() {
+                    self.carried.push((load.id, (spot.0 / UNIT, spot.1 / UNIT), angle));
+                }
+                continue;
+            }
+            self.items.iter_mut().filter(|o| o.id == load.id).for_each(|o| o.position = spot);
+            self.chests.iter_mut().filter(|o| o.id == load.id).for_each(|o| o.position = spot);
+            self.portals.iter_mut().filter(|o| o.id == load.id).for_each(|o| o.position = spot);
+            for s in self.switches.iter_mut().filter(|s| s.id == load.id) {
+                let by = ((spot.0 - s.position.0) / UNIT, (spot.1 - s.position.1) / UNIT);
+                (s.position, s.zone) = (spot, s.zone.translated(by));
+            }
+        }
+    }
+
+    /// Une image retirée du niveau a décalé les rangs : on les retrouve.
+    fn rank(&mut self, i: usize) {
+        let mut ranks: HashMap<i32, VecDeque<usize>> = HashMap::new();
+        for (rank, piece) in self.pieces.iter().enumerate().filter(|(_, p)| p.id != 0) {
+            ranks.entry(piece.id).or_default().push_back(rank);
+        }
+        for load in &mut self.loads[i] {
+            let ranks = ranks.entry(load.id).or_default();
+            load.pieces.retain_mut(|p| ranks.pop_front().map(|r| p.0 = r).is_some());
+        }
+    }
+
+    /// Où est le joueur : les monte-charge lointains le rejoignent.
+    pub fn watch(&mut self, player: Option<Vec2>) {
+        self.watcher = player;
+    }
+
+    /// Monte-charge que touche le joueur : son rang, l'étage où il irait et s'il descendrait ; rien s'il est scellé.
+    pub fn lift_at(&self, player: (f32, f32), body: (f32, f32)) -> Option<(usize, Option<(usize, bool)>)> {
+        self.rigs.iter().enumerate().filter(|(_, r)| r.motion == Motion::Lift).find_map(|(i, r)| {
+            let solid = self.loads[i].iter().find_map(|l| l.solid.as_ref())?.0;
+            // Il faut le toucher : une demi-unité de marge autour du corps.
+            let zone = Polygon::rectangle((player.0 / UNIT, player.1 / UNIT), (body.0 + 0.5, body.1 + 1.0), 0.0)?;
+            let way = r.way(&self.stops);
+            ((way.is_some() || r.sealed) && zone.overlaps(&self.solids[solid].shape)).then_some((i, way))
+        })
+    }
+
+    /// Point de passage ou d'arrêt le plus proche.
+    pub fn haven(&self, at: Vec2) -> Option<Vec2> {
+        let far = |p: &Vec2| (p.0 - at.0).hypot(p.1 - at.1);
+        self.paths.points.iter().map(|p| p.at).chain(self.stops.iter().map(|s| s.at)).min_by(|a, b| far(a).total_cmp(&far(b)))
+    }
+
+    /// Premier mobile de cette étiquette.
+    pub fn rig_mut(&mut self, tag: &str) -> Option<&mut Rig> {
+        self.rigs.iter_mut().find(|r| r.tag.as_deref() == Some(tag))
+    }
+
+    /// GameObject.Disabled, décidé par un scénario : ni vu, ni solide.
+    pub fn hide(&mut self, tag: &str, hide: bool) {
+        let Some(id) = self.named(tag) else { return };
+        let changed = if hide { self.hidden.insert(id) } else { self.hidden.remove(&id) };
+        if let Some(i) = self.loads.iter().position(|l| l.iter().any(|l| l.id == id)).filter(|_| changed) {
+            self.haul(i);
+            self.loads[i].iter().filter_map(|l| l.solid.as_ref()).for_each(|(s, _)| self.solids[*s].motion = (0.0, 0.0));
         }
     }
 
@@ -1692,7 +1935,7 @@ impl Level {
 
     fn layers(&self, camera: &Camera, screen: (f32, f32), which: std::ops::RangeInclusive<usize>) -> Vec<(usize, [Vertex; 6])> {
         let mut quads = Vec::new();
-        for p in self.pieces.iter().filter(|p| which.contains(&p.layer)) {
+        for p in self.pieces.iter().filter(|p| which.contains(&p.layer) && (self.hidden.is_empty() || !self.hidden.contains(&p.id))) {
             let Some(image) = self.images.get(&p.texture) else { continue };
             let (a, b, tiles) = self.local_rect(p, image);
             let (s, c) = p.rotation.sin_cos();
@@ -1749,7 +1992,7 @@ mod tests {
     #[test]
     fn une_porte_scellee_se_referme() {
         let shape = Polygon::rectangle((0.0, 0.0), (1.0, 10.0), 0.0).unwrap();
-        let mut solids = vec![Solid { shape, kind: Kind::Plain, climbable: false }];
+        let mut solids = vec![Solid { shape, kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false }];
         let mut door = Door { id: 1, solid: 0, side: false, length: 10.0, opening: true, risen: 0.0, lock: Lock::default() };
         let step = door.advance(1.0);
         displace(&door, step, &mut solids, &mut []);

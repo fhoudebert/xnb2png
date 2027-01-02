@@ -36,6 +36,7 @@ use xnb2png::inventory::{Inventory, Potion, Tab, Ware};
 use xnb2png::level::{self, Camera, Level, Signal};
 use xnb2png::loot::{Gain, Loot, Spill};
 use xnb2png::memory::Memory;
+use xnb2png::movers::Motion;
 use xnb2png::particles::Particles;
 use xnb2png::physics::{Vec2, STEP};
 use xnb2png::save::{Keep, Save, Shelf};
@@ -139,6 +140,8 @@ struct Scene {
     picked: Vec<(Option<i32>, String)>,
     /// L'histoire demande une sauvegarde automatique.
     autosave: bool,
+    /// Dernier point sûr (LastOngroundWaypointPosition), là où un scénario rattrape les chutes.
+    haven: Option<(f32, f32)>,
     shield_key: String,
     /// Équipements déjà chargés, par classe.
     outfits: HashMap<String, Equipment>,
@@ -204,7 +207,7 @@ impl Scene {
         let kept = memory.map(|m| &m.stocks);
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), autosave: false, shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), autosave: false, haven: None, shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -347,6 +350,49 @@ impl Scene {
             if let Some(next) = self.notes.pop_front() {
                 self.say(&next);
             }
+        }
+    }
+
+    /// Les scénarios (LevelScripts) qui commandent des mobiles.
+    fn stage(&mut self, play: &mut Play, crowd: Option<&Crowd>, keep: &Keep) {
+        let known = |word: &str| self.story.holds(&keep.saga, None, word);
+        let level = &mut self.level;
+        match self.name.to_lowercase().as_str() {
+            // Chaque levier arrête une roue et ouvre son passage ; les anneaux les imitent.
+            "acropolis-lemnos" => {
+                for n in 1..=4 {
+                    let still = known(&format!("switch{n}"));
+                    let Some(wheel) = level.rig_mut(&n.to_string()) else { continue };
+                    wheel.on = !still;
+                    let angle = wheel.angle;
+                    if let Some(ring) = level.rig_mut(&format!("ring{n}")) {
+                        ring.mimic(angle);
+                    }
+                    level.hide(&format!("d{n}"), still);
+                }
+            }
+            "ares" if known("DiomedesDead") => {
+                let sealed = !known("Ares-Dead");
+                level.rigs.iter_mut().filter(|r| r.motion == Motion::Lift && r.tag.as_deref() != Some("5")).for_each(|r| r.sealed = sealed);
+            }
+            "athena-deception" => {
+                if play.grounded() {
+                    self.haven = level.haven(play.body.position);
+                }
+                if let Some(safe) = self.haven.or_else(|| level.haven(play.body.position)).filter(|_| play.body.position.1 > -110.0) {
+                    (play.body.position, play.body.velocity) = (safe, (0.0, 0.0));
+                }
+                // Une fois sa sentinelle brisée, la plateforme s'arrête et la porte cède.
+                for n in 1..=3 {
+                    if crowd.is_some_and(|c| c.fell(&format!("sen{n}c"))) {
+                        if let Some(rig) = level.rig_mut(&format!("senm{n}")).filter(|r| r.on) {
+                            rig.on = false;
+                            level.unseal(&format!("sen{n}"));
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -678,6 +724,9 @@ fn hint(scene: &Scene, crowd: Option<&Crowd>, position: (f32, f32), size: (f32, 
     }
     if let Some((_, above)) = crowd.and_then(|c| c.merchant(units(position))) {
         return Some(("E  Trade".to_string(), above));
+    }
+    if let Some((_, way)) = level.lift_at(position, size) {
+        return Some((way.map_or("Sealed", |(_, down)| if down { "E  Down" } else { "E  Up" }).to_string(), (position.0, position.1 - size.1 / 2.0 * level::UNIT)));
     }
     let portal = level.portals.iter().find(|p| doors::overlaps(position, size, p.position, p.size))?;
     // Textes du jeu (ApotheonGame).
@@ -1132,7 +1181,13 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
     for gain in scene.loot.update(&scene.level.solids, alive.then(|| (play.body.position, play.size()))) {
         receive(play, keep, fades, gain);
     }
+    scene.stage(play, crowd.as_deref(), keep);
+    scene.level.watch(Some(play.body.position));
     scene.level.animate(STEP);
+    let carried = std::mem::take(&mut scene.level.carried);
+    if let Some(crowd) = crowd.as_deref_mut() {
+        crowd.carry(&carried);
+    }
     scene.unfold(play, crowd, keep);
     fades.update();
     (keep.health, keep.armor) = (Some(play.fighter.health), Some(play.fighter.armor));
@@ -1234,6 +1289,10 @@ fn interact(content: &Path, scene: &mut Scene, play: &mut Play, mut crowd: Optio
         return Action::None;
     }
     let level = &mut scene.level;
+    if let Some((i, Some((stop, _)))) = level.lift_at(position, size) {
+        level.rigs[i].call(stop);
+        return Action::None;
+    }
     let Some(i) = level.portals.iter().position(|p| doors::overlaps(position, size, p.position, p.size)) else {
         return Action::None;
     };

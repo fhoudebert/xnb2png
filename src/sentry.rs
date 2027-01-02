@@ -57,6 +57,11 @@ impl Turret {
         Turret { model, open: 0.0, opening: false, aim: 0.0, target: None, unseen: 0.0, charge: 0.0, wait: 0.0, release: 0.0, dice: Dice::new(seed.unsigned_abs().into()), wreck: None }
     }
 
+    /// Un mobile la fait tourner avec lui.
+    pub fn turn(&mut self, rotation: f32) {
+        self.model.rotation = rotation;
+    }
+
     /// Un pas : `seen` est la cible en vue. Vrai si elle tire.
     pub fn watch(&mut self, at: Vec2, seen: Option<Vec2>, moves: Moves) -> bool {
         self.unseen += STEP;

@@ -169,6 +169,10 @@ fn write_memory(out: &mut String, name: &str, memory: &Memory) {
             line(out, word, &[id, &set[id]]);
         }
     }
+    for id in sorted(memory.moved.keys()) {
+        let (on, x, y, angle) = &memory.moved[id];
+        line(out, "mobile", &[id, on, x, y, angle]);
+    }
     for key in sorted(memory.said.keys()) {
         line(out, "parole", &[&key.0, &key.1, &memory.said[key]]);
     }
@@ -204,6 +208,7 @@ fn read_memory(memory: &mut Memory, word: &str, f: &mut Fields) -> Option<()> {
         "sceau" => _ = memory.sealed.insert(f.next()?, f.next()?),
         "levier" => _ = memory.pulled.insert(f.next()?, f.next()?),
         "lampe" => _ = memory.lit.insert(f.next()?, f.next()?),
+        "mobile" => _ = memory.moved.insert(f.next()?, (f.next()?, f.next()?, f.next()?, f.next()?)),
         "parole" => _ = memory.said.insert((f.next()?, f.next()?), f.next()?),
         "coffre" => _ = memory.chests.insert(f.next()?, f.rest()?),
         "descendue" => _ = memory.sunk.insert(f.next()?, f.next()?),
@@ -324,6 +329,7 @@ mod tests {
             sealed: [(7, true), (8, false)].into(),
             pulled: [(9, true)].into(),
             lit: [(11, false)].into(),
+            moved: [(12, (false, 1.5, -2.25, 0.125))].into(),
             said: [((4, 1), 2)].into(),
             ..Memory::default()
         };

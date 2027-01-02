@@ -300,6 +300,24 @@ impl<'a> Crowd<'a> {
     }
 
     /// Remove et Disable : il s'en va, sans mourir.
+    /// Les sentinelles suivent le mobile qui les porte.
+    pub fn carry(&mut self, moved: &[(i32, Vec2, f32)]) {
+        for (id, at, turned) in moved {
+            let Some(i) = self.npcs.iter().position(|n| n.spawn.id == *id) else { continue };
+            let foe = &mut self.foes[i];
+            if let Some(turret) = foe.turret.as_mut().filter(|_| foe.fighter.alive()) {
+                turret.turn(self.npcs[i].spawn.rotation + turned);
+                foe.position = *at;
+                foe.body.iter_mut().for_each(|b| b.position = *at);
+            }
+        }
+    }
+
+    /// Ce personnage est mort.
+    pub fn fell(&self, name: &str) -> bool {
+        self.named(name).is_some_and(|i| !self.foes[i].fighter.alive())
+    }
+
     pub fn remove(&mut self, name: &str) {
         if let Some(i) = self.named(name) {
             self.foes[i].dismiss();
