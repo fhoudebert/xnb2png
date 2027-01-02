@@ -532,6 +532,30 @@ impl<'a> Fighter<'a> {
         }
     }
 
+    /// L'eau éteint les flammes.
+    pub fn douse(&mut self) {
+        self.burn_until = self.burn_until.min(self.time);
+    }
+
+    /// Une blessure que rien ne pare (CFunc.Hit sans assaillant). `deadly` : le joueur peut en mourir.
+    pub fn sear(&mut self, damage: f32, traits: &Traits, deadly: bool, facing_left: bool) {
+        if !self.alive() || self.under(Potion::Ward) || traits.no_damage {
+            return;
+        }
+        self.shown = 2.0;
+        let dies = self.suffer(damage * TAKEN, false, traits, true, false);
+        if !deadly {
+            self.health = self.health.max(1.0);
+        } else if dies {
+            self.die(facing_left, facing_left);
+        }
+    }
+
+    /// Prend feu pour ce temps.
+    pub fn ignite(&mut self, seconds: f32) {
+        self.burn_until = self.burn_until.max(self.time + seconds);
+    }
+
     /// Il tombe vers la gauche ou vers la droite, en avant ou en arrière selon son regard.
     pub fn die(&mut self, to_left: bool, facing_left: bool) {
         self.health = 0.0;

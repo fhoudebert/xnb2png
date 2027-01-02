@@ -1,12 +1,14 @@
 //! Niveau immobile : brosses (Brushes.DrawBrush, UseTextureDictionary à false) et objets
 //! (OFunc.DrawGameObject) de Content/Levels/<nom>.xml.
 use crate::actors::{self, Fixed, Hero, Npc, Outline, Placed};
+use crate::loot::Dice;
 use crate::loot::Spill;
 use crate::memory::Memory;
 use crate::physics::{support, Kind, Polygon, Solid, Vec2, GRAVITY, STEP};
 use crate::character::{find, player_color};
 use crate::doors::{self, Door, Leads, Lock, Portal};
 use crate::traps::Hazard;
+use crate::water::Pool;
 use crate::waypoints::{Graph, Waypoint};
 use crate::inventory;
 use crate::objects::{self, State};
@@ -291,7 +293,32 @@ pub struct Snare {
     pub rotation: f32,
 }
 
+/// Effet permanent (ParticleEnt, ou ParticleEffect d'un objet) : où, et tous les combien.
+#[derive(Clone, Debug)]
+pub struct Ambient {
+    pub id: i32,
+    pub effect: String,
+    pub at: Vec2,
+    pub period: f32,
+    pub on: bool,
+    pub age: f32,
+}
+
+/// Balance (WEIGHTSWITCH) sans déclencheur : un scénario regarde qui s'y tient.
+struct Slab {
+    id: i32,
+    at: Vec2,
+    half: Vec2,
+    down: f32,
+}
+
 pub struct Level {
+    /// Eaux, effets permanents et balances.
+    pub pools: Vec<Pool>,
+    pub ambients: Vec<Ambient>,
+    slabs: Vec<Slab>,
+    /// Fontaines de lune (MOON_FOUNTAIN).
+    pub fountains: Vec<(i32, Vec2)>,
     lights: Vec<Light>,
     flashes: Vec<Flash>,
     walls: Vec<Wall>,
@@ -441,6 +468,31 @@ fn displace(door: &Door, step: f32, solids: &mut [Solid], pieces: &mut [Piece]) 
     }
 }
 
+/// Animaux des portes du Léthé (Hades.cs), et leurs images.
+pub const LETHE: [&str; 10] = ["bird", "boar", "bull", "crab", "dog", "dolphin", "fish", "horse", "octopus", "snake"];
+
+fn door_of(animal: &str) -> String {
+    format!("GameObjects/TriggerPress/door-lethe-{animal}")
+}
+
+fn statue_of(animal: &str) -> String {
+    format!("Brushes/statue-lethe-{animal}")
+}
+
+/// Acteurs qu'un scénario tient en réserve : nom, puis classe, humeur, mot propre, posture et nombre.
+fn cast(level: &str) -> Vec<(String, (String, String, String, String, usize))> {
+    let one = |class: &str, mood: &str, n| (class.to_string(), (class.to_string(), mood.to_string(), String::new(), "UP".to_string(), n));
+    match level.to_lowercase().as_str() {
+        "forest-grove" => vec![one(HIND, "STATIONARY", 1), one(STAG, "STATIONARY", 1), one(DRYAD, "SCARED", 4)],
+        _ => vec![],
+    }
+}
+
+/// Artémis en biche, le joueur en cerf, et les dryades que redeviennent les loups.
+pub const HIND: &str = "forest\\deer_artemis";
+pub const STAG: &str = "forest\\deer_player";
+pub const DRYAD: &str = "forest\\dryad";
+
 /// Point de passage d'une entité ; None pour ceux des monte-charge.
 fn waypoint(e: Node) -> Option<Waypoint> {
     let class = text(e, "Classfile")?;
@@ -498,6 +550,10 @@ impl Piece {
 
 struct Parser<'a> {
     content: &'a Path,
+    pools: Vec<Pool>,
+    ambients: Vec<Ambient>,
+    slabs: Vec<Slab>,
+    fountains: Vec<(i32, Vec2)>,
     brush_colors: HashMap<String, [f32; 4]>,
     /// Texte de Colors.xml, pour les PlayerColors.
     colors_xml: String,
@@ -770,6 +826,8 @@ impl Parser<'_> {
         let display_name = class.text("Displayname").unwrap_or(classfile).to_string();
         let leads = match class.kind() {
             // Levels.cs : sans ToLevelname, Trigger donne le niveau.
+            // Au Léthé, c'est le scénario qui dit où.
+            "LEVELDOOR" if classfile.contains("door-lethe") => Some(Leads::Level("Hades-lethe".to_string())),
             "LEVELDOOR" => text(e, "ToLevelname").or_else(|| text(e, "Trigger")).map(|t| Leads::Level(t.to_string())),
             "SAMELEVELDOOR" => Some(Leads::Here),
             _ => None,
@@ -869,7 +927,8 @@ impl Parser<'_> {
         };
         let lock = Lock {
             locked: flag("Locked"),
-            sealed: flag("Sealed"),
+            // Seul le scénario lève une porte de l'Achéron.
+            sealed: flag("Sealed") || class.kind() == "ACHERON_DOOR",
             // TriggerSealed : aucune clé n'y fait rien.
             key: text(e, "Key").map(str::trim).filter(|k| !k.is_empty() && !flag("TriggerSealed")).map(str::to_string),
         };
@@ -884,6 +943,14 @@ impl Parser<'_> {
         };
         let words = text(e, "Trigger").map(str::trim).filter(|t| !t.is_empty());
         let area = Polygon::rectangle((position.0 / UNIT, position.1 / UNIT), (w, h), rotation);
+        let spot = (position.0 / UNIT, position.1 / UNIT);
+        if let (Some(Trip::Weight), None, GAME) = (trip, words, layer) {
+            self.slabs.push(Slab { id, at: spot, half: (w / 2.0, h / 2.0), down: 0.0 });
+        }
+        if class.kind() == "MOON_FOUNTAIN" {
+            self.fountains.push((id, spot));
+            self.ambients.extend(class.text("ParticleEffect").map(|e| Ambient { id, effect: e.to_string(), at: spot, period: 0.0, on: on("On"), age: 0.0 }));
+        }
         if let (Some(kind), Some(words), Some(zone), GAME) = (trip, words, area, layer) {
             let pulled = flag("Sealed");
             self.switches.push(Switch {
@@ -914,7 +981,7 @@ impl Parser<'_> {
         }
         // Engine.cs : sans BodyTotalStength, 25 par unité de surface.
         let zone = Polygon::rectangle((position.0 / UNIT, position.1 / UNIT), (w, h), rotation);
-        if let Some(zone) = zone.filter(|_| layer == GAME && !wall && matches!(class.kind(), "BASIC" | "HERACLES_STATUE") && class.flag("BreakableBody") && class.flag("Solid")) {
+        if let Some(zone) = zone.filter(|_| layer == GAME && !wall && matches!(class.kind(), "BASIC" | "HERACLES_STATUE" | "WINE_POT") && class.flag("BreakableBody") && class.flag("Solid")) {
             let center = (position.0 / UNIT, position.1 / UNIT);
             let spill = Spill {
                 at: center,
@@ -989,6 +1056,10 @@ impl Level {
         let color = child(root, "Color").map(rgba).unwrap_or([0.0, 0.0, 0.0, 1.0]);
         let mut parser = Parser {
             content,
+            pools: Vec::new(),
+            ambients: Vec::new(),
+            slabs: Vec::new(),
+            fountains: Vec::new(),
             brush_colors: brush_colors(&colors_xml)?,
             colors_xml,
             level_color: color,
@@ -1082,6 +1153,20 @@ impl Level {
                 parser.waypoints.extend(waypoint(e));
                 continue;
             }
+            if kind == "ParticleEnt" {
+                let (Some(effect), Some(at)) = (text(e, "ParticleFile"), child(e, "Position")) else { continue };
+                let (id, at) = (text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0), (number(at, "X"), number(at, "Y")));
+                // Ceux des plans lointains suivraient un autre défilement : laissés de côté.
+                if text(e, "Layer") == Some("GAME") || text(e, "Layer") == Some("FOREGROUND") {
+                    parser.ambients.push(Ambient { id, effect: effect.trim().to_string(), at, period: number(e, "MinTriggerPeriod"), on: text(e, "Disabled") != Some("true"), age: 0.0 });
+                } else {
+                    parser.skip("ParticleEnt d'un autre plan");
+                }
+                if let Some(rider) = parser.riders.get_mut(&id) {
+                    rider.spot = (at.0 * UNIT, at.1 * UNIT);
+                }
+                continue;
+            }
             if kind != "Brush" && kind != "GameObject" {
                 parser.skip(kind);
                 continue;
@@ -1103,6 +1188,10 @@ impl Level {
             let position = (number(position, "X") * UNIT, number(position, "Y") * UNIT);
             let (id, solid) = (text(e, "ID").and_then(|t| t.parse::<i32>().ok()).unwrap_or(0), parser.solids.len());
             let tag = text(e, "Tag").map(str::trim).filter(|t| !t.is_empty());
+            if kind == "Brush" && text(e, "isWater") == Some("true") {
+                let half = (number(e, "Width") / 2.0, number(e, "Height") / 2.0);
+                parser.pools.push(Pool { at: (position.0 / UNIT, position.1 / UNIT), half, poison: text(e, "isPoison") == Some("true") });
+            }
             if kind == "Brush" {
                 let mut brush = parser.brush(e, layer, position);
                 if let (Some(tag), Some(piece)) = (tag, brush.iter().next()) {
@@ -1161,27 +1250,29 @@ impl Level {
             .transpose()?;
         let mut images = HashMap::new();
         let mut textures = Vec::new();
-        for piece in &ordered {
-            if images.contains_key(&piece.texture) {
+        // Les animaux du Léthé changent de porte à chaque passage.
+        let signs: Vec<String> = if name.eq_ignore_ascii_case("hades-lethe") { LETHE.iter().flat_map(|a| [door_of(a), statue_of(a)]).collect() } else { vec![] };
+        for texture in ordered.iter().map(|p| &p.texture).chain(&signs) {
+            if images.contains_key(texture) {
                 continue;
             }
-            let file = find(content, &format!("{}.xnb", piece.texture)).and_then(|p| fs::read(p).ok()).or_else(|| {
+            let file = find(content, &format!("{texture}.xnb")).and_then(|p| fs::read(p).ok()).or_else(|| {
                 // Repli : Content/Lights porte les mêmes noms que les halos de Content/Brushes.
-                let name = piece.texture.strip_prefix("Brushes/").filter(|n| n.starts_with("light"))?;
+                let name = texture.strip_prefix("Brushes/").filter(|n| n.starts_with("light"))?;
                 fs::read(find(content, &format!("Lights/{name}.xnb"))?).ok()
             });
             let loaded = match file.map(|data| xnb::read_texture(&data)) {
                 Some(Ok(t)) => Some(t),
                 other => {
                     if let Some(Err(e)) = other {
-                        eprintln!("{}.xnb illisible : {e}", piece.texture);
+                        eprintln!("{texture}.xnb illisible : {e}");
                     }
-                    let name = piece.texture.strip_prefix("Brushes/");
+                    let name = texture.strip_prefix("Brushes/");
                     name.zip(atlas.as_ref()).and_then(|(n, (dict, a))| dict.entries.get(n).and_then(|b| untrim(a, b)))
                 }
             };
             if let Some(t) = loaded {
-                images.insert(piece.texture.clone(), Image { index: textures.len(), centroid: centroid(&t) });
+                images.insert(texture.clone(), Image { index: textures.len(), centroid: centroid(&t) });
                 textures.push(t);
             }
         }
@@ -1204,11 +1295,11 @@ impl Level {
         }
         let mut skipped = parser.skipped;
         // Les réserves des lieux d'apparition, chacune une seule fois.
-        let stock: BTreeMap<String, _> = spawners.iter().flat_map(Spawner::stock).map(|(pool, class, mood, own, n)| (pool, (class, mood, own, n))).collect();
-        for (pool, (class, mood, own, n)) in stock {
+        let stock: BTreeMap<String, _> = spawners.iter().flat_map(Spawner::stock).chain(cast(name)).collect();
+        for (pool, (class, mood, own, state, n)) in stock {
             for _ in 0..n {
                 let id = -100 - placed.len() as i32;
-                placed.push(Placed { class: class.clone(), id, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (0.0, 0.0), rotation: 0.0, items: vec![], respawn: false, mood: mood.clone(), tag: None, disabled: false, own: own.clone(), pool: Some(pool.clone()) });
+                placed.push(Placed { class: class.clone(), id, position: (0.0, 0.0), facing_left: false, skinfile: None, state: state.clone(), size: (0.0, 0.0), rotation: 0.0, items: vec![], respawn: false, mood: mood.clone(), tag: None, disabled: false, own: own.clone(), pool: Some(pool.clone()) });
             }
         }
         let (npcs, hero) = {
@@ -1228,7 +1319,7 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
+        Ok(Level { pools: parser.pools, ambients: parser.ambients, slabs: parser.slabs, fountains: parser.fountains, pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -1681,6 +1772,25 @@ impl Level {
         self.flashes.push(Flash { position: (at.0 * UNIT, at.1 * UNIT), range: range * UNIT, left, total: left / 3.0, strength });
     }
 
+    /// Torche du joueur : elle éclaire comme les lampes du niveau. None : éteinte.
+    pub fn lantern(&mut self, flame: Option<(Vec2, f32)>) {
+        const LANTERN: i32 = i32::MIN;
+        if !self.lights.iter().any(|l| l.id == LANTERN) {
+            if flame.is_none() {
+                return;
+            }
+            // PackedValue, lu en dernier, l'emporte : blanche.
+            let color = [1.0; 3];
+            self.lights.push(Light { id: LANTERN, on: false, texture: FLASH_TEXTURE.to_string(), position: (0.0, 0.0), rotation: 0.0, range: 0.0, color, intensity: 0.6, additive: false });
+        }
+        for light in self.lights.iter_mut().filter(|l| l.id == LANTERN) {
+            light.on = flame.is_some();
+            if let Some(((x, y), range)) = flame {
+                (light.position, light.range) = ((x * UNIT, y * UNIT), range * UNIT);
+            }
+        }
+    }
+
     /// Un piège du niveau a servi, ou n'est plus tendu.
     pub fn forget(&mut self, id: i32) {
         self.memory.removed.insert(id);
@@ -1805,6 +1915,86 @@ impl Level {
         self.named(tag).is_none_or(|id| self.memory.removed.contains(&id))
     }
 
+    /// Lethe_RandomizeArea : les animaux d'une salle, mélangés. Les portes sans statue mènent plus loin, les autres
+    /// ramènent au début.
+    pub fn shuffle(&mut self, room: usize, dice: &mut Dice) {
+        let mut mixed = |mut list: Vec<i32>| {
+            for i in (1..list.len()).rev() {
+                list.swap(i, dice.below(i + 1));
+            }
+            list
+        };
+        let named = |tag: String| self.tags.get(&tag).cloned().unwrap_or_default();
+        let (doors, statues) = (mixed(named(room.to_string())), mixed(named(format!("{room}b"))));
+        let animals = mixed((0..LETHE.len() as i32).collect());
+        for (i, (door, animal)) in doors.iter().zip(animals.iter().map(|a| LETHE[*a as usize])).enumerate() {
+            let statue = statues.get(i);
+            for piece in self.pieces.iter_mut() {
+                if piece.id == *door {
+                    piece.texture = door_of(animal);
+                } else if Some(&piece.id) == statue {
+                    piece.texture = statue_of(animal);
+                }
+            }
+            let (to, tag) = match statue {
+                Some(_) => ("Hades-lethe", 1),
+                None if room < 3 => ("Hades-lethe", room + 1),
+                None => ("Hades", 0),
+            };
+            for portal in self.portals.iter_mut().filter(|p| p.id == *door) {
+                (portal.leads, portal.door_id) = (Leads::Level(to.to_string()), tag.to_string());
+            }
+            if to == "Hades" {
+                self.charms.insert(*door, Charm { words: Some("cross-lethe".to_string()), broken: None, unlocked: None });
+            }
+        }
+    }
+
+    /// WeightSwitchUpdate : la balance de cette étiquette est-elle enfoncée ? `who` : pieds de ceux qui pèsent.
+    pub fn weighs(&mut self, tag: &str, who: &[Vec2]) -> bool {
+        let Some(id) = self.named(tag) else { return false };
+        let Some(slab) = self.slabs.iter_mut().find(|s| s.id == id) else { return false };
+        let (at, half) = (slab.at, slab.half);
+        let held = who.iter().any(|p| (p.0 - at.0).abs() < half.0 && (p.1 - at.1).abs() < half.1 + 1.5);
+        // Elle s'enfonce de 40 % de sa hauteur, et compte à partir d'une unité.
+        let (before, most) = (slab.down, half.1 * 0.8);
+        slab.down = (slab.down + if held { 0.15 } else { -0.15 }).clamp(0.0, most);
+        let (moved, down) = (slab.down - before, slab.down);
+        if moved != 0.0 {
+            self.pieces.iter_mut().filter(|p| p.id == id).for_each(|p| p.position.1 += moved * UNIT);
+        }
+        if (before > 1.0) != (down > 1.0) {
+            self.repaint(id, if down > 1.0 { self.orange } else { self.green });
+        }
+        down > 1.0
+    }
+
+    /// Lève (ou abaisse) une porte que seul un scénario commande. Vrai si elle est en haut de sa course.
+    pub fn hoist(&mut self, tag: &str, step: f32) -> bool {
+        let Some(id) = self.named(tag) else { return false };
+        let Some(door) = self.doors.iter_mut().find(|d| d.id == id) else { return false };
+        let most = door.length * 0.9;
+        let risen = (door.risen + step).clamp(0.0, most);
+        let step = risen - std::mem::replace(&mut door.risen, risen);
+        if step != 0.0 {
+            displace(door, step, &mut self.solids, &mut self.pieces);
+        }
+        risen >= most
+    }
+
+    /// Allume ou éteint une fontaine de lune.
+    pub fn kindle(&mut self, id: i32, on: bool) {
+        self.ambients.iter_mut().filter(|a| a.id == id).for_each(|a| a.on = on);
+        self.repaint(id, if on { self.red } else { self.orange });
+    }
+
+    /// Une porte se scelle sans qu'aucun mot ne le demande (GameObject.Sealed).
+    pub fn bar(&mut self, tag: &str) {
+        if let Some(id) = self.named(tag).filter(|id| !self.portals.iter().any(|p| p.id == *id && p.lock.sealed)) {
+            self.shut(id, false);
+        }
+    }
+
     /// Où est ce que désigne cette étiquette, ou cet identifiant.
     pub fn place(&self, name: &str) -> Option<Vec2> {
         self.places.get(name).copied()
@@ -1865,6 +2055,7 @@ impl Level {
                 (self.lights[*rank].position, self.lights[*rank].rotation) = (spot, rotation + angle);
             }
             if !load.thing {
+                self.ambients.iter_mut().filter(|a| a.id == load.id).for_each(|a| a.at = (spot.0 / UNIT, spot.1 / UNIT));
                 if load.solids.is_empty() && load.pieces.is_empty() && load.lights.is_empty() {
                     self.carried.push((load.id, (spot.0 / UNIT, spot.1 / UNIT), angle));
                 }

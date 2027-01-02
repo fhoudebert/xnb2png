@@ -67,12 +67,21 @@ pub struct Traits {
     /// ItemSpawnType et ItemSpawnTypeDropRate : ce qu'il lâche en mourant.
     pub loot: Option<String>,
     pub loot_rate: f32,
-    /// ItemDrop : ce qu'il lâche toujours, une clé souvent.
-    pub drops: Option<String>,
+    /// ItemDrop et ItemDrops : ce qu'il lâche toujours, une clé souvent.
+    pub drops: Vec<String>,
     /// IgnoreTraps : piques et lames l'épargnent.
     pub nimble: bool,
     /// NoWeaponDrop : son arme disparaît avec lui.
     pub keeps_weapon: bool,
+    /// Reform : ReformTime et ReformDistance d'un squelette qui se relève.
+    pub reforms: Option<(f32, f32)>,
+    /// ShadeDie : mort, il se dissipe.
+    pub fades: bool,
+    /// Il ne court jamais.
+    pub walks: bool,
+    /// IgnoreWater, et IgnorePoison.
+    pub dry: bool,
+    pub immune: bool,
     pub wild: Wild,
 }
 
@@ -97,7 +106,12 @@ impl Default for Traits {
             loot: None,
             loot_rate: 1.0,
             keeps_weapon: false,
-            drops: None,
+            reforms: None,
+            fades: false,
+            walks: false,
+            dry: false,
+            immune: false,
+            drops: vec![],
             nimble: false,
             wild: Wild::default(),
         }
@@ -144,7 +158,8 @@ fn invalid(message: String) -> io::Error {
 }
 
 /// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
-const TRAITS: [&str; 34] = [
+const TRAITS: [&str; 41] = [
+    "Reform", "ReformTime", "ReformDistance", "ShadeDie", "NymphDie", "IgnoreWater", "IgnorePoison",
     "BaseMovementForce", "ForceMultiply_Air", "TurnMultiply", "Maxspeed_Running", "Maxspeed_Walking", "Maxspeed_Fly", "Density", "AI_AutoJump",
     "AIRetreatProb", "AIJumpAttackProb", "AIType",
     "IgnoreTraps", "ItemDrop",
@@ -227,6 +242,12 @@ fn attacks_within(xml: &str) -> Option<f32> {
     xml.split("<CharacterAction>").skip(1).filter(attack).map(|b| element(b, "FocusDistance").and_then(|d| d.parse().ok()).unwrap_or(0.0)).reduce(f32::max)
 }
 
+/// StateBehavoir à ForceWalk, sans condition ni but : il marche toujours.
+fn walks(xml: &str) -> bool {
+    let plain = |b: &&str| !b.contains("<Is") && !b.contains("<GoTo") && !b.contains("<AIState");
+    xml.split("<StateBehavoir>").skip(1).filter_map(|b| b.split("</StateBehavoir>").next()).filter(plain).any(|b| element(b, "ForceWalk") == Some("true"))
+}
+
 /// Le joueur l'effraie-t-il ? Some(true) s'il faut d'abord l'attaquer (IsAttacker).
 fn scared(xml: &str) -> Option<bool> {
     let fears = |b: &&str| element(b, "Scared") == Some("true") && element(b, "AIType").is_some_and(|t| t.split_whitespace().any(|w| w == "PLAYER"));
@@ -241,7 +262,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     let mut choices: [Option<Vec<String>>; 4] = Default::default();
     let (mut sells, mut display, mut habit, mut free) = (None, None, None, None);
     let (mut teaches, mut resets) = (None, None);
-    let mut attacks = None;
+    let (mut attacks, mut drops, mut walks) = (None, None, false);
     let (mut fears, mut spread) = (None, None);
     let mut part = Part::default();
     for _ in 0..16 {
@@ -263,6 +284,8 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
             line(Line::Armor, "ArmorUpgradeBuy", "ArmorUpgradeMaxLevel", 8).or_else(|| line(Line::Skill, "WeaponUpgradeBuy", "WeaponUpgradeMaxLevel", 4))
         });
         resets = resets.or_else(|| element(&xml, "ResetOnReEnter").map(|t| t == "true"));
+        walks |= self::walks(&xml);
+        drops = drops.or_else(|| string_list(&xml, "ItemDrops"));
         sells = sells.or_else(|| offers(&xml));
         display = display.or_else(|| element(&xml, "Name").map(str::to_string));
         free = free.or_else(|| element(&xml, "FreeItemBuy").map(|t| t == "true"));
@@ -350,7 +373,12 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         loot: field("ItemSpawnType").map(str::to_string),
         loot_rate: number("ItemSpawnTypeDropRate").unwrap_or(1.0),
         keeps_weapon: flag("NoWeaponDrop"),
-        drops: field("ItemDrop").filter(|d| !d.is_empty()).map(str::to_string),
+        drops: field("ItemDrop").filter(|d| !d.is_empty()).map(str::to_string).into_iter().chain(drops.unwrap_or_default()).collect(),
+        reforms: flag("Reform").then(|| (number("ReformTime").unwrap_or(7.5), number("ReformDistance").unwrap_or(0.0))),
+        fades: flag("ShadeDie") || flag("NymphDie"),
+        walks,
+        dry: flag("IgnoreWater"),
+        immune: flag("IgnorePoison"),
         nimble: flag("IgnoreTraps"),
     };
     Ok(Character {

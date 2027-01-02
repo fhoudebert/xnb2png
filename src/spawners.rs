@@ -28,6 +28,8 @@ pub struct Wave {
     /// AIState et mot que chacun connaît en arrivant.
     mood: String,
     own: String,
+    /// State : DEAD pour un squelette qui attend.
+    state: String,
     /// NoOffscreenRemove.
     stays: bool,
     subs: Vec<Wave>,
@@ -60,7 +62,7 @@ pub struct Birth {
 
 /// Nom d'une réserve : classe, humeur et mot propre.
 fn pool(class: &str, wave: &Wave) -> String {
-    format!("{class}|{}|{}", wave.mood, wave.own)
+    format!("{class}|{}|{}|{}", wave.mood, wave.own, wave.state)
 }
 
 impl Wave {
@@ -78,6 +80,7 @@ impl Wave {
             chance: word(n, "Probability").and_then(|t| t.trim().parse().ok()).unwrap_or(1.0),
             mood: word(n, "Spawner_AIState").map_or("STATIONARY".to_string(), |t| t.trim().to_string()),
             own: text("Spawner_Triggered"),
+            state: word(n, "State").map_or("UP".to_string(), |t| t.trim().to_string()),
             stays: says(n, "NoOffscreenRemove") || says(n, "Spawner_NoOffscreenRemove"),
             subs: list("SubSpawners").filter_map(Wave::read).collect(),
         })
@@ -117,12 +120,12 @@ impl Spawner {
         })
     }
 
-    /// Réserves qu'il lui faut : nom, classe, humeur, mot propre et nombre.
-    pub fn stock(&self) -> Vec<(String, String, String, String, usize)> {
+    /// Réserves qu'il lui faut : nom, puis classe, humeur, mot propre, posture et nombre.
+    pub fn stock(&self) -> Vec<(String, (String, String, String, String, usize))> {
         let waves = self.waves.iter().flat_map(Wave::all);
         waves.flat_map(|w| w.classes.iter().map(|c| {
             let most = if w.most > 0 { w.most } else { STOCK };
-            (pool(c, w), c.clone(), w.mood.clone(), w.own.clone(), most.min(STOCK))
+            (pool(c, w), (c.clone(), w.mood.clone(), w.own.clone(), w.state.clone(), most.min(STOCK)))
         })).collect()
     }
 
@@ -185,7 +188,7 @@ mod tests {
     #[test]
     fn paraissent_en_approchant() {
         let (mut s, mut dice) = (spawner(), Dice::new(3));
-        assert_eq!(s.stock(), [("a\\b|STATIONARY|".into(), "a\\b".into(), "STATIONARY".into(), String::new(), 2)]);
+        assert_eq!(s.stock(), [("a\\b|STATIONARY||UP".into(), ("a\\b".into(), "STATIONARY".into(), String::new(), "UP".into(), 2))]);
         let war = |w: &str| w == "guerre";
         // Trop loin, rien ; à portée, deux d'un coup, puis plus rien tant qu'on reste.
         assert!(s.step((0.0, 0.0), false, false, &mut dice, &war, |_| 0).is_empty());

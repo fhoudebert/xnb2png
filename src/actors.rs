@@ -333,7 +333,7 @@ pub fn limbs<'a>(assets: &Human, look: &Look, stance: &Stance<'a>, position: (f3
 const SUMMONED: &str = "spawned/sentry_friend";
 
 /// Animations du joueur et des personnages ; celles qui manquent sont ignorées.
-const ANIMATIONS: [&str; 75] = [
+const ANIMATIONS: [&str; 78] = [
     "base-stand", "walk", "run", "jump-up", "jump-down", "climb", "climb-idle", "crouch-idle", "crouch-walk",
     "idle", "idle-spear", "walk-spear", "torso-shield-block", "torso-shield-bash", "torso-meleethrust-charge",
     "torso-meleethrust-release", "torso-meleethrust-release-spear", "torso-meleethrust-charge-spear", "sprint",
@@ -349,6 +349,7 @@ const ANIMATIONS: [&str; 75] = [
     "torso-meleeup-charge", "torso-meleeup-release", "torso-meleeup-charge-hands", "torso-meleeup-release-hands",
     "torso-meleedown-charge", "torso-meleedown-release", "torso-meleedown-charge-hands", "torso-meleedown-release-hands",
     "divine_rise", "divine_inair", "prone-front-kneel", "prone-front-recover-b", "thetis_rise",
+    "swimming-idle", "swimming-forward", "swimming-back",
 ];
 
 /// De quoi dessiner et animer les sentinelles ou une sorte d'animaux.
@@ -387,6 +388,8 @@ pub struct Npc {
     pub dormant: bool,
     /// Réserve d'un lieu d'apparition (voir spawners.rs) : il n'existe que quand on l'en tire.
     pub pool: Option<String>,
+    /// Arcs qu'un scénario lui donnera : ceux d'Artémis blessée.
+    pub spares: Vec<Equipment>,
 }
 
 impl Npc {
@@ -415,6 +418,8 @@ impl Npc {
         let pose = match self.spawn.state.as_str() {
             "ONCHAIR" => "onchair_idle".to_string(),
             "SITTING" => "sitting_idle".to_string(),
+            // Ses os tombent d'une pose debout, et y reviennent.
+            "DEAD" if self.traits.reforms.is_some() => "idle".to_string(),
             "DEAD" | "GROUND" => "prone-back-idle".to_string(),
             _ if !self.gear.style.is_empty() => format!("idle-{}", self.gear.style),
             _ => "idle".to_string(),
@@ -596,7 +601,14 @@ pub fn humans(
                     // Compagne du joueur.
                     traits.team = 1;
                 }
-                npcs.push(Npc { spawn, look, gear, far, traits, part, said: HashMap::new(), health: None, dormant, pool });
+                let mut spares = Vec::new();
+                if spawn.class.ends_with("\\artemis") {
+                    for bow in ["Weapons\\rare-bow-exploding", "Weapons\\rare-bow-hydra"] {
+                        let mut one = Equipment::default();
+                        spares.extend(one.equip(content, bow, textures).is_ok().then_some(one));
+                    }
+                }
+                npcs.push(Npc { spares, spawn, look, gear, far, traits, part, said: HashMap::new(), health: None, dormant, pool });
             }
             Err(why) => skipped(why),
         }

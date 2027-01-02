@@ -1,9 +1,9 @@
 //! Sentinelles (Sentry.cs) : elles s'ouvrent, visent, tirent, et tombent en morceaux.
 use crate::anim::Pose;
+use crate::bones::{self, Wreck};
 use crate::combat::{Moves, Stance};
-use crate::level::UNIT;
 use crate::loot::Dice;
-use crate::physics::{support, Solid, Vec2, GRAVITY, STEP};
+use crate::physics::{Solid, Vec2, STEP};
 use crate::player::Player;
 use crate::scene::Frame;
 use std::f32::consts::PI;
@@ -49,7 +49,7 @@ pub struct Turret {
     release: f32,
     dice: Dice,
     /// Vitesse et rotation de chaque pièce, une fois brisée.
-    wreck: Option<Vec<(Vec2, f32)>>,
+    wreck: Option<Wreck>,
 }
 
 impl Turret {
@@ -152,27 +152,10 @@ impl Turret {
 
     /// Détruite, chaque pièce part de son côté et tombe au sol.
     pub fn scatter(&mut self, stance: &mut Stance, at: Vec2, facing_left: bool, solids: &[Solid]) {
-        let way = if facing_left { -1.0 } else { 1.0 };
         let poses = &mut stance.main.poses;
         let dice = &mut self.dice;
-        let wreck = self.wreck.get_or_insert_with(|| poses.iter().map(|_| (((dice.roll() * 2.0 - 1.0) * 14.0, -dice.roll() * 16.0), (dice.roll() * 2.0 - 1.0) * 8.0)).collect());
-        for (pose, (velocity, spin)) in poses.iter_mut().zip(wreck) {
-            if *velocity == (0.0, 0.0) || pose.x == HIDDEN {
-                continue;
-            }
-            velocity.1 += GRAVITY * STEP;
-            let (x, y) = (at.0 + pose.x * way / UNIT, at.1 + pose.y / UNIT);
-            let fall = velocity.1 * STEP;
-            if let Some(floor) = support(solids, x, y - 0.3, y + fall + 0.4).filter(|_| velocity.1 > 0.0) {
-                pose.y = (floor - 0.4 - at.1) * UNIT;
-                // Un rebond, puis plus rien.
-                (*velocity, *spin) = if velocity.1 > 12.0 { ((velocity.0 * 0.5, -velocity.1 * 0.25), *spin * 0.5) } else { ((0.0, 0.0), 0.0) };
-                continue;
-            }
-            pose.x += velocity.0 * STEP * UNIT * way;
-            pose.y += fall * UNIT;
-            pose.rotation += *spin * STEP;
-        }
+        let wreck = self.wreck.get_or_insert_with(|| bones::wreck(poses.len(), dice));
+        bones::scatter(poses, wreck, at, facing_left, solids, |p| p.x == HIDDEN);
     }
 }
 

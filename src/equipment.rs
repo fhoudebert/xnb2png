@@ -26,6 +26,8 @@ pub struct Equipment {
     /// Ce que l'arme inflige ; les poings par défaut.
     pub arms: Weapon,
     pub guard: Option<Guard>,
+    /// Torche tenue de l'autre main : portée de sa lumière.
+    pub lamp: Option<f32>,
     /// Ce que l'arme devient une fois lancée, et son image.
     pub missile: Option<(Ammo, Gear)>,
     /// Fiole ou outil tenu en main : attaquer s'en sert.
@@ -43,6 +45,7 @@ pub struct Equipment {
 pub enum Slot {
     Weapon,
     Shield,
+    Lamp,
     /// Arcs, javelots, frondes, bombes.
     Ranged,
     /// Fioles et trousses.
@@ -52,6 +55,7 @@ pub enum Slot {
 pub fn slot(kind: &str, ai: &str, style: &str) -> Option<Slot> {
     match kind {
         "SHIELD" => Some(Slot::Shield),
+        "LAMP" => Some(Slot::Lamp),
         "WEAPON" if ai == "THROW" || matches!(style, "bow" | "javelin" | "sling") => Some(Slot::Ranged),
         "WEAPON" => Some(Slot::Weapon),
         "PICKUPITEM" => Some(Slot::Tool),
@@ -101,6 +105,10 @@ impl Equipment {
                 let full = class.number("Strength").unwrap_or(0.0);
                 self.guard = Cover::read(&class).map(|cover| Guard { cover, strength: full, full });
             }
+            Slot::Lamp => {
+                (self.shield, self.shield_side) = (load(texture), None);
+                self.lamp = class.number("LightInfo.Range").or(Some(25.0));
+            }
             Slot::Tool => (self.weapon, self.tool) = (load(texture), true),
             // Arme à distance : la munition dans une main, ShieldTexture (l'arc) dans l'autre.
             Slot::Ranged => {
@@ -116,7 +124,7 @@ impl Equipment {
         if matches!(slot, Slot::Weapon | Slot::Ranged) {
             self.classfile = class.text("DropItemClass").unwrap_or(classfile).to_string();
         }
-        if slot != Slot::Shield && self.arms.throwable {
+        if !matches!(slot, Slot::Shield | Slot::Lamp) && self.arms.throwable {
             let out = class.text("OutOfHandTexture").or_else(|| class.text("ProjectileTexture")).and_then(load).or(self.weapon);
             let mut ammo = Ammo::read(&class, classfile);
             ammo.closed = self.weapon;

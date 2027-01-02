@@ -38,6 +38,7 @@ use xnb2png::loot::{Dice, Gain, Loot, Spill};
 use xnb2png::memory::Memory;
 use xnb2png::movers::Motion;
 use xnb2png::particles::Particles;
+use xnb2png::water;
 use xnb2png::physics::{Vec2, STEP};
 use xnb2png::save::{Keep, Save, Shelf};
 use xnb2png::scene::{Mode, Vertex};
@@ -57,6 +58,11 @@ const LOCKPICK: &str = "Consumables/lockpick01";
 const CRAFT: Scancode = Scancode::C;
 
 const POTIONS: [Potion; 3] = [Potion::Power, Potion::Dexterity, Potion::Ward];
+
+#[path = "level/forest.rs"]
+mod forest;
+#[path = "level/hades.rs"]
+mod hades;
 
 /// Un marchand : son nom, ses marchandises et, s'il vend des progressions, laquelle et jusqu'à quel niveau.
 struct Shop {
@@ -161,6 +167,11 @@ struct Scene {
     sips: u32,
     tipsy: bool,
     dice: Dice,
+    /// Scénarios des Enfers et de la forêt.
+    styx: hades::Styx,
+    hunt: forest::Hunt,
+    /// Depuis quand l'eau empoisonnée le tient, et quand elle blessera de nouveau.
+    poison: (f32, f32),
     /// Depuis quand on est entré dans le niveau, et d'où l'on vient.
     since: f32,
     last: String,
@@ -230,7 +241,7 @@ impl Scene {
                 npc.part.talks.retain(|t| !t.is_idle());
             }
         }
-        let particles = Particles::load(content, &mut level.textures, seed);
+        let particles = Particles::load(content, level.ambients.iter().map(|a| a.effect.clone()), &mut level.textures, seed);
         let left = memory.map_or(&[][..], |m| &m.left);
         let spills: Vec<Spill> = level.spills().cloned().chain(level.npcs.iter().map(Npc::spill)).chain([Spill { always: left.iter().map(|l| l.classfile.clone()).collect(), ..Spill::default() }]).collect();
         let color = hero.as_ref().map_or([1.0; 4], Hero::color);
@@ -243,9 +254,14 @@ impl Scene {
         let kept = memory.map(|m| &m.stocks);
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
+        }
+        if let Some((last, door)) = from {
+            scene.ford(last, door, keep);
+        } else if name.eq_ignore_ascii_case("hades-lethe") {
+            scene.ford("", "", keep);
         }
         scene.equip(content, &keep.bag);
         Ok(scene)
@@ -273,6 +289,12 @@ impl Scene {
             self.particles.trigger("fire-fuse", at, Some(play.fighter.time));
             self.level.glow(at, 5.0, 0.3);
         }
+        // FLICKER1 : la flamme vacille.
+        let flame = play.lamp().map(|(at, range)| (at, range * (1.0 + 0.04 * (play.fighter.time * 17.0).sin())));
+        if let Some((at, _)) = flame {
+            self.particles.trigger("fire-lamp", at, Some(play.fighter.time));
+        }
+        self.level.lantern(flame);
         let player = play.fighter.burning().map(|left| (play.body.position, left));
         for (at, left) in crowd.into_iter().flat_map(Crowd::burning).chain(player) {
             // NextFireBurnEffect : tous les dixièmes de seconde.
@@ -280,6 +302,12 @@ impl Scene {
                 self.particles.trigger("fire-status", at, None);
             }
             self.level.glow(at, 20.0, 0.25);
+        }
+        // ParticleEnt : ceux que l'on voit seulement.
+        let here = play.body.position;
+        for a in self.level.ambients.iter_mut().filter(|a| a.on && (a.at.0 - here.0).abs() < 75.0 && (a.at.1 - here.1).abs() < 45.0) {
+            a.age += STEP;
+            self.particles.repeat(&a.effect, a.at, Some(a.age), a.period);
         }
         self.particles.update();
     }
@@ -410,7 +438,7 @@ impl Scene {
     }
 
     /// Les scénarios (LevelScripts) portés.
-    fn stage(&mut self, play: &mut Play, crowd: Option<&mut Crowd>, keep: &mut Keep, input: Input) {
+    fn stage<'a>(&mut self, play: &mut Play<'a>, crowd: Option<&mut Crowd<'a>>, keep: &mut Keep, input: Input) {
         self.since += STEP;
         let name = self.name.to_lowercase();
         if name.starts_with("village-") || name == "agora-gate" {
@@ -418,6 +446,12 @@ impl Scene {
         }
         let mut crowd = crowd;
         self.stage_agora(&name, play, crowd.as_deref_mut(), keep);
+        if name.starts_with("hades") {
+            self.stage_hades(&name, play, crowd.as_deref_mut(), keep);
+        } else if name.starts_with("forest-") {
+            self.stage_forest(&name, play, crowd.as_deref_mut(), keep);
+        }
+        self.soak(play);
         self.ascend(play);
         if let Some((left, at)) = self.burst.take() {
             if left > 0.0 {
@@ -682,6 +716,22 @@ impl Scene {
         }
     }
 
+    /// PosionedTime : une eau empoisonnée ronge, et tue au bout de sept secondes.
+    fn soak(&mut self, play: &mut Play) {
+        if std::mem::take(&mut play.splashed) {
+            self.particles.trigger("impact-splash", play.body.position, None);
+        }
+        let Some((_, true)) = water::depth(&self.level.pools, play.body.position, play.size().1) else {
+            self.poison = (self.since, self.poison.1);
+            return;
+        };
+        if self.poison.1 <= self.since {
+            self.poison.1 = self.since + 0.5;
+            let (traits, left) = (play.target().0.clone(), play.facing_left());
+            play.fighter.sear(5.0, &traits, self.since - self.poison.0 > 7.0, left);
+        }
+    }
+
     /// Switchmap.
     fn leave(&mut self, map: &str, tag: &str) {
         self.exit = Some((map.to_string(), tag.to_string()));
@@ -843,7 +893,7 @@ impl Scene {
         if self.talking.is_some() {
             return Some("Cannot save during a dialog");
         }
-        self.no_saving.then_some("Cannot save here")
+        (self.no_saving || self.hunt.busy() || play.transformed()).then_some("Cannot save here")
     }
 
     /// Reprend une partie, avec le joueur où il était.
@@ -890,7 +940,7 @@ impl Scene {
         }
         // Un arc occupe les deux mains.
         if self.gear.shield.is_none() {
-            (self.gear.shield, self.gear.shield_side, self.gear.guard) = (shield.shield, shield.shield_side, shield.guard);
+            (self.gear.shield, self.gear.shield_side, self.gear.guard, self.gear.lamp) = (shield.shield, shield.shield_side, shield.guard, shield.lamp);
         }
         if let Some(guard) = &mut self.gear.guard {
             guard.strength = bag.shield().strengths[0];
@@ -1061,7 +1111,6 @@ fn vignette(image: usize) -> (usize, [Vertex; 6]) {
 /// Ce qui passe après l'éclairage : FULLBRIGHT puis vignettage.
 fn over(scene: &Scene, camera: &Camera, screen: (f32, f32)) -> Vec<(usize, [Vertex; 6])> {
     let mut quads = scene.level.fullbright(camera, screen);
-    quads.extend(scene.particles.draw(camera, screen));
     quads.extend(scene.overlay.map(vignette));
     if scene.shade > 0.0 {
         let (image, mut veil) = vignette(scene.level.white);
@@ -1685,6 +1734,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
     let (capture, script) = (value("--capture").map(PathBuf::from), value("--script"));
     let at = value("--at").and_then(|v| v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))));
     let carried: Vec<String> = [value("--weapon"), value("--shield")].into_iter().flatten().collect();
+    let known = value("--know").unwrap_or_default();
     let coins = value("--coins").map(|n| n.parse()).transpose()?.unwrap_or(0);
     let mut recipes = Vec::new();
     while let Some(recipe) = value("--recipe") {
@@ -1711,11 +1761,12 @@ fn options() -> Result<Options, Box<dyn Error>> {
         _ => None,
     };
     let [content, name] = &args[..] else {
-        return Err("usage : level <Content> <niveau> [--play] [--player] [--collisions] [--hostile] [--at <x>,<y>] [--weapon <classe>] [--shield <classe>] [--item <classe>[:<nombre>]] [--coins <n>] [--recipe <classe>] [--saves <dossier>] [--capture <sortie.png>]\n        level <Content> --continue".into());
+        return Err("usage : level <Content> <niveau> [--play] [--player] [--collisions] [--hostile] [--at <x>,<y>] [--weapon <classe>] [--shield <classe>] [--item <classe>[:<nombre>]] [--coins <n>] [--recipe <classe>] [--know \"<mot> <mot>\"] [--saves <dossier>] [--capture <sortie.png>]\n        level <Content> --continue".into());
     };
     let content = PathBuf::from(content);
     let mut keep = resume.as_ref().map_or_else(Keep::default, |s| s.keep.clone());
     keep.purse.coins += coins;
+    keep.saga.world.extend(known.split_whitespace().map(str::to_string));
     for recipe in recipes {
         if !keep.purse.knows(&recipe) {
             keep.purse.recipes.push(recipe);
@@ -1784,6 +1835,7 @@ fn body_size(scene: &Scene) -> (f32, f32) {
 /// Le joueur prêt à jouer, avec sa santé et son équipement.
 fn enter<'a>(hero: &'a Hero, scene: &Scene, keep: &Keep) -> Option<Play<'a>> {
     let mut play = Play::new(hero)?;
+    play.pools = scene.level.pools.clone();
     play.gear = scene.gear.clone();
     play.held = keep.bag.held();
     play.fighter.outfit(keep.bag.max_armor());
@@ -1831,7 +1883,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
         if std::mem::take(&mut crouched) {
             play.crouch();
         }
-        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile, scene.level.paths.clone()));
+        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile, scene.level.paths.clone()).bathed(scene.level.pools.clone()));
         let (mut travel, mut loading) = (None, None);
         while let Some(part) = parts.next() {
             let (action, seconds) = part.split_once(':').ok_or("script : action:durée")?;
@@ -1968,7 +2020,9 @@ fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
     if let Some(center) = center {
         camera.center = center;
     }
-    let quads = scene.level.build(&camera, screen, options.collisions, &drawn);
+    let mut quads = scene.level.build(&camera, screen, options.collisions, &drawn);
+    // Comme dans le jeu, les particules passent sous la carte de lumière.
+    quads.extend(scene.particles.draw(&camera, screen));
     let mut top = over(&scene, &camera, screen);
     if let Some(center) = center {
         add_bubble(&mut top, &scene, hint, center.1 - body_size(&scene).1 / 2.0 * level::UNIT, &camera, screen);
@@ -2029,7 +2083,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         if let Some(play) = play.as_mut().filter(|_| crouched) {
             play.crouch();
         }
-        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile, scene.level.paths.clone()));
+        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile, scene.level.paths.clone()).bathed(scene.level.pools.clone()));
         let mut fades = Fades::default();
         let mut camera: Option<Camera> = None;
         let (mut accumulator, mut jump, mut action, mut attack, mut throw) = (0.0_f32, false, false, false, false);
@@ -2284,7 +2338,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     continue;
                 }
             };
-            let quads = scene.level.build(view, screen, collisions, &dynamic);
+            let mut quads = scene.level.build(view, screen, collisions, &dynamic);
+            // Comme dans le jeu, les particules passent sous la carte de lumière.
+            quads.extend(scene.particles.draw(view, screen));
             let mut top = over(&scene, view, screen);
             if let Some(play) = &play {
                 let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep).filter(|_| play.fighter.alive() && scene.panel.is_none());

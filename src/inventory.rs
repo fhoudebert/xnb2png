@@ -143,13 +143,14 @@ pub fn collectable(class: &Class) -> bool {
         "BUNDLE" => class.text("AmmoClassfile").is_some(),
         // Les symboles des dieux se gardent ; leurs pouvoirs ne sont pas portés.
         "NOTE" | "SYMBOL" => class.text("HudTextureName").is_some(),
-        "WEAPON" | "SHIELD" | "PICKUPITEM" | "LOCKPICK" => tab(class).is_some() && class.text("HudTextureName").is_some() && !class.flag("UseOnPickup"),
+        "WEAPON" | "SHIELD" | "LAMP" | "PICKUPITEM" | "LOCKPICK" => tab(class).is_some() && class.text("HudTextureName").is_some() && !class.flag("UseOnPickup"),
         _ => false,
     }
 }
 
 fn tab(class: &Class) -> Option<Tab> {
-    if Cover::read(class).is_some() {
+    // Une torche se tient comme un bouclier, sans protéger.
+    if Cover::read(class).is_some() || class.kind() == "LAMP" {
         return Some(Tab::Shield);
     }
     match class.text("InventoryType")? {
