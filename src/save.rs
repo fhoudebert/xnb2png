@@ -3,8 +3,9 @@
 use crate::inventory::{Inventory, Pack, Ware};
 use crate::memory::{Left, Memory, Person};
 use crate::physics::Vec2;
+use crate::story::Saga;
 use crate::trade::{Offer, Purse};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::error::Error;
 use std::fmt::{Display, Write};
 use std::fs;
@@ -28,6 +29,8 @@ pub struct Keep {
     pub armor: Option<f32>,
     /// État des niveaux déjà visités, par nom en minuscules.
     pub levels: HashMap<String, Memory>,
+    /// L'histoire : déclencheurs et objectifs.
+    pub saga: Saga,
 }
 
 /// Une partie, à l'instant où elle est enregistrée.
@@ -57,6 +60,13 @@ fn sorted<'a, K: Ord + 'a>(keys: impl Iterator<Item = &'a K>) -> Vec<&'a K> {
     keys
 }
 
+/// Une ligne par ensemble, sauf s'il est vide.
+fn words<T: Display>(out: &mut String, word: &str, set: &BTreeSet<T>) {
+    if !set.is_empty() {
+        line(out, word, &set.iter().map(|t| t as &dyn Display).collect::<Vec<_>>());
+    }
+}
+
 fn option<T: Display>(value: &Option<T>) -> String {
     value.as_ref().map_or_else(|| "-".to_string(), T::to_string)
 }
@@ -82,6 +92,10 @@ impl Save {
         line(out, "mains", &[&pack.weapon, &pack.shield, &pack.melee]);
         for worn in &pack.worn {
             line(out, "habit", &[worn]);
+        }
+        words(out, "histoire", &keep.saga.world);
+        for (word, ids) in [("objectifs", &keep.saga.found), ("accomplis", &keep.saga.done), ("acheves", &keep.saga.finished)] {
+            words(out, word, ids);
         }
         for name in sorted(keep.levels.keys()) {
             write_memory(out, name, &keep.levels[name]);
@@ -127,6 +141,10 @@ impl Save {
             "objet" => pack.stacks.push((f.text()?, f.rest()?)),
             "mains" => (pack.weapon, pack.shield, pack.melee) = (f.text()?, f.text()?, f.text()?),
             "habit" => pack.worn.push(f.text()?),
+            "histoire" => keep.saga.world.extend(f.rest::<String>()?),
+            "objectifs" => keep.saga.found.extend(f.rest::<i32>()?),
+            "accomplis" => keep.saga.done.extend(f.rest::<i32>()?),
+            "acheves" => keep.saga.finished.extend(f.rest::<i32>()?),
             "memoire" => {
                 *current = f.text()?;
                 keep.levels.insert(current.clone(), Memory { staying: f.next()?, ..Memory::default() });
@@ -144,6 +162,15 @@ fn write_memory(out: &mut String, name: &str, memory: &Memory) {
         if !fields.is_empty() {
             line(out, word, &fields);
         }
+    }
+    words(out, "declenches", &memory.triggers);
+    for (word, set) in [("sceau", &memory.sealed), ("levier", &memory.pulled), ("lampe", &memory.lit)] {
+        for id in sorted(set.keys()) {
+            line(out, word, &[id, &set[id]]);
+        }
+    }
+    for key in sorted(memory.said.keys()) {
+        line(out, "parole", &[&key.0, &key.1, &memory.said[key]]);
     }
     for id in sorted(memory.chests.keys()) {
         let fields: Vec<&dyn Display> = std::iter::once(id as &dyn Display).chain(memory.chests[id].iter().map(|c| c as &dyn Display)).collect();
@@ -173,6 +200,11 @@ fn read_memory(memory: &mut Memory, word: &str, f: &mut Fields) -> Option<()> {
         "disparus" => memory.removed.extend(f.rest::<i32>()?),
         "ouvertes" => memory.opened.extend(f.rest::<i32>()?),
         "crochetes" => memory.unlocked.extend(f.rest::<i32>()?),
+        "declenches" => memory.triggers.extend(f.rest::<String>()?),
+        "sceau" => _ = memory.sealed.insert(f.next()?, f.next()?),
+        "levier" => _ = memory.pulled.insert(f.next()?, f.next()?),
+        "lampe" => _ = memory.lit.insert(f.next()?, f.next()?),
+        "parole" => _ = memory.said.insert((f.next()?, f.next()?), f.next()?),
         "coffre" => _ = memory.chests.insert(f.next()?, f.rest()?),
         "descendue" => _ = memory.sunk.insert(f.next()?, f.next()?),
         "personne" => {
@@ -288,8 +320,14 @@ mod tests {
             people: [(4, Person { health: 12.0, position: (-1.0, 8.0), facing_left: true, up: false })].into(),
             left: vec![Left { strength: None, resting: false, ..left.clone() }, left],
             stocks: [(5, vec![Offer { classfile: "Arme/epee".into(), amount: None, recipe: false }]), (6, vec![])].into(),
+            triggers: ["porte".to_string(), "obj-agora".to_string()].into(),
+            sealed: [(7, true), (8, false)].into(),
+            pulled: [(9, true)].into(),
+            lit: [(11, false)].into(),
+            said: [((4, 1), 2)].into(),
             ..Memory::default()
         };
+        keep.saga = Saga { world: ["obj-forest".to_string()].into(), found: [5].into(), done: [15, 16].into(), finished: [1].into() };
         keep.levels.insert("agora".into(), memory);
         Save { level: "Agora".into(), position: (600.25, -315.1), facing_left: true, crouched: false, keep }
     }
@@ -300,6 +338,7 @@ mod tests {
         let read = Save::read(&text, ware).unwrap();
         assert_eq!(read.write(), text);
         assert_eq!(read.keep.levels["agora"], sample().keep.levels["agora"]);
+        assert_eq!(read.keep.saga, sample().keep.saga);
         // La flèche est en main ; la lance revient ensuite.
         assert_eq!((read.keep.bag.current(), read.keep.bag.weapon().count()), (Tab::Arrows, 7));
         assert_eq!(read.keep.bag.shown(Tab::Weapon).unwrap().ware.name, "Arme/lance longue");

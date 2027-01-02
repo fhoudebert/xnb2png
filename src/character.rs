@@ -1,6 +1,8 @@
 //! Fiches Content/Characters et couleurs Content/Settings/Colors.xml.
 use crate::inventory::path;
+use crate::story::{Fight, Part};
 use crate::trade::{Line, Offer};
+use roxmltree::Document;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -44,7 +46,7 @@ pub struct Traits {
     pub recharge: f32,
     /// Deux personnages de même équipe ne se blessent pas. Le joueur est de l'équipe 1.
     pub team: i32,
-    /// IgnoreHits, ou IngoreHitsUnlessTriggered : les déclencheurs ne sont pas gérés.
+    /// IgnoreHits ; en jeu, aussi IngoreHitsUnlessTriggered tant que l'histoire ne l'a pas levé (Crowd::heed).
     pub untouchable: bool,
     pub no_damage: bool,
     pub no_death: bool,
@@ -103,6 +105,8 @@ impl Default for Traits {
 #[derive(Debug, PartialEq)]
 pub struct Character {
     pub traits: Traits,
+    /// Ce que les déclencheurs changent.
+    pub part: Part,
     /// HUMAN, GIANT, DOG... : détermine le dossier des apparences et des animations.
     pub kind: String,
     /// Apparences possibles, relatives à Content/Skins/<type>, avec des « / ».
@@ -235,6 +239,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     let (mut teaches, mut resets) = (None, None);
     let mut attacks = None;
     let (mut fears, mut spread) = (None, None);
+    let mut part = Part::default();
     for _ in 0..16 {
         let Some(current) = next.take() else { break };
         let path = find(characters, &format!("{current}.xml"))
@@ -267,6 +272,14 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         }
         // Les actions de BaseActions s'ajoutent à celles de la fiche.
         let base = element(&xml, "BaseActions").and_then(|b| find(characters, &format!("{b}.xml"))).and_then(|p| fs::read_to_string(p).ok());
+        for xml in [Some(xml.as_str()), base.as_deref()].into_iter().flatten() {
+            if let Ok(doc) = Document::parse(xml.trim_start_matches('\u{feff}')) {
+                part.fights.extend(Fight::list(doc.root_element()));
+            }
+        }
+        if let Ok(doc) = Document::parse(xml.trim_start_matches('\u{feff}')) {
+            part.merge(doc.root_element());
+        }
         let base = base.and_then(|xml| attacks_within(&without_comments(&xml)));
         attacks = attacks.into_iter().chain(attacks_within(&xml)).chain(base).reduce(f32::max);
         next = element(&xml, "BaseFile").map(str::to_string);
@@ -297,7 +310,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         retreat: number("AIRetreatProb").unwrap_or(plain.retreat),
         pounce: number("AIJumpAttackProb").unwrap_or(plain.pounce),
         species: field("AIType").unwrap_or("").to_lowercase(),
-        hunts: attacks.is_some(),
+        hunts: attacks.is_some() || !part.fights.is_empty(),
         timid: fears.is_some(),
         calm: fears == Some(true),
     };
@@ -306,9 +319,9 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         health: number("Health").unwrap_or(50.0),
         recharge: number("HealthRecharge").unwrap_or(0.0),
         team: number("Team").unwrap_or(0.0) as i32,
-        untouchable: flag("IgnoreHits") || field("IngoreHitsUnlessTriggered").is_some(),
+        untouchable: flag("IgnoreHits"),
         no_damage: flag("NoDamage"),
-        no_death: flag("NoDeath") || field("NoDeathUnlessTriggered").is_some(),
+        no_death: flag("NoDeath"),
         no_head_bonus: flag("NoExtraHeadDamage"),
         no_block_stun: flag("NoBlockStun"),
         fireproof: flag("AI_NoFireBurn"),
@@ -326,6 +339,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     };
     Ok(Character {
         traits,
+        part,
         kind: kind.unwrap_or_else(|| "HUMAN".to_string()),
         skins,
         color: color.unwrap_or_else(|| "Green".to_string()),
@@ -369,7 +383,7 @@ mod tests {
         fs::write(dir.join("fils.xml"), "<C><!-- <Skinfile>non</Skinfile> --><BaseFile>zone\\Base</BaseFile><CharacterColor>Blue</CharacterColor></C>").unwrap();
         let c = load(&dir, "fils").unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(c, Character { traits: Traits::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, spread: 0.0, items: vec![], hands: None, choices: vec![], sells: vec![], teaches: None, resets: false, name: "fils".into(), habit: None });
+        assert_eq!(c, Character { traits: Traits::default(), part: Part::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, spread: 0.0, items: vec![], hands: None, choices: vec![], sells: vec![], teaches: None, resets: false, name: "fils".into(), habit: None });
     }
 
     #[test]

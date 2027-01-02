@@ -9,6 +9,7 @@ use crate::loot::Spill;
 use crate::trade::{self, Line, Offer};
 use crate::objects::{self, dotnet_random};
 use crate::scene::Mode;
+use crate::story::Part;
 use crate::xnb::{self, Texture};
 use crate::{beasts, sentry, skin, tdict};
 use std::collections::{HashMap, HashSet};
@@ -47,6 +48,10 @@ pub struct Placed {
     pub respawn: bool,
     /// AIState enregistré : WANDER, STATIONARY... Seuls les animaux le suivent.
     pub mood: String,
+    /// Tag : le nom que lui donnent les événements.
+    pub tag: Option<String>,
+    /// Absent tant que l'histoire ne l'appelle pas.
+    pub disabled: bool,
 }
 
 /// Couleur verte d'origine des textures : la remplacer par elle-même ne change rien.
@@ -165,6 +170,7 @@ pub struct Look {
     habit: Option<String>,
     items: Vec<String>,
     traits: Traits,
+    part: Part,
 }
 
 fn look(content: &Path, assets: &Human, kits: &Kits, actor: &Placed, colors_xml: &str) -> Result<Look, String> {
@@ -173,9 +179,10 @@ fn look(content: &Path, assets: &Human, kits: &Kits, actor: &Placed, colors_xml:
         Some(Ok(sheet)) => sheet,
         _ => return Err(format!("fiche de personnage {}", actor.class)),
     };
-    // Le loup géant et la chimère attendent leur mise en scène.
-    let boss = sheet.kind == "DOG" && sheet.traits.untouchable;
-    let Some(kind) = Kind::read(&sheet.kind).filter(|k| !boss && (*k == Kind::Human || kits.contains_key(k))) else {
+    if actor.disabled && sheet.part.presence.is_free() {
+        return Err(format!("personnage que seul un scénario appelle {}", actor.class));
+    }
+    let Some(kind) = Kind::read(&sheet.kind).filter(|k| *k == Kind::Human || kits.contains_key(k)) else {
         return Err(format!("personnage de type {}", sheet.kind));
     };
     // Le jeu tire l'apparence au hasard ; ici elle dépend de l'identifiant, donc stable.
@@ -197,7 +204,7 @@ fn look(content: &Path, assets: &Human, kits: &Kits, actor: &Placed, colors_xml:
     let hands = sheet.hands.filter(|_| kind != Kind::Human);
     let scale = sheet.scale + (dotnet_random(actor.id, 1000) as f32 / 500.0 - 1.0) * if kind.beast() { sheet.spread } else { 0.0 };
     let items = hands.into_iter().chain(actor.items.iter().cloned()).chain(sheet.items).chain(drawn).filter(|n| !n.is_empty()).collect();
-    Ok(Look { kind, replacements, color: [r, g, b, 1.0], scale, name: sheet.name, sells: sheet.sells, teaches: sheet.teaches, resets: sheet.resets, habit: sheet.habit, items, traits: sheet.traits })
+    Ok(Look { kind, replacements, color: [r, g, b, 1.0], scale, name: sheet.name, sells: sheet.sells, teaches: sheet.teaches, resets: sheet.resets, habit: sheet.habit, items, traits: sheet.traits, part: sheet.part })
 }
 
 impl Look {
@@ -363,6 +370,10 @@ pub struct Npc {
     /// Arme de jet, sortie quand le joueur est loin.
     pub far: Option<Equipment>,
     pub traits: Traits,
+    /// Ce que l'histoire change pour lui.
+    pub part: Part,
+    /// Dialogues déjà tenus, par UseClass.
+    pub said: HashMap<i32, u32>,
     /// Santé gardée d'une visite précédente.
     pub health: Option<f32>,
     /// Sentinelle du joueur, en réserve tant qu'il ne l'a pas posée.
@@ -481,7 +492,7 @@ pub fn humans(
     let found = placed.iter().position(|p| p.class == "Player").map(|i| placed.remove(i));
     let in_level = found.is_some();
     let player = found.or_else(|| {
-        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (3.5, 7.25), rotation: 0.0, items: vec![], respawn: false, mood: String::new() })
+        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (3.5, 7.25), rotation: 0.0, items: vec![], respawn: false, mood: String::new(), tag: None, disabled: false })
     });
     // Les animaux ne chargent leurs images que s'ils sont là.
     let classes: HashSet<&str> = placed.iter().map(|p| p.class.as_str()).collect();
@@ -491,7 +502,7 @@ pub fn humans(
     let kits: Kits = kinds.into_iter().filter_map(|k| Some((k, Kit::load(content, k, textures)?))).collect();
     // Quatre sentinelles en réserve, pour celles que posera le joueur.
     placed.extend((1..=sentry::MOST as i32).filter(|_| kits.contains_key(&Kind::Sentry)).map(|i| Placed {
-        class: SUMMONED.to_string(), id: -i, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (4.0, 6.0), rotation: 0.0, items: vec![], respawn: false, mood: String::new(),
+        class: SUMMONED.to_string(), id: -i, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (4.0, 6.0), rotation: 0.0, items: vec![], respawn: false, mood: String::new(), tag: None, disabled: false,
     }));
     let mut npcs = Vec::new();
     for spawn in placed {
@@ -525,7 +536,7 @@ pub fn humans(
                         (far.shield, far.shield_side, far.guard) = (gear.shield, gear.shield_side, gear.guard);
                     }
                 }
-                let mut traits = look.traits.clone();
+                let (mut traits, part) = (look.traits.clone(), look.part.clone());
                 let dormant = spawn.id < 0 && spawn.class == SUMMONED;
                 if look.kind == Kind::Sentry {
                     // Son arc fait partie d'elle : elle ne le lâche pas. Et elle ne s'enfuit pas en feu.
@@ -543,7 +554,7 @@ pub fn humans(
                     // Compagne du joueur.
                     traits.team = 1;
                 }
-                npcs.push(Npc { spawn, look, gear, far, traits, health: None, dormant });
+                npcs.push(Npc { spawn, look, gear, far, traits, part, said: HashMap::new(), health: None, dormant });
             }
             Err(why) => skipped(why),
         }

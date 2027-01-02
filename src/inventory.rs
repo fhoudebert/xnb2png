@@ -125,6 +125,10 @@ pub struct Ware {
     pub lesson: Option<Lesson>,
     /// KeyTag : le sceau qu'elle lève.
     pub key: Option<String>,
+    /// Billet ou lettre : ce qu'on y lit.
+    pub note: Option<String>,
+    /// RemoveFromInventoryOnTrigger : il quitte le sac à ce déclencheur.
+    pub forfeit: Option<String>,
 }
 
 /// Un chemin de classe, toujours avec des « / » simples.
@@ -138,6 +142,7 @@ pub fn collectable(class: &Class) -> bool {
         "KEY" => class.text("KeyTag").is_some() && class.text("HudTextureName").is_some(),
         "SYMBOL" => Lesson::read(class).is_some() && class.text("HudTextureName").is_some(),
         "BUNDLE" => class.text("AmmoClassfile").is_some(),
+        "NOTE" => class.text("HudTextureName").is_some(),
         "WEAPON" | "SHIELD" | "PICKUPITEM" | "LOCKPICK" => tab(class).is_some() && class.text("HudTextureName").is_some() && !class.flag("UseOnPickup"),
         _ => false,
     }
@@ -192,6 +197,8 @@ impl Ware {
             plate: Plate::read(&class),
             lesson: Lesson::read(&class),
             key: class.text("KeyTag").map(str::to_string),
+            note: class.text("ItemInfo").filter(|_| class.kind() == "NOTE").map(str::to_string),
+            forfeit: class.text("RemoveFromInventoryOnTrigger").map(str::to_string),
             classfile,
         };
         Some((ware, 1))
@@ -215,6 +222,8 @@ impl Ware {
             plate: None,
             lesson: None,
             key: None,
+            note: None,
+            forfeit: None,
         }
     }
 
