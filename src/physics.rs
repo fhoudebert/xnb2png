@@ -250,6 +250,11 @@ pub enum Kind {
     Step,
     /// InvisibleWall_player : n'arrête que le joueur, et rien d'autre ne le voit.
     Glass,
+    /// InvisibleWall_giants et InvisibleWall_horses : ils n'arrêtent qu'eux.
+    Ledge,
+    Fence,
+    /// Coque d'un bateau : IgnoreBoatCollision la traverse.
+    Hull,
 }
 
 pub struct Solid {
@@ -265,14 +270,14 @@ pub struct Solid {
 
 /// Hauteur du premier sol rencontré en descendant de (x, from) à (x, to), plateformes comprises.
 pub fn support(solids: &[Solid], x: f32, from: f32, to: f32) -> Option<f32> {
-    let floors = solids.iter().filter(|s| !matches!(s.kind, Kind::VLadder { .. } | Kind::Glass)).filter_map(|s| s.shape.entry((x, from), (x, to)));
+    let floors = solids.iter().filter(|s| !matches!(s.kind, Kind::VLadder { .. } | Kind::Glass | Kind::Ledge | Kind::Fence)).filter_map(|s| s.shape.entry((x, from), (x, to)));
     floors.filter(|(_, n)| n.1 < -0.3).map(|(t, _)| from + (to - from) * t).min_by(f32::total_cmp)
 }
 
 impl Solid {
     /// Vrai pour ce qui arrête une arme ou un regard : ni plateforme, ni échelle traversable.
     pub fn opaque(&self) -> bool {
-        matches!(self.kind, Kind::Plain | Kind::Ladder)
+        matches!(self.kind, Kind::Plain | Kind::Ladder | Kind::Hull)
     }
 }
 
@@ -298,6 +303,11 @@ pub struct Body {
     pub crouched: bool,
     /// C'est le joueur : les murs invisibles l'arrêtent.
     pub hero: bool,
+    /// IgnoreBoatCollision : les bateaux ne l'arrêtent pas.
+    pub wades: bool,
+    /// Géant, cheval : les murs invisibles faits pour eux.
+    pub giant: bool,
+    pub hoofed: bool,
     mass: f32,
     height: f32,
     standing: Polygon,
@@ -333,6 +343,9 @@ impl Body {
             intent: Intent::default(),
             crouched: false,
             hero: false,
+            wades: false,
+            giant: false,
+            hoofed: false,
             mass,
             height,
             standing,
@@ -356,6 +369,9 @@ impl Body {
         match solid.kind {
             Kind::Plain => true,
             Kind::Glass => self.hero,
+            Kind::Hull => !self.wades,
+            Kind::Ledge => self.giant,
+            Kind::Fence => self.hoofed,
             Kind::Ladder => !intent.jumping_down,
             Kind::Step => {
                 let center = solid.shape.center.0;
@@ -411,7 +427,7 @@ impl Body {
         let y = self.position.1 - self.height / 2.0;
         [-0.45, 0.45, 0.0].iter().any(|dx| {
             let p = (self.position.0 + dx * width, y);
-            solids.iter().any(|s| !matches!(s.kind, Kind::TopOnly | Kind::Glass) && s.shape.contains(p))
+            solids.iter().any(|s| !matches!(s.kind, Kind::TopOnly | Kind::Glass | Kind::Ledge | Kind::Fence) && s.shape.contains(p))
         })
     }
 

@@ -30,6 +30,8 @@ pub struct Walker {
     pub jumps: bool,
     /// Il prend aussi les échelles et les corniches.
     pub climbs: bool,
+    /// Poisson : il ne connaît que les points sous l'eau.
+    pub swims: bool,
 }
 
 #[derive(Default)]
@@ -110,6 +112,9 @@ impl Graph {
     /// CanUseWaypoint.
     fn usable(&self, i: usize, who: Walker) -> bool {
         let p = &self.points[i];
+        if who.swims {
+            return p.water;
+        }
         p.flying == self.skyward(who.flies) && !p.water && (who.flies || who.climbs || (!p.hard && (who.jumps || !p.auto_jump)))
     }
 
@@ -180,13 +185,13 @@ mod tests {
     #[test]
     fn chemin_le_plus_court() {
         let g = graph();
-        let walker = Walker { flies: false, jumps: true, climbs: false };
+        let walker = Walker { flies: false, jumps: true, climbs: false, swims: false };
         let ids = |path: Vec<usize>| path.into_iter().map(|i| g.points[i].id).collect::<Vec<_>>();
         assert_eq!(ids(g.route((1.0, 0.0), (41.0, 0.0), walker, &[])), [1, 2, 4]);
         // Aucun lien ne mène au dernier point : on s'arrête au plus près.
         assert_eq!(ids(g.route((1.0, 0.0), (61.0, 0.0), walker, &[])), [1, 2, 4]);
         assert!(g.leaps(1, 3) && !g.leaps(0, 1));
         // Un oiseau s'en tient au ciel.
-        assert_eq!(ids(g.route((1.0, 0.0), (41.0, 0.0), Walker { flies: true, jumps: true, climbs: false }, &[])), [6]);
+        assert_eq!(ids(g.route((1.0, 0.0), (41.0, 0.0), Walker { flies: true, jumps: true, climbs: false, swims: false }, &[])), [6]);
     }
 }

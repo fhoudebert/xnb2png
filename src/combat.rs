@@ -772,7 +772,7 @@ impl<'a> Fighter<'a> {
         let rotation = limb.rotation + if limb.mirrored { -arms.bone_rotation } else { arms.bone_rotation };
         self.edge = Some(Edge { center: along(tip, 1.5, rotation), rotation });
         // Pas de coup à travers un mur.
-        let wall = |s: &Solid| s.opaque() && s.shape.crossed(tip, center);
+        let wall = |s: &Solid| s.opaque() && s.kind != Kind::Hull && s.shape.crossed(tip, center);
         self.striking = self.striking && !solids.iter().any(wall);
     }
 

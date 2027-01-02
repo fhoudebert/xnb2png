@@ -107,7 +107,7 @@ pub enum Stride {
     Climb(Vec2),
 }
 
-const HUMAN: Walker = Walker { flies: false, jumps: true, climbs: true };
+const HUMAN: Walker = Walker { flies: false, jumps: true, climbs: true, swims: false };
 const CLIMB_SPEED: f32 = 10.0;
 
 pub struct Legs {

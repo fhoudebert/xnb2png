@@ -162,10 +162,15 @@ pub struct Spill {
     pub always: Vec<String>,
 }
 
+/// Hauteur au-dessus du sol d'où l'on peut encore atteindre un symbole suspendu.
+const HANG: f32 = 14.0;
+
 struct Kind {
     name: String,
     gain: Gain,
     touch: bool,
+    /// Static : un symbole divin reste suspendu où il paraît, si le sol est assez proche.
+    hangs: bool,
     image: Gear,
     color: [f32; 4],
 }
@@ -206,7 +211,7 @@ impl Loot {
             let texture = class.text("OutOfHandTexture").or(class.text("Texture"));
             let Some(image) = texture.and_then(|t| equipment::gear(content, t, textures)) else { continue };
             let color = if class.kind() == "WEAPON" || class.kind() == "SHIELD" { color } else { [1.0; 4] };
-            kinds.insert(name.clone(), Kind { name: class.text("Displayname").unwrap_or(&name).to_string(), gain, touch, image, color });
+            kinds.insert(name.clone(), Kind { name: class.text("Displayname").unwrap_or(&name).to_string(), gain, touch, hangs: class.kind() == "SYMBOL" && class.flag("Static"), image, color });
         }
         Loot { tables, kinds, drops: vec![], dice: Dice::new(seed), village: level.to_lowercase().starts_with("village") }
     }
@@ -255,6 +260,10 @@ impl Loot {
         for d in &mut self.drops {
             d.age += STEP;
             let half = kinds[&d.kind].thickness() / 2.0;
+            if kinds[&d.kind].hangs && !d.resting && support(solids, d.position.0, d.position.1, d.position.1 + HANG).is_some() {
+                d.velocity = (0.0, 0.0);
+                continue;
+            }
             if d.resting {
                 // Posé sur un sol qui bouge, il le suit.
                 let under = (d.position.0, d.position.1 + half + 0.2);

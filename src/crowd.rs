@@ -19,7 +19,7 @@ use crate::sentry::{self, Model, Turret};
 use crate::errands::{Follow, Legs, Stride};
 use crate::feuds::{self, Mood};
 use crate::story::{Event, Talk};
-use crate::waypoints::{clear, distance, Graph};
+use crate::waypoints::{clear, distance, Graph, Walker};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -116,6 +116,8 @@ struct Foe<'a> {
     bones: Option<Bones>,
     /// Dans l'eau, vers où il nage.
     swims: Option<Vec2>,
+    /// Chemin sous l'eau d'un triton, et quand il le cherchera de nouveau.
+    lane: (f32, Vec<usize>),
     /// Corde d'une barque qu'il grimpe, par rang parmi les solides.
     rope: Option<usize>,
     /// Quand il quitte le niveau (RemoveTime), et s'il l'a quitté pour de bon.
@@ -202,6 +204,12 @@ impl<'a> Crowd<'a> {
         self
     }
 
+    /// La mer a bougé.
+    pub fn bathe(&mut self, pools: &[Pool]) {
+        self.pools.clear();
+        self.pools.extend_from_slice(pools);
+    }
+
     /// Ce que voit la sentinelle `i`. Ennemie : le joueur ou ses sentinelles ; alliée : ce qui
     /// menace le joueur de près (ses civils, le jeu les viserait aussi).
     fn quarry(&self, i: usize, play: &Play, solids: &[Solid]) -> Option<Vec2> {
@@ -285,6 +293,7 @@ impl<'a> Crowd<'a> {
         }
         let seats: Vec<Option<(Vec2, bool)>> = self.foes.iter().map(|f| f.mount.filter(|_| f.fighter.alive()).map(|j| self.saddle(j))).collect();
         let sense = play.as_ref().filter(|_| !truce).map(|play| Sense { hero: play.body.position, alive: play.fighter.alive(), noise: play.noise(), threat: play.gear.arms.damage >= THREAT, hostile: self.hostile });
+        let wet = play.as_ref().is_some_and(|p| water::depth(&self.pools, p.body.position, p.size().1).is_some_and(|d| d.0 > 0.0));
         for (i, (foe, npc)) in self.foes.iter_mut().zip(self.npcs).enumerate() {
             if foe.beast.is_some() {
                 // Une bête peut chasser autre chose que le joueur.
@@ -292,9 +301,13 @@ impl<'a> Crowd<'a> {
                 if let Some(event) = foe.roam(npc) {
                     self.arrivals.push((npc.spawn.id, event));
                 }
+                if let (Some(beast), true) = (&mut foe.beast, npc.look.kind.swims()) {
+                    beast.deep = water::depth(&self.pools, foe.position, npc.spawn.size.1).map(|d| d.0).filter(|d| *d > 0.0);
+                }
+                let sense = sense.map(|s| Sense { alive: s.alive && (!npc.traits.aquatic || wet || npc.look.kind == Nature::Hippocamp), ..s });
                 foe.prowl(npc, self.hero, sense.as_ref(), prey, &self.paths, solids);
                 // BuoyancyController : chiens, cerfs et petites bêtes se noient.
-                let drowned = foe.body.is_some() && foe.fighter.alive() && npc.look.kind != Nature::Bird && !npc.traits.dry;
+                let drowned = foe.body.is_some() && foe.fighter.alive() && npc.look.kind != Nature::Bird && !npc.look.kind.swims() && !npc.traits.dry;
                 if drowned && water::depth(&self.pools, foe.position, npc.spawn.size.1).is_some_and(|d| d.0 > 0.0) {
                     foe.kill(npc);
                 }
@@ -321,7 +334,7 @@ impl<'a> Crowd<'a> {
             let wants = match &play {
                 _ if foe.exile.is_some() || foe.errand.is_some() || foe.following || foe.scared.is_some() => Wants::default(),
                 Some(play) if !truce => {
-                    let player = Rival { at: play.body.position, threat: play.fighter.charge > 0.05 || play.fighter.striking, alive: play.fighter.alive() };
+                    let player = Rival { at: play.body.position, threat: play.fighter.charge > 0.05 || play.fighter.striking, alive: play.fighter.alive() && (wet || !npc.traits.aquatic) };
                     let prey = foe.prey.map(|(j, _)| rivals[j]);
                     foe.decide(npc, self.hero.moves_of(npc), prey.unwrap_or(player), prey.is_some(), npc.traits.team == play.team(), &self.paths, solids, self.hostile, i)
                 }
@@ -330,6 +343,7 @@ impl<'a> Crowd<'a> {
                     Wants::default()
                 }
             };
+            foe.thread(npc, &self.paths, solids);
             foe.step(npc, self.hero, wants, &self.pools, solids);
             if let Some(stomp) = npc.stomp.as_ref().filter(|_| foe.fighter.alive() && foe.pounds.is_some_and(|t| t <= foe.fighter.time)) {
                 foe.pounds = None;
@@ -531,7 +545,13 @@ impl<'a> Crowd<'a> {
                 foe.fighter.retire();
             }
             let weapon = Some(foe.gear.classfile.clone()).filter(|c| !c.is_empty() && !npc.traits.keeps_weapon);
-            Spill { at: foe.position, always: weapon.into_iter().chain(npc.traits.drops.clone()).collect(), ..npc.spill() }
+            // CFunc.Die : ce que lâche un géant tombe de plus bas, celui de Poséidon à ses pieds.
+            let low = match npc.look.kind {
+                Nature::Giant if npc.spawn.class.ends_with("\\poseidon") => 0.5,
+                Nature::Giant => 0.25,
+                _ => 0.0,
+            };
+            Spill { at: (foe.position.0, foe.position.1 + low * npc.spawn.size.1), always: weapon.into_iter().chain(npc.traits.drops.clone()).collect(), ..npc.spill() }
         }).collect()
     }
 
@@ -633,6 +653,20 @@ impl<'a> Crowd<'a> {
         }
     }
 
+    /// Tue tous ceux que l'on voit d'ici.
+    pub fn slay_near(&mut self, at: Vec2, half: Vec2) {
+        for (foe, npc) in self.foes.iter_mut().zip(self.npcs).filter(|(f, _)| f.fighter.alive() && !f.absent) {
+            if (foe.position.0 - at.0).abs() < half.0 && (foe.position.1 - at.1).abs() < half.1 {
+                foe.kill(npc);
+            }
+        }
+    }
+
+    /// Vitesse à laquelle il se déplace.
+    pub fn pace(&self, class: &str) -> f32 {
+        self.first(class).and_then(|i| self.foes[i].body.as_ref()).map_or(0.0, |b| b.velocity.0.abs())
+    }
+
     /// Le rôle de cette classe, pour que le joueur le prenne.
     pub fn role(&self, class: &str) -> Option<&'a Npc> {
         self.npcs.iter().find(|n| n.spawn.class.ends_with(class))
@@ -714,6 +748,43 @@ impl<'a> Crowd<'a> {
         let at = self.foes[i].position;
         let free = |j: &usize| self.npcs[*j].spawn.class.ends_with(horse) && self.foes[*j].fighter.alive() && !self.foes.iter().any(|f| f.mount == Some(*j));
         self.foes[i].mount = (0..self.foes.len()).filter(free).min_by(|a, b| distance(self.foes[*a].position, at).total_cmp(&distance(self.foes[*b].position, at)));
+    }
+
+    /// Chaque cavalier de cette classe enfourche la monture libre qui se trouve sous lui.
+    pub fn saddle_up(&mut self, rider: &str, horse: &str) {
+        for i in 0..self.foes.len() {
+            let foe = &self.foes[i];
+            if !self.npcs[i].spawn.class.ends_with(rider) || foe.mount.is_some() || foe.up || !foe.fighter.alive() {
+                continue;
+            }
+            let at = foe.position;
+            let free = |j: &usize| {
+                let horse = self.npcs[*j].spawn.class.ends_with(horse) && self.foes[*j].fighter.alive() && !self.foes[*j].absent;
+                horse && distance(self.foes[*j].position, at) < 8.0 && !self.foes.iter().any(|f| f.mount == Some(*j))
+            };
+            self.foes[i].mount = (0..self.foes.len()).find(free);
+        }
+    }
+
+    /// Ces cavaliers chargent, dépassent leur cible et font demi-tour plus loin.
+    pub fn joust(&mut self, rider: &str, hero: Vec2, pace: f32) {
+        for i in 0..self.foes.len() {
+            if !self.npcs[i].spawn.class.ends_with(rider) || !self.foes[i].fighter.alive() {
+                continue;
+            }
+            let Some(horse) = self.foes[i].mount.map(|j| &mut self.foes[j]) else { continue };
+            let dx = hero.0 - horse.position.0;
+            let speed = horse.body.as_ref().map_or(0.0, |b| b.velocity.0);
+            // Arrêté, par un mur peut-être, il revient vers sa cible.
+            let way = if dx.abs() > 30.0 || speed.abs() < 0.5 { dx.signum() } else { speed.signum() };
+            let near = dx.abs() < 150.0;
+            if let Some(beast) = horse.beast.as_mut() {
+                let goal = (hero.0 + way * 40.0, hero.1);
+                // Le but ne change que s'il est presque atteint.
+                let old = beast.goal.filter(|g| speed.abs() >= 0.5 && (g.0 - horse.position.0).abs() > 12.0);
+                (beast.goal, beast.gait, beast.led) = (near.then(|| old.unwrap_or(goal)), Some(pace), true);
+            }
+        }
     }
 
     /// La monture de ce cavalier court vers `to`.
@@ -1266,6 +1337,7 @@ impl<'a> Foe<'a> {
             stays: false,
             bones,
             swims: None,
+            lane: (0.0, vec![]),
             rope: None,
             leaves: None,
             left: false,
@@ -1612,13 +1684,17 @@ impl<'a> Foe<'a> {
             }
             return Wants { throw, aim: Some(ammo.aim(self.position, to)), hold: self.fighter.charge < 1.0, ..Wants::default() };
         }
-        if distance < LOST && dy.abs() < 15.0 && (far || close) {
+        // Un géant a les bras à hauteur d'un pont de navire.
+        let tall = npc.spawn.size.1 * 0.75;
+        // Trop grand pour les points de passage, il va droit sur ce qu'il voit.
+        let strides = npc.look.kind == Nature::Giant && distance < self.traits.attacks_within.unwrap_or(0.0) && clear(solids, self.position, to);
+        if (distance < LOST || strides) && dy.abs() < tall.max(15.0) && (far || close) {
             let way = if (dx < 0.0) == far { -1.0 } else { 1.0 };
             if self.open_way(npc, way, solids) {
                 self.heading = way;
             }
         }
-        if self.heading == 0.0 && (far || dy.abs() > 8.0) && !self.fighter.busy() && distance < if prey { 110.0 } else { LOST.max(self.traits.attacks_within.unwrap_or(0.0)) } {
+        if self.heading == 0.0 && (far || dy.abs() > tall.max(8.0)) && !self.fighter.busy() && distance < if prey { 110.0 } else { LOST.max(self.traits.attacks_within.unwrap_or(0.0)) } {
             // UseWaypoints : un étage, un trou ou un mur les sépare, il fait le tour.
             let slow = self.up && self.body.as_ref().is_none_or(|b| b.velocity.0.abs() < 0.5);
             (self.brisk, self.strayed) = (true, true);
@@ -1653,6 +1729,27 @@ impl<'a> Foe<'a> {
         !wall && solids.iter().any(|s| s.shape.crossed(ahead, feet))
     }
 
+    /// Un mur le sépare de sa proie : un triton prend les points de passage des marcheurs, échelles comprises.
+    fn thread(&mut self, npc: &Npc, paths: &Graph, solids: &[Solid]) {
+        let Some(to) = self.swims.filter(|_| npc.traits.aquatic && self.fighter.alive()) else { return };
+        if clear(solids, self.position, to) {
+            self.lane = (0.0, vec![]);
+            return;
+        }
+        if self.lane.0 < self.fighter.time {
+            let who = Walker { flies: false, jumps: true, climbs: true, swims: false };
+            self.lane = (self.fighter.time + 3.0, paths.route(self.position, to, who, solids));
+        }
+        while let Some(&next) = self.lane.1.first() {
+            let at = paths.points[next].at;
+            if distance(at, self.position) > 3.5 {
+                self.swims = Some(at);
+                return;
+            }
+            self.lane.1.remove(0);
+        }
+    }
+
     /// Les pieds au sol ; sans corps physique, il n'a pas bougé de sa place.
     fn grounded(&self) -> bool {
         self.body.is_none() || self.ground.is_some()
@@ -1669,13 +1766,14 @@ impl<'a> Foe<'a> {
             self.swims = None;
         }
         let deep = water::depth(pools, self.position, npc.spawn.size.1).filter(|d| d.0 > 0.0 && !npc.traits.dry && self.fighter.alive()).map(|d| d.0);
-        let goal = self.swims.take();
+        // WaterOnly : sans rien à poursuivre, il reste entre deux eaux.
+        let goal = self.swims.take().or((npc.traits.aquatic && deep.is_some()).then_some(self.position));
         if let Some(to) = goal.filter(|_| self.fighter.alive()) {
             self.board(npc, to, deep, pools, solids);
         } else {
             self.rope = None;
         }
-        let swims = goal.filter(|_| deep.is_some() && self.rope.is_none()).map(|to| self.moor(to, pools, solids).unwrap_or(to));
+        let swims = goal.filter(|_| deep.is_some() && self.rope.is_none()).map(|to| self.moor(to, pools, solids).filter(|_| !npc.traits.aquatic).unwrap_or(to));
         if swims.is_some() {
             (self.stride, self.sailing) = (Stride::Stay, false);
             self.wake(npc);
@@ -1730,14 +1828,14 @@ impl<'a> Foe<'a> {
             body.intent.airborne = self.sailing;
             body.intent.jumping_down = self.drops > self.fighter.time;
             let backing = (self.heading < 0.0) != self.facing_left;
-            let limit = if self.fighter.busy() || self.fighter.snared() || backing || !self.brisk || npc.traits.walks { WALK } else { RUN * 0.8 };
+            let limit = if self.fighter.busy() || self.fighter.snared() || backing || !self.brisk || npc.traits.walks { WALK } else if npc.look.kind == Nature::Giant { npc.traits.wild.run.clamp(RUN, 30.0) * 0.8 } else { RUN * 0.8 };
             if let Some((tx, ty)) = self.ground.filter(|_| self.heading != 0.0 && body.velocity.0 * self.heading < limit) {
                 let force = npc.traits.wild.force.max(FORCE) * self.heading;
                 body.force = (body.force.0 + force * tx, body.force.1 + force * ty);
             }
             if let (Some(deep), Some(to)) = (deep, swims) {
                 let way = |d: f32, near: f32| if d.abs() < near { 0.0 } else { d.signum() };
-                let reach = self.gear.arms.reach * 0.8;
+                let reach = if self.lane.1.is_empty() { self.gear.arms.reach * 0.8 } else { 0.5 };
                 body.force = (0.0, 0.0);
                 water::swim(body, deep, (way(to.0 - body.position.0, reach), way(to.1 - body.position.1, 1.0)), npc.traits.wild.force, npc.spawn.size);
                 gait = moves.find(if body.velocity.0.hypot(body.velocity.1) > 5.0 { "swimming-forward" } else { "swimming-idle" });
@@ -1763,6 +1861,7 @@ impl<'a> Foe<'a> {
         if let Some(fall) = self.fighter.choose_fall(self.position, self.facing_left, solids) {
             let fall = match fall {
                 _ if npc.traits.divine && npc.look.kind == Nature::Human => "divine_goddeath",
+                _ if npc.look.kind == Nature::Giant && npc.traits.dies.as_deref() == Some("die-forward") => "die-forward",
                 "death-quick01" if npc.look.kind == Nature::Giant => "die-forward",
                 _ if npc.look.kind == Nature::Giant => "die-up",
                 _ => fall,
@@ -1831,7 +1930,7 @@ impl<'a> Foe<'a> {
 
     fn limbs(&self, npc: &Npc, hero: &Hero) -> Vec<Limb<'a>> {
         let mut limbs = actors::limbs(hero.assets_of(npc), &npc.look, &self.stance, self.position, self.facing_left);
-        if matches!(npc.look.kind, Nature::Bird | Nature::Vermin) {
+        if matches!(npc.look.kind, Nature::Bird | Nature::Vermin | Nature::Fish) {
             // NoBones : c'est le corps entier que l'on touche (hit_box en garde la moitié).
             let (w, h) = npc.spawn.size;
             limbs.push(Limb { name: "body", center: self.position, rotation: 0.0, size: (w * 2.0, h * 2.0), scale: 1.0, mirrored: false });
@@ -1896,6 +1995,7 @@ impl<'a> Foe<'a> {
             let (w, h) = npc.spawn.size;
             let density = if npc.look.kind.beast() || npc.traits.wild.force > FORCE { npc.traits.wild.density / 2.0 } else { 0.25 };
             self.body = Body::character(self.position, w, h, density);
+            self.body.iter_mut().for_each(|b| (b.wades, b.giant, b.hoofed) = (npc.traits.wades, npc.look.kind == Nature::Giant, npc.look.kind == Nature::Ungulate));
         }
     }
 }

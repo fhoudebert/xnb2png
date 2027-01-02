@@ -125,8 +125,8 @@ Comme dans le jeu, on peut commercer sous leur feu. Écarts : pas d’enregistre
 corps à corps ne s’en prennent pas à elle ; elle ne glisse ni ne tombe quand le sol cède.
 
 ## Animaux
-src/beasts.rs reprend Dog.cs, Bird.cs, Vermin.cs et Ungulate.cs : chiens et loups, oiseaux, lapins, rats et écureuils,
-cerfs et chevaux. src/waypoints.rs lit les points de passage des niveaux et y cherche les chemins.
+src/beasts.rs reprend Dog.cs, Bird.cs, Vermin.cs, Ungulate.cs, Fish.cs et Hippocamp.cs : chiens et loups, oiseaux, lapins, rats et écureuils,
+cerfs et chevaux, poissons et hippocampes. src/waypoints.rs lit les points de passage des niveaux et y cherche les chemins.
 Les proies n’ont pas d’yeux mais des oreilles : courir, sauter, frapper ou faire exploser quelque chose les met en fuite ;
 en marchant (Maj) ou accroupi, on les approche. Chiens de garde et loups attaquent à vue, mordent en passant, reculent
 parfois devant une arme et cherchent treize secondes celui qu’ils ont perdu. Le chien de l’Agora ne fuit que si on le frappe.
@@ -134,7 +134,8 @@ Oiseaux et petites bêtes éclatent, chiens et cerfs s’effondrent ; tous lâch
 Écarts : un animal bloqué change de but, et un chien se retourne même au pas. Cerfs et chevaux s’affaissent sans corps
 articulé. Le loup géant et la chimère attendent leur tour dans l’histoire ; ils
 n’ont que leurs crocs, sans souffle ni replis en cours de combat, et la chimère s’égare parfois d’un étage à l’autre.
-Absents : poissons, hippocampes, proies que les loups chassent, sons.
+Poissons et hippocampes ne quittent pas l’eau ; le barracuda n’attaque que qui s’y trouve.
+Absents : hippocampes et chevaux à monter pour le joueur, proies que les loups chassent, sons.
 
 ## Histoire : déclencheurs et objectifs
 src/story.rs reprend les déclencheurs d’Engine.cs : des mots retenus pour le niveau (LevelTriggers) ou toute la partie
@@ -145,7 +146,7 @@ portes, vases brisés, mort d’un personnage ou de toute sa troupe, et dialogue
 Les objectifs de Settings/Objectives.xml s’affichent quand on les reçoit ou les accomplit ; le carnet (N) les garde, avec
 les billets ramassés. Exemple : le billet de Forest-hunterhouse fait paraître les trois bêtes légendaires dans Forest ;
 la nymphe de Forest y appelle le loup géant.
-Absents : la plupart des scénarios écrits en C# pour un niveau (Athena.cs, Sea.cs, Zeus.cs...) et donc la suite de quêtes qui en
+Absents : la plupart des scénarios écrits en C# pour un niveau (Athena.cs, Zeus.cs...) et donc la suite de quêtes qui en
 dépendent, zones de caméra et de musique. Un garde qu’une
 zone d’alarme fait réagir est aussitôt hostile. On tire un levier sans attendre.
 
@@ -175,7 +176,7 @@ d’objets (plantes, vases), appels à l’aide, menaces avant le combat, recul 
 retour à genoux sous les pierres, colère d’Aphrodite une fois ses trois statues brisées, fête de Dionysos, barque de Charon
 jusqu’aux Enfers. Chez Dionysos, chaque coupe se boit aussitôt et dure six secondes : il faut en trouver une autre avant
 la fin, sinon on se réveille sur l’Agora. Écarts : la barque suit une trajectoire fixe, sans flotter ; l’ivresse ne trouble
-pas l’écran ; les secousses manquent. Les autres bateaux ne sont pas portés.
+pas l’écran ; les secousses manquent.
 
 ## Scénario des Enfers
 src/bin/level/hades.rs reprend Hades.cs : la barque de Charon, puis les quatre fleuves à franchir pour que s’ouvre la
@@ -208,6 +209,24 @@ cibles ouvre les trappes, et les rochers tombent. Phobos et Déimos chargent à 
 après avoir reçu une jarre de sang ; sa lance est la seule arme qui entame Arès, et elle s’y brise. Écarts : Phobos garde son arc
 et n’a pas ses bombes ; les chevaux vont d’un bout à l’autre de l’arène sans chercher leur chemin.
 
+## Bateaux, marée et scénario de la mer
+src/boats.rs fait flotter les coques : la poussée de l’eau les porte, les penche et les soulève avec la marée. Qui est sur le
+pont suit le mouvement. Le navire et sa boussole viennent des préfabriqués du jeu (Content/Prefabs), et les coins de mer sans
+fichier propre (Sea-A3, Sea-B1...) partagent Sea-blank, comme dans Singleplayer.xml.
+Devant la boussole, E ouvre la carte des mers : Haut, Bas, 1 à 4 ou la souris choisissent un cap, Entrée le prend, Échap referme. Les lieux
+visités s’y éclairent, et des flèches montrent les objectifs. Le navire prend le large, puis l’on arrive à son bord.
+src/bin/level/sea.rs reprend Sea.cs. Thétis donne les objectifs puis s’en va en poisson. Sur l’île aux chevaux, Hipparque mène
+sa course d’un bout à l’autre à mesure qu’il perd sa santé. À Sea-Quake, briser la pierre (E) fait tomber la colonne.
+À Sea-Temple, cinq leviers font monter la mer, et la conque l’apaise. La boussole mène alors chez Poséidon : il pleut, la houle se lève, il
+secoue le navire en frappant du pied, et appelle tritons et barracudas à mi-santé ; les coups portés depuis l’eau ne l’entament pas.
+Lui mort, la mer se retire et le navire s’échoue ; son symbole attend au-dessus du pont.
+Écarts : une coque traverse les quais ; le balancement est un peu amorti ; la pierre des séismes ne blesse pas en éclatant ;
+les cavaliers chargent et dépassent le joueur sans chercher leur chemin. Absents : caisses, tonneaux et provisions qui flottent pendant le combat, explosion du
+trident, sons de la mer, pouvoir du symbole (roulade en l’air).
+À essayer : `level <Content> Sea-hub --play --at 125,-418`, `Sea-posideon --play --at 406,-84 --item Weapons/trident --item Weapons/javelin`,
+`Sea-Temple --play --at 294,-84`, `Sea-Quake --play --at 356,-806`, `Sea-HorseIsland --play --at 160,-190`,
+`Sea-B2-island --play --at 440,-590`.
+
 ## Géants, statues et objets à porter
 Géants et cyclopes (Kind::Giant) ont leurs animations, et frappent le sol. Ils paraissent aussi dans Acropolis-House7, Agora-gate,
 Athena-warfare, Zeus-hub et village-act2. BoneTextureScale est respecté : dieux, lions et statues ont maintenant les bonnes proportions.
@@ -221,7 +240,7 @@ d’arme le repose. Absents : géant qui saisit le joueur, adversaires qui ramas
 src/water.rs reprend BuoyancyController : on nage avec les flèches, l’eau éteint les flammes, celle des Enfers empoisonne,
 et les bêtes s’y noient. La torche (`--item Items/torch`) se choisit avec Q et éclaire. Les effets permanents des niveaux (feux, cascades,
 brume, rayons) sont joués dans les deux premiers plans. Comme dans le jeu, les particules passent maintenant sous la carte de lumière.
-Absents : ruée sous l’eau, objets qui flottent, ennemis qui nagent sans proie.
+Absents : ruée sous l’eau, objets qui flottent.
 `--know "mot mot"` donne des déclencheurs au départ. À essayer : `level <Content> Hades --play`, `Hades-acheron --play`,
 `Hades-cocytus --play`, `Hades-phlegethon --play`, `Hades-lethe --play --item Items/torch`, `Forest-grove --play --at 560,-125`.
 
@@ -234,7 +253,7 @@ Des scénarios C#, seul ce qui touche aux mobiles est repris : les quatre levier
 d’Ares scellés après la mort de Diomède, et dans Athena-deception les sentinelles à abattre et le retour au dernier point
 sûr après une chute. À essayer : `level <Content> Ares --play --at 287,-166`, `Athena --play --at 351,-330`,
 `Athena-deception --play --at 344,-370`.
-Absents : bateaux (sauf le bac de Charon), marée de Sea-Temple et de Sea-Quake, sons. Les
+Absents : sons. Les
 personnages autres que les sentinelles ne sont emmenés que par le sol qui les porte, et ne se servent pas des monte-charge.
 
 ## Dialogues
@@ -246,7 +265,7 @@ E, Entrée, Espace ou un clic passent à la suite, Haut, Bas, 1 à 4 ou la souri
 répliques jusqu’au prochain choix. Les marchands saluent avant d’ouvrir leur étal ; Helios, Dionysos, Déméter et d’autres
 offrent leurs cadeaux. Les symboles des dieux vont au carnet (N), sans leurs pouvoirs.
 Écarts : DialoguePlayer (DLL absente) est réécrit, l’allure du texte est donc un choix ; un geste reprend toujours à sa
-première image. Absents : voix, amendes des gardes, conversations entre personnages, boussole de bateau,
+première image. Absents : voix, amendes des gardes, conversations entre personnages,
 et ce que seuls les scénarios pas encore repris déclenchent.
 
 ## Mémoire des niveaux
@@ -269,7 +288,7 @@ Les événements qui demandent une sauvegarde l’obtiennent, une fois le combat
 Absents : menu des parties, vignettes.
 
 ## Reste à faire
-Poissons, chevaux à monter pour le joueur, reste de l’IA de combat, éclats des objets cassés, cordes, autres scénarios de niveau, bateaux, brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Chevaux à monter pour le joueur, reste de l’IA de combat, éclats des objets cassés, cordes, autres scénarios de niveau, brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,

@@ -1,5 +1,5 @@
 //! Animaux : chiens et loups (Dog.cs), oiseaux (Bird.cs), petites bêtes (Vermin.cs), cerfs et
-//! chevaux (Ungulate.cs). Ils entendent plus qu'ils ne voient : courir, sauter ou frapper les alerte.
+//! chevaux (Ungulate.cs), poissons et hippocampes (Fish.cs, Hippocamp.cs). Ils entendent plus qu'ils ne voient : courir, sauter ou frapper les alerte.
 use crate::actors::Kind;
 use crate::anim::Pose;
 use crate::character::Wild;
@@ -32,6 +32,8 @@ pub fn animations(kind: Kind) -> &'static [&'static str] {
         Kind::Bird => &["idle", "fly", "walk", "inair"],
         Kind::Vermin => &["rabbit-idle01", "rabbit-walk", "rabbit-run", "rabbit-jump", "rat-walk", "rat-run", "rat-jumptest", "squirrel-idle01", "squirrel-run", "squirrel-jump"],
         Kind::Ungulate => &["base", "deer-walk", "deer-run", "horse-walk", "horse-run", "jump-up", "jump-down", "turn", "turn-back", "idle-grazing", "idle-looking"],
+        Kind::Fish => &["idle-bobbing", "swim", "feeding", "idle-flopping"],
+        Kind::Hippocamp => &["idle", "swim"],
         _ => &[],
     }
 }
@@ -86,6 +88,8 @@ pub struct Beast {
     habit: Mood,
     mood: Mood,
     flying: bool,
+    /// InWaterPercent, pour ceux qui nagent ; None au sec.
+    pub deep: Option<f32>,
     home: Vec2,
     dice: Dice,
     time: f32,
@@ -149,7 +153,7 @@ impl Beast {
         let mut dice = Dice::new(seed.unsigned_abs().into());
         let first = dice.roll() * 6.0;
         Beast {
-            kind, wild, habit, mood: habit, flying: kind == Kind::Bird && habit == Mood::Wander, home, dice, time: 0.0,
+            kind, wild, habit, mood: habit, flying: kind == Kind::Bird && habit == Mood::Wander, deep: None, home, dice, time: 0.0,
             pace: 0.0, next_pace: 0.0, path: vec![], last: None, next_search: 0.0, stroll: None, seen: home, stuck: 0.0, last_bite: f32::MIN,
             retreat_until: 0.0, next_roll: 0.0, next_jump: 0.0, turn: Turn::No, still_since: 0.0, rising: 0.0, gesture: None,
             next_gesture: first, tilt: 0.0, fallen: 0.0, hero: home, hobbled: false, bites: false, jaws: BITE, keen: false, floor: None, goal: None, gait: None, led: false, detour: 0.0,
@@ -160,7 +164,7 @@ impl Beast {
     pub fn bursts(&self) -> Option<&'static str> {
         match self.kind {
             Kind::Bird => Some("bleed-explosion-feathers"),
-            Kind::Vermin => Some("bleed-explosion-chunks"),
+            Kind::Vermin | Kind::Fish => Some("bleed-explosion-chunks"),
             _ => None,
         }
     }
@@ -205,7 +209,7 @@ impl Beast {
     }
 
     fn walker(&self) -> Walker {
-        Walker { flies: self.kind == Kind::Bird, jumps: self.wild.auto_jump, climbs: false }
+        Walker { flies: self.kind == Kind::Bird, jumps: self.wild.auto_jump, climbs: false, swims: self.kind.swims() }
     }
 
     /// AI.Hear et CheckForCharacters.
@@ -342,8 +346,11 @@ impl Beast {
             self.next_jump = self.time + 1.0 + self.dice.roll() * 3.0;
         }
         let jump = if pounce { Some(0.4) } else { above.then(|| leap(at, sense.hero)) }.filter(|_| grounded);
-        let way = if far < self.jaws.near { -way } else if dx.abs() > self.jaws.reach { way } else { 0.0 };
-        Steer { way, jump, ..Steer::default() }
+        let way = if far < self.jaws.near && !self.flying { -way } else if dx.abs() > self.jaws.reach { way } else { 0.0 };
+        // Sous l'eau, elle plonge ou remonte vers sa proie.
+        let dy = sense.hero.1 - at.1;
+        let lift = if self.flying && dy.abs() > 1.5 { dy.signum() } else { 0.0 };
+        Steer { way, lift, jump, ..Steer::default() }
     }
 
     fn decide(&mut self, body: &Body, grounded: bool, sense: Option<&Sense>, graph: &Graph, solids: &[Solid]) -> Steer {
@@ -415,14 +422,21 @@ impl Beast {
         if self.next_pace < self.time {
             // AIMaxSpeedRandom et AIMaxSpeedRandom_Fly.
             let (u, w) = (self.dice.roll(), &self.wild);
-            self.pace = if self.kind == Kind::Bird { w.fly * (0.5 + 0.5 * u) } else { w.run * (0.75 + 0.4 * u) };
+            self.pace = if self.kind.swims() { w.swim * (0.75 + 0.25 * u) } else if self.kind == Kind::Bird { w.fly * (0.5 + 0.5 * u) } else { w.run * (0.75 + 0.4 * u) };
             self.next_pace = self.time + 10.0;
         }
         self.pace = self.gait.unwrap_or(self.pace);
         self.floor = ground;
+        if self.kind.swims() {
+            self.flying = self.deep.is_some();
+        }
         let mut steer = self.decide(body, ground.is_some(), sense, graph, solids);
         if self.rising > self.time || self.turning(body.velocity.0, ground.is_some(), facing_left, moves) {
             steer = Steer::default();
+        }
+        if self.kind.swims() && !self.flying {
+            // Hors de l'eau, il ne peut rien.
+            steer = Steer { drop: true, ..Steer::default() };
         }
         steer.walking |= self.hobbled;
         self.push(body, ground, steer);
@@ -430,7 +444,8 @@ impl Beast {
         body.intent.jumping_down = false;
         let ground = footing(&touches);
         if self.flying {
-            let slow = 1.0 / (1.0 + STEP * AIR);
+            let drag = if self.kind.swims() { 2.0 * self.wild.drag / self.wild.density } else { AIR };
+            let slow = 1.0 / (1.0 + STEP * drag);
             body.velocity = (body.velocity.0 * slow, body.velocity.1 * slow);
             let speed = body.velocity.0.hypot(body.velocity.1);
             if speed > self.pace {
@@ -454,10 +469,10 @@ impl Beast {
 
     /// Demi-tour : chiens et cerfs se ramassent, pivotent, repartent. Vrai pendant ce temps.
     fn turning(&mut self, speed: f32, grounded: bool, facing_left: &mut bool, moves: Moves) -> bool {
-        // Les petites bêtes sont dessinées tournées vers la gauche.
-        let forward = if self.kind == Kind::Vermin { -speed } else { speed };
+        // Les petites bêtes et les poissons sont dessinés tournés vers la gauche.
+        let forward = if matches!(self.kind, Kind::Vermin | Kind::Fish) { -speed } else { speed };
         let wrong = forward.abs() > 2.0 && (forward < 0.0) != *facing_left;
-        if matches!(self.kind, Kind::Bird | Kind::Vermin) {
+        if matches!(self.kind, Kind::Bird | Kind::Vermin | Kind::Fish | Kind::Hippocamp) {
             *facing_left ^= wrong;
             return false;
         }
@@ -478,9 +493,14 @@ impl Beast {
         let mass = body.weight() / GRAVITY;
         if self.flying {
             body.friction = 0.0;
-            let force = |way: f32, v: f32| way * w.force * 0.5 * if way * v < 0.0 { 2.0 } else { 1.0 };
+            let stroke = if self.kind.swims() { w.stroke } else { 0.5 };
+            let force = |way: f32, v: f32| way * w.force * stroke * if way * v < 0.0 { 2.0 } else { 1.0 };
+            let deep = self.deep.unwrap_or(1.0);
             let lift = if ground.is_some() { steer.lift.min(0.0) } else { steer.lift };
-            body.force = (body.force.0 + force(steer.way, v.0), body.force.1 + force(lift, v.1) - body.weight());
+            // Près de la surface, il ne monte plus ; au-dessus, il retombe.
+            let lift = if deep < 0.8 { lift.max(0.0) } else { lift };
+            let borne = if deep > 0.4 { body.weight() } else { 0.0 };
+            body.force = (body.force.0 + force(steer.way, v.0), body.force.1 + force(lift, v.1) - borne);
             return;
         }
         // Coincée entre un sol et un mur, une lourde bête se dégage.
@@ -542,12 +562,25 @@ impl Beast {
         if !alive {
             (name, pace) = match self.kind {
                 Kind::Dog => ("die01".to_string(), 1.0),
+                Kind::Hippocamp => ("idle".to_string(), 0.0),
                 _ => ("jump-down".to_string(), 0.0),
             };
             self.fallen += STEP;
         } else {
             match self.kind {
                 Kind::Bird => name = if self.flying { "fly" } else if ground.is_none() { "inair" } else if trot { "walk" } else { "idle" }.to_string(),
+                Kind::Fish | Kind::Hippocamp => {
+                    let speed = v.0.hypot(v.1);
+                    let bites = self.kind == Kind::Fish && self.last_bite > self.time - 0.5;
+                    (name, pace) = match self.kind {
+                        _ if bites => ("feeding".to_string(), 1.0),
+                        Kind::Fish if !self.flying => ("idle-flopping".to_string(), 1.0),
+                        Kind::Fish if speed > 1.0 => ("swim".to_string(), (speed / w.swim / w.scale).max(0.3)),
+                        Kind::Fish => ("idle-bobbing".to_string(), 1.0),
+                        _ if speed > 1.0 && self.flying => ("swim".to_string(), (speed / 50.0 / w.scale).max(0.2)),
+                        _ => ("idle".to_string(), 1.0),
+                    };
+                }
                 Kind::Vermin => {
                     let gait = if ground.is_none() { "jump" } else if walking { "walk" } else if trot { "run" } else { "idle01" };
                     name = match (species, gait) {
@@ -603,6 +636,13 @@ impl Beast {
         // Le corps suit la pente, sauf un oiseau.
         let slope = ground.filter(|_| self.kind != Kind::Bird).map_or(0.0, |(x, y)| y.atan2(x) * 1.05);
         let slope = if slope.abs() > 0.85 { 0.0 } else { slope } * if facing_left { -1.0 } else { 1.0 };
+        // Un nageur pique du nez ou se redresse.
+        let slope = match self.kind {
+            _ if !self.kind.swims() => slope,
+            _ if !self.flying || v.0.hypot(v.1) < 1.0 => 0.0,
+            Kind::Fish => -v.1.atan2(v.0.abs()) * 0.75,
+            _ => v.1.atan2(v.0.abs()),
+        };
         self.tilt += (slope - self.tilt) * 0.1;
         let (anim, k, mut local) = animation.update_at(STEP, pace);
         let bones = &anim.keyframes[k].bones;

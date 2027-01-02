@@ -253,7 +253,7 @@ pub struct Fight {
 impl Fight {
     /// Celles d'une fiche ou d'une liste d'actions. Les autres conditions ne sont pas portées : elles excluent.
     pub fn list(root: Node) -> Vec<Fight> {
-        const OTHERS: [&str; 7] = ["IsAttacker", "Has", "NoAttackers", "MinHealth", "MaxHealth", "Probability", "FocusInWater"];
+        const OTHERS: [&str; 6] = ["IsAttacker", "Has", "NoAttackers", "MinHealth", "MaxHealth", "Probability"];
         let read = |a: Node| {
             let mut gate = Gate::read(a);
             // Une ombre du Cocyte attend que la barque soit passée : le scénario le lui dira.
@@ -262,7 +262,9 @@ impl Fight {
             }
             let player = text(a, "AIType").is_some_and(|t| t.split_whitespace().any(|w| w == "PLAYER"));
             let other = a.children().any(|c| OTHERS.iter().any(|o| c.tag_name().name().starts_with(o)));
-            (flag(a, "Attack") && player && !other && !gate.is_free()).then(|| Fight { gate, within: number(a, "FocusDistance").unwrap_or(0.0), keen: flag(a, "IgnoreLOS") })
+            // Certains dieux n'ont pas Attack : l'état de combat suffit, une fois le mot venu.
+            let fights = flag(a, "Attack") || (gate.when.is_some() && text(a, "OnFocusAIState").as_deref() == Some("COMBAT"));
+            (fights && player && !other && !gate.is_free()).then(|| Fight { gate, within: number(a, "FocusDistance").unwrap_or(0.0), keen: flag(a, "IgnoreLOS") })
         };
         root.descendants().filter(|n| n.has_tag_name("CharacterAction")).filter_map(read).collect()
     }
@@ -367,6 +369,8 @@ struct Objective {
     complete: Event,
     quiet: bool,
     quiet_end: bool,
+    /// SeaMapObjective : sa place sur la carte des mers.
+    mark: Option<(f32, f32)>,
 }
 
 struct Pack {
@@ -442,6 +446,7 @@ impl Story {
                         complete: event(o, "OnCompleteEvent"),
                         quiet: flag(o, "NoPopUps"),
                         quiet_end: flag(o, "NoCompletePopup"),
+                        mark: child(o, "SeaMapObjective").and_then(|m| Some((number(m, "X")?, number(m, "Y")?))),
                     })
                 });
                 Some(Pack { id: number(p, "ID")?, section: text(p, "Section"), on: text(p, "OnTrigger")?, gate: Gate::read(p), title: text(p, "MainLevelDescription"), quiet: flag(p, "NoPopUps"), completed: event(p, "CompletedEvent"), objectives: list.collect() })
@@ -654,6 +659,12 @@ impl Story {
     }
 
     /// Les objectifs en cours ici, et s'ils sont accomplis.
+    /// Objectifs à accomplir, sur la carte des mers.
+    pub fn marks(&self, saga: &Saga) -> Vec<(f32, f32)> {
+        let open = self.packs.iter().filter(|p| saga.found.contains(&p.id) && !saga.finished.contains(&p.id));
+        open.flat_map(|p| &p.objectives).filter(|o| !saga.done.contains(&o.id)).filter_map(|o| o.mark).collect()
+    }
+
     pub fn objectives(&self, saga: &Saga) -> Vec<(&str, bool)> {
         let open = self.packs.iter().filter(|p| saga.found.contains(&p.id) && !saga.finished.contains(&p.id));
         let here = open.filter(|p| p.section.is_none() || p.section == self.section);

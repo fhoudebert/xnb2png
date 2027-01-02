@@ -43,9 +43,9 @@ impl Feud {
     /// Celles d'une fiche ou d'une liste d'actions, dans l'ordre : la dernière l'emporte.
     /// Les conditions qui ne sont pas portées (crochetage, zones, musique...) excluent.
     pub fn list(root: Node) -> Vec<Feud> {
-        const OTHERS: [&str; 16] = [
+        const OTHERS: [&str; 15] = [
             "HasAttackers", "NoAttackers", "IsLockPicking", "IsDestroyingObjects", "IsCharging", "InHostileZone", "InThreatenZone", "isAIState", "Special_CocytusShadesFromBack",
-            "MusicType", "OnInteractTime", "AttackingOwner", "FocusInWater", "MaxFocusHealthPercent", "FocusAIState", "NeededPotion",
+            "MusicType", "OnInteractTime", "AttackingOwner", "MaxFocusHealthPercent", "FocusAIState", "NeededPotion",
         ];
         let read = |n: Node| {
             let mood = if word(n, "OnFocusAIState").map(str::trim) == Some("COMBAT") {

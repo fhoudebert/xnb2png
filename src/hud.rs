@@ -410,6 +410,17 @@ impl Hud {
         p.quads
     }
 
+    /// Flèches qui montrent des objectifs sur une carte, pointe en bas.
+    pub fn pointers(&self, marks: &[(f32, f32)], scale: f32, screen: (f32, f32)) -> Vec<Quad> {
+        let mut p = Painter { hud: self, screen, quads: vec![] };
+        let (w, h) = p.size("ui-objective-arrow");
+        for (x, y) in marks {
+            // FlipVertically.
+            p.stretched("ui-objective-arrow", [x - w * scale / 2.0, *y, w * scale, -h * scale], WHITE);
+        }
+        p.quads
+    }
+
     /// Réponse que désigne la souris.
     pub fn choice_at(&self, count: usize, pointer: (f32, f32), screen: (f32, f32)) -> Option<usize> {
         let (top, step) = self.answers(count, screen);

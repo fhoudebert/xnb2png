@@ -230,7 +230,7 @@ impl Scene {
         } else if distance(at, here) > 50.0 {
             // Sa proie s'éloigne : il la suit de point en point.
             if self.sun.goal.is_none_or(|g| distance(g, at) < 5.0) {
-                let way = self.level.paths.route(at, here, Walker { flies: true, jumps: false, climbs: false }, &self.level.solids);
+                let way = self.level.paths.route(at, here, Walker { flies: true, jumps: false, climbs: false, swims: false }, &self.level.solids);
                 self.sun.goal = way.into_iter().map(|i| self.level.paths.points[i].at).find(|p| distance(*p, at) > 5.0);
             }
         } else if self.sun.goal.is_none_or(|g| distance(g, at) < 4.0 || distance(g, here) > 60.0) {

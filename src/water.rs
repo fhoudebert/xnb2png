@@ -12,6 +12,7 @@ const SURFACE: f32 = 0.6;
 /// Brosse isWater : centre et demi-tailles, en unités.
 #[derive(Clone, Copy, Debug)]
 pub struct Pool {
+    pub id: i32,
     pub at: Vec2,
     pub half: Vec2,
     /// isPoison.
@@ -52,7 +53,7 @@ mod tests {
 
     #[test]
     fn il_flotte_et_nage() {
-        let pools = [Pool { at: (0.0, 50.0), half: (100.0, 50.0), poison: true }];
+        let pools = [Pool { id: 0, at: (0.0, 50.0), half: (100.0, 50.0), poison: true }];
         let size = (3.5, 7.25);
         let mut body = Body::character((0.0, -10.0), size.0, size.1, 0.25).unwrap();
         let mut run = |way: Vec2, steps: usize| {
