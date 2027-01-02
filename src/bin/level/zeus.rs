@@ -7,6 +7,7 @@ use xnb2png::game::Play;
 use xnb2png::level::{UNIT, WATCHMAN};
 use xnb2png::loot::Spill;
 use xnb2png::objects;
+use xnb2png::noise;
 use xnb2png::physics::{Vec2, STEP};
 use xnb2png::shots::Explosion;
 use xnb2png::waypoints::{clear, distance, Walker};
@@ -230,6 +231,7 @@ impl Scene {
                 None => {
                     let mut within = |c: f32, h: f32| c + (self.dice.roll() * 2.0 - 1.0) * h;
                     let at = (within(center.0, half.0), within(center.1, half.1));
+                    noise::cue("FX_TimedLightning", at);
                     (self.since + WARNING, Some(at))
                 }
                 Some(at) => {

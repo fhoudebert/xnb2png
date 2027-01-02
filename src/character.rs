@@ -57,6 +57,40 @@ pub struct Wings {
     pub walks: bool,
 }
 
+/// Ce que la fiche dit de sa voix et de ses bruits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Timbre {
+    /// SoundClass, ou RandomSoundClass s'il y en a plusieurs.
+    pub classes: Vec<String>,
+    /// DialogSoundClass : des cris enregistrés avec les dialogues.
+    pub dialog: String,
+    /// NextPainSound : répit entre deux plaintes.
+    pub pain: f32,
+    /// HUMAN, DOG, BIRD... et la fiche, en minuscules.
+    pub kind: String,
+    pub file: String,
+    pub skin: Skin,
+    /// NoHitDrums : ni tambour ni accent quand on le frappe.
+    pub quiet: bool,
+    pub scale: f32,
+}
+
+/// HitType : ce que rend un coup.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Skin {
+    Flesh,
+    Wood,
+    /// BONE et STONE.
+    Hard,
+    Leaves,
+}
+
+impl Default for Timbre {
+    fn default() -> Self {
+        Timbre { classes: vec![], dialog: String::new(), pain: 0.0, kind: String::new(), file: String::new(), skin: Skin::Flesh, quiet: false, scale: 1.0 }
+    }
+}
+
 /// Ce que la fiche dit du combat (valeurs par défaut de CharacterClass).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Traits {
@@ -127,6 +161,7 @@ pub struct Traits {
     pub colossal: bool,
     /// ActivePotions = FLY : ses ailes, s'il les a toujours ouvertes et s'il marche dès qu'il touche terre.
     pub winged: Option<Wings>,
+    pub timbre: Timbre,
     pub wild: Wild,
 }
 
@@ -172,6 +207,7 @@ impl Default for Traits {
             winged: None,
             drops: vec![],
             nimble: false,
+            timbre: Timbre::default(),
             wild: Wild::default(),
         }
     }
@@ -221,7 +257,8 @@ fn invalid(message: String) -> io::Error {
 }
 
 /// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
-const TRAITS: [&str; 63] = [
+const TRAITS: [&str; 68] = [
+    "SoundClass", "DialogSoundClass", "NextPainSound", "HitType", "NoHitDrums",
     "EndGiant",    "ActivePotions_AIState", "Fly_GroundWalk",    "ActionsFromOwner",
     "Ridable", "Maxspeed_Sprinting", "ForceMultiply_Running", "ForceMultiply_Sprinting", "ForceMultiply_Jump",
     "Maxspeed_Water", "ForceMultiply_Water", "WaterLinearDrag", "WaterOnly", "IgnoreBoatCollision", "DeathAnimation",
@@ -330,7 +367,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     let (mut sells, mut display, mut habit, mut free) = (None, None, None, None);
     let (mut teaches, mut resets, mut poses) = (None, None, None);
     let (mut attacks, mut drops, mut walks) = (None, None, false);
-    let (mut fears, mut spread) = (None, None);
+    let (mut fears, mut spread, mut voices) = (None, None, None);
     let mut part = Part::default();
     for _ in 0..16 {
         let Some(current) = next.take() else { break };
@@ -340,6 +377,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         skinfile = skinfile.or_else(|| element(&xml, "Skinfile").map(|s| s.replace('\\', "/")));
         color = color.or_else(|| element(&xml, "CharacterColor").map(str::to_string));
         random = random.or_else(|| string_list(&xml, "RandomSkins"));
+        voices = voices.or_else(|| string_list(&xml, "RandomSoundClass"));
         items = items.or_else(|| string_list(&xml, "DefaultItems"));
         for (list, tag) in choices.iter_mut().zip(["RandomItems", "RandomItems2", "RandomItems3", "RandomItems4"]) {
             *list = list.take().or_else(|| string_list(&xml, tag));
@@ -469,6 +507,21 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         rooted: field("ActivePotions").is_some_and(|p| p.contains("STATIC")),
         grain: number("BoneTextureScale").unwrap_or(1.0),
         nimble: flag("IgnoreTraps"),
+        timbre: Timbre {
+            classes: voices.filter(|v: &Vec<String>| v.iter().any(|n| !n.is_empty())).unwrap_or_else(|| field("SoundClass").map(str::to_string).into_iter().collect()).into_iter().filter(|n| !n.is_empty()).collect(),
+            dialog: field("DialogSoundClass").unwrap_or("").to_string(),
+            pain: number("NextPainSound").unwrap_or(0.0),
+            kind: kind.clone().unwrap_or_else(|| "HUMAN".to_string()),
+            file: name.to_lowercase(),
+            skin: match field("HitType") {
+                Some("WOOD") => Skin::Wood,
+                Some("BONE" | "STONE") => Skin::Hard,
+                Some("LEAVES") => Skin::Leaves,
+                _ => Skin::Flesh,
+            },
+            quiet: flag("NoHitDrums"),
+            scale: scale.unwrap_or(1.0),
+        },
     };
     Ok(Character {
         traits,
@@ -519,7 +572,7 @@ mod tests {
         fs::write(dir.join("fils.xml"), "<C><!-- <Skinfile>non</Skinfile> --><BaseFile>zone\\Base</BaseFile><CharacterColor>Blue</CharacterColor></C>").unwrap();
         let c = load(&dir, "fils").unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(c, Character { traits: Traits::default(), part: Part::default(), follows_owner: false, kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, spread: 0.0, items: vec![], hands: None, choices: vec![], sells: vec![], gifts: vec![], teaches: None, resets: false, name: "fils".into(), habit: None, poses: vec![] });
+        assert_eq!(c, Character { traits: Traits { timbre: Timbre { kind: "HUMAN".into(), file: "fils".into(), ..Timbre::default() }, ..Traits::default() }, part: Part::default(), follows_owner: false, kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, spread: 0.0, items: vec![], hands: None, choices: vec![], sells: vec![], gifts: vec![], teaches: None, resets: false, name: "fils".into(), habit: None, poses: vec![] });
     }
 
     #[test]

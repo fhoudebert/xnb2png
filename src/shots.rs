@@ -1,13 +1,14 @@
 //! Flèches, armes lancées, bombes et pièges (CreateProjectile de CWeaponsFunc.cs, CharacterObjectDamage
 //! et CauseExplosion d'OFunc.cs). Un projectile est un segment qui vole la pointe en avant.
 use crate::actors::{self, Fixed};
-use crate::combat::{Blow, Outcome};
+use crate::combat::{Blow, Din, Outcome};
 use crate::crowd::Crowd;
 use crate::equipment::Gear;
 use crate::game::Play;
 use crate::inventory::{Lesson, Ware};
 use crate::memory::Left;
 use crate::level::{Level, UNIT};
+use crate::noise::{self, Bank, Noise};
 use crate::objects::Class;
 use crate::physics::{Kind, Polygon, Solid, Vec2, GRAVITY, STEP};
 
@@ -66,6 +67,15 @@ pub struct Ammo {
     pub lit_in_hand: bool,
     /// Rocher ou jarre : il se brise au premier choc, avec cet effet.
     shatters: Option<String>,
+    /// HitSoundClass, et le repli de ProjectileHit quand la banque n'a rien pour elle.
+    clash: String,
+    thud: &'static str,
+    /// SoundClass : il siffle en vol.
+    hum: String,
+    /// ExplosionSound, ou ExplosionSoundDirectHit.
+    pub bang: Option<String>,
+    /// AmbientSound : la mèche qui brûle.
+    hiss: Option<String>,
 }
 
 /// Ce qui attend qu'on marche dessus.
@@ -168,6 +178,15 @@ impl Ammo {
             bite: effect("ThrowHitParticleEffect"),
             flame: effect("ParticleEffect"),
             lit_in_hand: class.flag("OnInHand"),
+            clash: class.text("HitSoundClass").unwrap_or("").to_string(),
+            thud: match class.text("ProjectileHit") {
+                Some("BOW") => "Physics_Projectile_Wood_Soft",
+                Some("SOFT") => "Physics_Projectile_Generic_Soft",
+                _ => "Physics_Projectile_Metal_Soft",
+            },
+            hum: class.text("SoundClass").unwrap_or("").to_string(),
+            bang: class.text("ExplosionSoundDirectHit").or_else(|| class.text("ExplosionSound")).filter(|s| !s.is_empty()).map(str::to_string),
+            hiss: class.text("AmbientSound").filter(|s| !s.is_empty()).map(str::to_string),
             shatters: (class.kind() == "CARRY_ITEM").then(|| effect("BreakParticleEffect").unwrap_or_else(|| "impact-stomp-small".to_string())),
         }
     }
@@ -197,7 +216,7 @@ impl Ammo {
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let length = dx.hypot(dy).max(1e-3);
         let point = (from.0 + dx * t, from.1 + dy * t);
-        Blow { damage, point, head, way: (dx / length, dy / length), behind: 1.0, shield_damage: self.shield_damage, interrupts: true, fire: self.fire, pierces: false, godsbane: self.godsbane, glint: if self.classfile.contains("Zeus-bolt") { 1e6 } else { 1.0 } }
+        Blow { damage, point, head, way: (dx / length, dy / length), behind: 1.0, shield_damage: self.shield_damage, interrupts: true, fire: self.fire, pierces: false, godsbane: self.godsbane, glint: if self.classfile.contains("Zeus-bolt") { 1e6 } else { 1.0 }, din: Din { clash: self.clash.clone(), melee: false } }
     }
 
     /// Points du trajet à venir, tous les deux pas, pour montrer la visée.
@@ -260,6 +279,8 @@ enum State {
 }
 
 struct Shot {
+    /// Pour retrouver ce qu'on entend de lui.
+    serial: u32,
     launch: Launch,
     position: Vec2,
     velocity: Vec2,
@@ -295,6 +316,26 @@ pub struct Shots {
     pub smashed: Vec<(String, Vec2)>,
 }
 
+impl Ammo {
+    /// Il se plante dans le décor.
+    fn sticks(&self, at: Vec2) {
+        noise::first(vec![format!("Phys{}_WallStick", self.clash), format!("Phys{}_WallProjectileStick", self.clash), self.thud.to_string()], at);
+    }
+
+    /// Il rebondit.
+    fn bounces(&self, normal: Vec2, speed: f32, at: Vec2) {
+        let name = |end: &str| format!("Phys{}_{end}", self.clash);
+        let mut names = vec![name("WallBounce_Soft"), name("WallBounce"), if speed > 20.0 { "Debris_Medium" } else { "Debris_Light" }.to_string()];
+        if speed > 20.0 {
+            names.insert(0, name("WallBounce_Hard"));
+        }
+        if normal.1 < -0.75 {
+            names.insert(0, name("GroundHit"));
+        }
+        noise::first(names, at);
+    }
+}
+
 /// Premier solide rencontré de `a` à `b` : point (0 à 1) et normale.
 fn obstacle(solids: &[Solid], a: Vec2, b: Vec2) -> Option<(usize, f32, Vec2)> {
     let hits = solids.iter().enumerate().filter(|(_, s)| s.opaque());
@@ -312,12 +353,12 @@ impl Shots {
         let armed = launch.ammo.trap.is_some();
         // Un piège se pose à plat.
         let rotation = if armed { 0.0 } else { y.atan2(x) + std::f32::consts::FRAC_PI_2 };
-        self.list.push(Shot { position: launch.from, velocity: (x, y), rotation, state: State::Flying, age: 0.0, until, armed, id: None, hit: None, wait: 0.0, launch });
+        self.list.push(Shot { position: launch.from, velocity: (x, y), rotation, state: State::Flying, age: 0.0, until, armed, id: None, hit: None, serial: noise::throat(), wait: 0.0, launch });
     }
 
     /// Un piège déjà tendu : du niveau (`id`), ou laissé par le joueur.
     pub fn set(&mut self, launch: Launch, rotation: f32, id: Option<i32>) {
-        self.list.push(Shot { position: launch.from, velocity: (0.0, 0.0), rotation, state: State::Flying, age: 0.0, until: f32::MAX, armed: true, id, hit: None, wait: 0.0, launch });
+        self.list.push(Shot { position: launch.from, velocity: (0.0, 0.0), rotation, state: State::Flying, age: 0.0, until: f32::MAX, armed: true, id, hit: None, serial: noise::throat(), wait: 0.0, launch });
     }
 
     /// Brise en vol ce qui passe à moins de `range` de `at` ; vrai s'il y avait de quoi.
@@ -342,7 +383,7 @@ impl Shots {
         if matches!(launch.ammo.trap, Some(Trap::Mine { .. })) {
             (launch.ammo.trap, launch.ammo.on_impact) = (None, true);
         }
-        self.list.push(Shot { position: launch.from, velocity: (0.0, 1.0), rotation: 0.0, state: State::Flying, age: 0.0, until: f32::MAX, armed: false, id: None, hit: None, wait: 0.7, launch });
+        self.list.push(Shot { position: launch.from, velocity: (0.0, 1.0), rotation: 0.0, state: State::Flying, age: 0.0, until: f32::MAX, armed: false, id: None, hit: None, serial: noise::throat(), wait: 0.7, launch });
     }
 
     /// Une arme qui touche des mâchoires les referme (WeaponHitBody) ; vrai si c'est le cas.
@@ -396,6 +437,14 @@ impl Shots {
                 self.cues.extend(cue);
             }
             let ammo = &shot.launch.ammo;
+            let key = (1 << 40) + u64::from(shot.serial);
+            if matches!(shot.state, State::Flying) && !shot.armed && !ammo.hum.is_empty() {
+                let speed = shot.velocity.0.hypot(shot.velocity.1);
+                noise::push(Noise::Hold { key, bank: Bank::Effects, name: format!("Combat_Weapon_{}_ThrownLoop", ammo.hum), at: Some(shot.position), volume: 1.0, pitch: Some(speed), depth: noise::DEPTH });
+            }
+            if let Some(hiss) = ammo.hiss.as_ref().filter(|_| ammo.explosion.is_some() && (ammo.trap.is_none() || shot.until < f32::MAX)) {
+                noise::hold(key + (1 << 39), Bank::Effects, hiss, shot.position, 1.0);
+            }
             // Allumé : en vol, ou mine qui va sauter.
             if let Some(flame) = ammo.flame.as_ref().filter(|_| ammo.explosion.is_some() && (ammo.trap.is_none() || shot.until < f32::MAX)) {
                 self.cues.push(Cue { effect: flame.clone(), at: shot.position, age: Some(shot.age) });
@@ -410,6 +459,7 @@ impl Shots {
                 if let Some(e) = ammo.explosion {
                     blasts.push((e, shot.position, shot.launch.owner, shot.hit));
                     self.cues.push(Cue { effect: ammo.burst.clone(), at: shot.position, age: None });
+                    noise::cue(ammo.bang.as_deref().unwrap_or("Blast"), shot.position);
                     if let Some(id) = shot.id {
                         level.forget(id);
                     }
@@ -626,8 +676,12 @@ impl Shot {
                         self.rebound(normal, ammo.bounce);
                     }
                 } else if ammo.rolls() {
+                    if speed > 5.0 {
+                        ammo.bounces(normal, speed, point);
+                    }
                     self.rebound(normal, ammo.bounce);
                 } else if ammo.stick > 0.0 && speed > ammo.stick {
+                    ammo.sticks(point);
                     self.wear();
                     // La pointe entre dans le mur, même si l'arme tournait.
                     self.rotation = way.1.atan2(way.0) + std::f32::consts::FRAC_PI_2;
@@ -637,6 +691,9 @@ impl Shot {
                     // Couché le long du sol.
                     self.rotation = normal.1.atan2(normal.0) + std::f32::consts::PI;
                 } else {
+                    if speed > 5.0 {
+                        ammo.bounces(normal, speed, point);
+                    }
                     self.rebound(normal, ammo.bounce);
                     if ammo.vanishes {
                         self.until = self.age + 0.05;
@@ -689,7 +746,7 @@ mod tests {
     use crate::physics::Kind;
 
     fn arrow() -> Ammo {
-        Ammo {
+        Ammo { clash: String::new(), thud: "", hum: String::new(), bang: None, hiss: None,
             classfile: String::new(), speed: 200.0, damage: 12.0, slow: 50.0, fast: 200.0, stick: 30.0, bounce: 0.3, spins: false, damping: 1.0, floats: false, forced: false, keeps: false, godsbane: false,
             length: 2.5, punch: 1.0, shield_damage: 1.0, fire: false, vanishes: false, number: 1, explosion: None, on_impact: false, after_hit: None, spawns: None, trap: None,
             closed: None, height: 1.0, burst: String::new(), bite: None, flame: None, lit_in_hand: false, shatters: None,
@@ -714,7 +771,7 @@ mod tests {
     #[test]
     fn mur_qui_abrite_du_souffle() {
         let blast = Explosion { size: 13.0, damage: 35.0, force: 15.0, fire: false, spares: false, boats: false, godsbane: false, fuse: 2.0 };
-        let wall = Solid { shape: Polygon::rectangle((3.0, 0.0), (1.0, 10.0), 0.0).unwrap(), kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false };
+        let wall = Solid { shape: Polygon::rectangle((3.0, 0.0), (1.0, 10.0), 0.0).unwrap(), kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false, surface: Default::default() };
         let hurt = |solids: &[Solid]| combat::blown(blast, (0.0, 0.0), (6.5, 0.0), solids, false).map(|(b, _)| b.damage);
         assert!((hurt(&[]).unwrap() - 35.0).abs() < 0.01);
         assert!(hurt(&[wall]).is_none());

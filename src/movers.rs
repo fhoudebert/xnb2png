@@ -36,6 +36,8 @@ const FLOOR: f32 = 4.0;
 
 #[derive(Clone, Debug)]
 pub struct Rig {
+    /// Il grondait au pas précédent.
+    pub roared: bool,
     pub id: i32,
     pub tag: Option<String>,
     pub motion: Motion,
@@ -70,7 +72,7 @@ fn linked(stops: &[Stop], id: i32) -> Option<usize> {
 
 impl Rig {
     pub fn new(id: i32, tag: Option<String>, motion: Motion, on: bool, at: Vec2, angle: f32, speed: f32) -> Rig {
-        Rig { id, tag, motion, on, sealed: false, speed, start: (at, angle, on), at, angle, here: None, goal: None, velocity: 0.0, time: 0.0, shown: (at, angle) }
+        Rig { roared: false, id, tag, motion, on, sealed: false, speed, start: (at, angle, on), at, angle, here: None, goal: None, velocity: 0.0, time: 0.0, shown: (at, angle) }
     }
 
     /// Un pas de 1/60 s. `player` : sa position, qu'un monte-charge lointain rejoint.
@@ -144,6 +146,11 @@ impl Rig {
         let below = Some(here).filter(|_| y > self.at.1 + FLOOR).or_else(|| links().find(|&l| stops[l].at.1 > self.at.1 + FLOOR && stops[l].at.1 > y));
         let above = || Some(here).filter(|_| y < self.at.1 - FLOOR).or_else(|| links().find(|&l| stops[l].at.1 < self.at.1 - FLOOR && stops[l].at.1 < y));
         below.map(|l| (l, true)).or_else(|| above().map(|l| (l, false)))
+    }
+
+    /// Monte-charge : assez vite pour qu'on l'entende.
+    pub fn rumbles(&self) -> bool {
+        self.velocity.abs() > 1.0
     }
 
     /// Un anneau prend l'angle de la roue qu'il représente, au lieu de tourner seul.

@@ -13,6 +13,8 @@ pub struct Line {
     /// CharacterID : 0 celui qui parle, 1 le joueur, 2 et plus ses compagnons (OtherCharacterIDs).
     pub who: usize,
     pub text: String,
+    /// SoundSource, sinon le nom du fichier et celui de la réplique : repères possibles dans la banque des voix.
+    pub sounds: Vec<String>,
     /// Durée fixée, en secondes ; 0 : selon la longueur du texte.
     pub duration: f32,
     /// Geste, sa première image, puis celui qui le prolonge.
@@ -95,11 +97,11 @@ fn parse(body: &[u8]) -> io::Result<Dialogue> {
         string(r)?;
         let who = count(r)?;
         let text = string(r)?;
-        string(r)?; // SoundSource
+        let sound = string(r)?;
         let duration = (r.i64()? as f64 / 1e7) as f32;
         let (animation, command, start, then) = (string(r)?, string(r)?, count(r)?, string(r)?);
         let (_transition, speed) = (r.f64()?, r.f64()? as f32);
-        Ok(Line { who, text, duration, animation, start, then, speed, command })
+        Ok(Line { who, sounds: vec![sound], text, duration, animation, start, then, speed, command })
     })?;
     let branches = table(&mut r, |r| {
         string(r)?;
@@ -130,7 +132,13 @@ pub fn folder(content: &Path) -> Option<PathBuf> {
 pub fn load(folder: &Path, name: &str) -> Option<Dialogue> {
     let path = find(folder, &format!("{name}.xnb"))?;
     let data = fs::read(&path).ok()?;
-    read(&data).map_err(|e| eprintln!("{} : {e}", path.display())).ok()
+    let mut dialogue = read(&data).map_err(|e| eprintln!("{} : {e}", path.display())).ok()?;
+    let file = path.file_stem()?.to_string_lossy();
+    for (key, line) in &mut dialogue.lines {
+        line.sounds.retain(|s| !s.is_empty());
+        line.sounds.extend([format!("{file}-{key}"), format!("{file}_{key}"), format!("{file}-{key}").to_lowercase(), format!("{file}_{key}").to_lowercase()]);
+    }
+    Some(dialogue)
 }
 
 impl Dialogue {
@@ -168,6 +176,10 @@ pub struct Chat {
     pub chosen: usize,
     /// Mots que répliques et choix déclenchent (commande « trigger »).
     pub words: Vec<String>,
+    /// Une réplique vient de commencer.
+    pub fresh: bool,
+    /// Sa voix dure encore : on attend qu'elle finisse.
+    pub voiced: bool,
 }
 
 impl Chat {
@@ -179,7 +191,7 @@ impl Chat {
         let known = |name: &&str| dialogue.branches.contains_key(*name);
         let first = drawn.map(String::as_str).or(start.filter(known)).or(Some(dialogue.start.as_str()).filter(known)).or(names.first().map(|n| n.as_str()));
         let first = first.unwrap_or_default().to_string();
-        let mut chat = Chat { dialogue, lines: vec![], at: 0, time: 0.0, hub: String::new(), state: State::Over, choices: vec![], chosen: 0, words: vec![] };
+        let mut chat = Chat { dialogue, lines: vec![], at: 0, time: 0.0, hub: String::new(), state: State::Over, choices: vec![], chosen: 0, words: vec![], fresh: false, voiced: false };
         chat.follow(first);
         chat
     }
@@ -194,7 +206,7 @@ impl Chat {
             self.lines = branch.lines.iter().filter_map(|l| self.dialogue.lines.get(l)).cloned().collect();
             (self.hub, self.at, self.time) = (branch.hub.clone(), 0, 0.0);
             if !self.lines.is_empty() {
-                self.state = State::Speaking;
+                (self.state, self.fresh) = (State::Speaking, true);
                 self.words.extend(trigger(&self.lines[0].command));
                 return;
             }
@@ -245,7 +257,7 @@ impl Chat {
         self.time += dt;
         let line = &self.lines[self.at];
         let total = if line.duration > 0.0 { line.duration } else { Self::writing(line) + 1.0 + line.text.len() as f32 * 0.025 };
-        if self.time > total {
+        if self.time > total && !self.voiced {
             self.turn_page();
         }
     }
@@ -253,6 +265,7 @@ impl Chat {
     fn turn_page(&mut self) {
         (self.at, self.time) = (self.at + 1, 0.0);
         if let Some(line) = self.lines.get(self.at) {
+            self.fresh = true;
             self.words.extend(trigger(&line.command));
         } else if let Some(next) = self.branch_off() {
             self.follow(next);
@@ -340,7 +353,7 @@ mod tests {
     use super::*;
 
     fn line(text: &str, command: &str) -> Line {
-        Line { who: 0, text: text.into(), duration: 0.0, animation: "a".into(), start: 0, then: "b".into(), speed: 0.8, command: command.into() }
+        Line { who: 0, sounds: vec![], text: text.into(), duration: 0.0, animation: "a".into(), start: 0, then: "b".into(), speed: 0.8, command: command.into() }
     }
 
     fn sample() -> Dialogue {

@@ -14,6 +14,7 @@
 mod gpu;
 
 use gpu::Gpu;
+use sdl3::audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream};
 use sdl3::event::Event;
 use sdl3::keyboard::{Keycode, Mod, Scancode};
 use sdl3::mouse::MouseButton;
@@ -37,6 +38,7 @@ use xnb2png::level::{self, Camera, Level, Signal};
 use xnb2png::loot::{Dice, Gain, Loot, Spill};
 use xnb2png::memory::Memory;
 use xnb2png::movers::Motion;
+use xnb2png::noise::{self, Bank, Noise, Throat};
 use xnb2png::particles::Particles;
 use xnb2png::water;
 use xnb2png::physics::{Vec2, STEP};
@@ -45,6 +47,7 @@ use xnb2png::scene::{Mode, Vertex};
 use xnb2png::sentry;
 use xnb2png::shots::{Launch, Owner, Shots};
 use xnb2png::skin::Skin;
+use xnb2png::sound;
 use xnb2png::story::{Cue, Deed, Saga, Story, Talk};
 use xnb2png::trade::{self, Line, Catalog, Desk, Offer, Panel};
 use xnb2png::traps;
@@ -89,6 +92,8 @@ struct Shop {
 
 /// Un dialogue en cours.
 struct Talking {
+    /// La gorge de celui qui parle.
+    throat: u32,
     who: i32,
     talk: Talk,
     chat: Chat,
@@ -199,6 +204,10 @@ struct Scene {
     slow: f32,
     /// Camera.TargetZoom.
     zoom: f32,
+    /// Tirages des bruits du décor, à part : le reste du jeu n'en dépend pas.
+    whim: Dice,
+    /// Celui à qui l'on parle n'a pas fini sa phrase.
+    voiced: bool,
     /// L'inventaire a changé : il faut se rééquiper.
     redress: bool,
     /// Depuis quand l'eau empoisonnée le tient, et quand elle blessera de nouveau.
@@ -290,7 +299,7 @@ impl Scene {
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
         let tide = if level.compass.is_some() { sea::charts(content, name, keep, &mut level.textures) } else { Default::default() };
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), slow: 1.0, zoom: 1.0, redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), slow: 1.0, zoom: 1.0, voiced: false, whim: Dice::new(seed ^ 1), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -344,6 +353,7 @@ impl Scene {
         let flame = play.lamp().map(|(at, range)| (at, range * (1.0 + 0.04 * (play.fighter.time * 17.0).sin())));
         if let Some((at, _)) = flame {
             self.particles.trigger("fire-lamp", at, Some(play.fighter.time));
+            noise::hold(3 << 40, Bank::Effects, "Torch_Loop_Medium", at, 1.0);
         }
         self.level.lantern(flame);
         let player = play.fighter.burning().map(|left| (play.body.position, left));
@@ -848,7 +858,7 @@ impl Scene {
             return self.story.close_talk(saga, talk, who);
         };
         let chat = Chat::new(text, talk.start.as_deref(), talk.random.then(|| seed() as usize >> 8));
-        self.talking = Some(Talking { who, talk: talk.clone(), chat, speaker: who, trading: false, pause: talk.pause });
+        self.talking = Some(Talking { who, talk: talk.clone(), chat, speaker: who, trading: false, pause: talk.pause, throat: 0 });
     }
 
     /// Un pas de dialogue (AIDialog.DialogueUpdate).
@@ -864,6 +874,7 @@ impl Scene {
             crowd.gesture(now.speaker, None, None);
             return;
         }
+        now.chat.voiced = self.voiced;
         now.chat.step(STEP);
         for word in now.chat.words.drain(..) {
             self.story.add(&mut keep.saga, &word);
@@ -878,6 +889,14 @@ impl Scene {
         if speaker != now.speaker {
             crowd.gesture(now.speaker, None, None);
             now.speaker = speaker;
+        }
+        if std::mem::take(&mut now.chat.fresh) {
+            noise::push(Noise::Hush(now.throat));
+            now.throat = crowd.throat(speaker).unwrap_or(0);
+            if let (Some(line), Some((_, at, _))) = (now.chat.line(), crowd.face(speaker)) {
+                noise::push(Noise::Cue { bank: Bank::Voices, names: line.sounds.clone(), at: Some(at), throat: Some(Throat { id: now.throat, polite: false }) });
+                self.voiced = false;
+            }
         }
         let gesture = now.chat.gesture(|name| crowd.length(speaker, name)).map(str::to_string);
         crowd.gesture(speaker, gesture.as_deref(), Some(play.body.position).filter(|_| !now.talk.aloof));
@@ -938,6 +957,7 @@ impl Scene {
                 }
                 Deed::Yield(classfile) => keep.bag.remove(classfile, 1),
                 Deed::Say(text) => self.announce(text),
+                Deed::Ring(name) => noise::flat(&name),
                 Deed::Save => self.autosave = true,
             }
         }
@@ -1268,20 +1288,27 @@ fn pick_up(scene: &mut Scene, position: (f32, f32), size: (f32, f32), bag: &mut 
             let (name, gain, strength) = scene.loot.take(units(position), size, bag)?;
             // Une arme laissée là garde son usure.
             if let (Gain::Ware(ware, 1), Some(strength)) = (&gain, strength) {
+                chime(ware, units(position));
                 bag.take_back(ware.clone(), strength);
                 return Some(Action::Taken(name, ware.tab));
             }
             if let Gain::Ware(ware, _) = &gain {
+                chime(ware, units(position));
                 scene.picked.push((None, ware.classfile.clone()));
             }
             return Some(taken(name, gain, bag));
         };
+        chime(&ware, units(position));
         let (name, tab) = (ware.name.clone(), ware.tab);
         bag.take_back(ware, strength);
         return Some(Action::Taken(name, tab));
     };
     scene.picked.push((Some(item.id), xnb2png::inventory::path(&item.classfile)));
-    Some(taken(item.name, wares.get(&item.classfile)?.clone(), bag))
+    let gain = wares.get(&item.classfile)?.clone();
+    if let Gain::Ware(ware, _) = &gain {
+        chime(ware, units(position));
+    }
+    Some(taken(item.name, gain, bag))
 }
 
 fn taken(name: String, gain: Gain, bag: &mut Inventory) -> Action {
@@ -1295,16 +1322,31 @@ fn taken(name: String, gain: Gain, bag: &mut Inventory) -> Action {
     }
 }
 
+/// Ce qu'on entend en prenant cet objet.
+fn chime(ware: &Ware, at: Vec2) {
+    if ware.chime.starts_with("UI_") { noise::flat(&ware.chime) } else { noise::cue(ware.chime.as_str(), at) }
+}
+
 /// Encaisse des pièces ou avale un repas.
 fn receive(play: &mut Play, keep: &mut Keep, fades: &mut Fades, gain: Gain) {
     match gain {
         Gain::Coins(n) => {
             keep.purse.coins += n;
             fades.coins = 5.0;
+            noise::cue(if n > 5 { "Pickup_BigMoney" } else { "Pickup_Money" }, play.body.position);
         }
-        Gain::Meal(heal) => play.fighter.health = (play.fighter.health + heal).min(play.fighter.max_health.max(play.fighter.health)),
-        Gain::Mend(n) => play.fighter.armor += n,
-        Gain::Ware(ware, count) => keep.bag.add(ware, count),
+        Gain::Meal(heal) => {
+            play.fighter.health = (play.fighter.health + heal).min(play.fighter.max_health.max(play.fighter.health));
+            noise::cue("Pickup_health", play.body.position);
+        }
+        Gain::Mend(n) => {
+            play.fighter.armor += n;
+            noise::cue("Pickup_ArmorCloth", play.body.position);
+        }
+        Gain::Ware(ware, count) => {
+            chime(&ware, play.body.position);
+            keep.bag.add(ware, count);
+        }
     }
 }
 
@@ -1326,6 +1368,9 @@ fn use_item(scene: &mut Scene, play: &mut Play, bag: &mut Inventory) -> bool {
         false
     };
     if used {
+        if let Some(sip) = &ware.sip {
+            noise::cue(sip.as_str(), play.body.position);
+        }
         bag.remove(&ware.classfile, 1);
     }
     used
@@ -1440,7 +1485,7 @@ fn open_wardrobe(content: &Path, scene: &mut Scene, keep: &Keep) {
 /// LockboxInteract : crochète s'il le faut, puis montre ce que contient le coffre.
 fn open_chest(content: &Path, scene: &mut Scene, keep: &mut Keep, i: usize) {
     let (id, lock) = (scene.level.chests[i].id(), scene.level.chests[i].lock.clone());
-    if !lock.open() && !undo(scene, keep, id, &lock) {
+    if !lock.open() && !undo(scene, keep, id, &lock, units(scene.level.chests[i].position)) {
         return;
     }
     let names = scene.level.chests[i].contents.clone().unwrap_or_else(|| {
@@ -1463,6 +1508,7 @@ fn open_chest(content: &Path, scene: &mut Scene, keep: &mut Keep, i: usize) {
         return scene.give_back(content, keep);
     }
     store(scene, i, &offers);
+    noise::cue("FX_ChestOpen", units(scene.level.chests[i].position));
     if offers.is_empty() {
         scene.say("Empty");
     } else {
@@ -1482,7 +1528,13 @@ fn store(scene: &mut Scene, i: usize, offers: &[Offer]) {
 
 /// AttemptUnseal et AttemptLockpick, sans l'attente : lève le sceau avec sa clé, ou crochète la
 /// serrure. Faux s'il manque de quoi le faire.
-fn undo(scene: &mut Scene, keep: &mut Keep, id: i32, lock: &Lock) -> bool {
+fn undo(scene: &mut Scene, keep: &mut Keep, id: i32, lock: &Lock, at: Vec2) -> bool {
+    let done = unlock(scene, keep, id, lock);
+    noise::cue(if done { "FX_Door_Unlock" } else { "FX_Door_OpenFail" }, at);
+    done
+}
+
+fn unlock(scene: &mut Scene, keep: &mut Keep, id: i32, lock: &Lock) -> bool {
     let (classfile, name) = if lock.sealed {
         let Some(tag) = &lock.key else {
             scene.say("Door is sealed");
@@ -1513,7 +1565,10 @@ fn press(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fa
     let Some(mut panel) = scene.panel.take() else { return false };
     let mut reload = false;
     match press {
-        Press::Step(by) => panel.step(by),
+        Press::Step(by) => {
+            panel.step(by);
+            noise::flat("UI_Menu_Change");
+        }
         Press::Point(row) => panel.select(row),
         Press::Swap => {
             let other = match panel.desk {
@@ -1529,6 +1584,7 @@ fn press(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fa
             }
         }
         Press::Close => {
+            noise::flat("UI_Menu_Back");
             // NeededItems : ces cadeaux ne se refusent pas.
             let needed = panel.desk == Desk::Gift && scene.talking.as_ref().is_some_and(|t| t.talk.needed);
             while needed && !panel.offers.is_empty() {
@@ -1544,6 +1600,15 @@ fn press(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fa
             let chosen = panel.offers.get(panel.at).map(|o| o.classfile.clone());
             if let Some(deal) = panel.choose(&scene.catalog, &mut keep.bag, &mut keep.purse) {
                 scene.say(&deal.text);
+                let skill = scene.shops.get(panel.owner).is_some_and(|s| s.teaches.is_some());
+                noise::flat(match panel.desk {
+                    _ if !deal.done => "unavailable",
+                    Desk::Craft => "FX_Craft",
+                    Desk::Sell => "Pickup_BigMoney",
+                    Desk::Buy if skill => "FX_WeaponTraining",
+                    Desk::Buy => "FX_BuyItem_01",
+                    _ => "Item_Small_Pickup",
+                });
                 if deal.done {
                     let teaches = scene.shops.get(panel.owner).and_then(|s| s.teaches);
                     match (panel.desk, teaches) {
@@ -1610,7 +1675,10 @@ fn reply(scene: &mut Scene, reply: Reply) {
             now.chat.press();
         }
         Reply::Pick(_) => {}
-        Reply::Skip => now.chat.skip(),
+        Reply::Skip => {
+            noise::push(Noise::Hush(now.throat));
+            now.chat.skip();
+        }
     }
 }
 
@@ -1658,6 +1726,7 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
     let quakes = crowd.as_deref_mut().map_or_else(Vec::new, |c| std::mem::take(&mut c.quakes));
     for (blast, at, who, effect) in quakes {
         scene.particles.trigger(&effect, at, None);
+        noise::cue(if effect.contains("lightning") { "BlastElectric" } else if effect.contains("explosion") { "Blast" } else { "Combat_QuakeHammer" }, at);
         if blast.boats {
             // ExplodeBoatsOnly : la lame soulève le navire et l'écarte.
             if let Some((boat, to)) = scene.level.ship() {
@@ -1675,6 +1744,7 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         if let Some(crowd) = crowd.as_deref_mut() {
             if crowd.deploy(&class, at, play.facing_left(), &scene.level.solids) {
                 scene.particles.trigger("dust-spawn", at, None);
+                noise::cue("FX_PlaceMechanism", at);
             }
         }
     }
@@ -1736,6 +1806,50 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
     false
 }
 
+/// Ce qui s'entend à la fin de ce pas.
+fn listen(desk: &mut Option<sound::Desk>, scene: &mut Scene, play: &Play) {
+    // En dialogue, on écoute depuis la caméra.
+    let (x, y) = scene.center(play.position());
+    let ear = if scene.listening() { (x / level::UNIT, y / level::UNIT) } else { play.body.position };
+    scene.level.murmur(ear, &mut scene.whim);
+    let mut noises = noise::drain();
+    let Some(desk) = desk else { return };
+    // Engine.PlaySound : rien pendant la première seconde d'un niveau, sauf l'interface.
+    if scene.since < 1.0 {
+        noises.retain(|n| !matches!(n, Noise::Cue { at: Some(_), bank, .. } if *bank != Bank::Voices));
+    }
+    let paused = scene.panel.as_ref().is_some_and(|p| matches!(p.desk, trade::Desk::Craft | trade::Desk::Wear | trade::Desk::Journal));
+    desk.step(noises, ear, play.under_water(), if paused { 0.0 } else { 1.0 - scene.shade });
+    scene.voiced = scene.talking.as_ref().is_some_and(|t| desk.speaks(t.throat));
+}
+
+/// Un pas de son.
+fn record(desk: &sound::Desk) -> Vec<f32> {
+    let mut out = vec![0.0; sound::FRAME * 2];
+    desk.mixer().lock().unwrap_or_else(std::sync::PoisonError::into_inner).render(&mut out);
+    out
+}
+
+/// Fichier WAV, 16 bits, stéréo.
+fn save_tape(path: &Path, tape: &[f32]) -> std::io::Result<()> {
+    let (size, rate) = (tape.len() as u32 * 2, sound::RATE as u32);
+    let mut out = [b"RIFF".as_slice(), &(size + 36).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &[1, 0, 2, 0], &rate.to_le_bytes(), &(rate * 4).to_le_bytes(), &[4, 0, 16, 0], b"data", &size.to_le_bytes()].concat();
+    out.extend(tape.iter().flat_map(|s| ((s * 32767.0) as i16).to_le_bytes()));
+    fs::write(path, out)
+}
+
+/// Le fil du son : SDL le réveille quand il lui faut des échantillons.
+struct Speaker(std::sync::Arc<std::sync::Mutex<sound::Mixer>>, Vec<f32>);
+
+impl AudioCallback<f32> for Speaker {
+    fn callback(&mut self, stream: &mut AudioStream, requested: i32) {
+        self.1.resize(requested.max(0) as usize / 2 * 2, 0.0);
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).render(&mut self.1);
+        // Sans sortie, autant se taire.
+        _ = stream.put_data_f32(&self.1);
+    }
+}
+
 /// Donne au joueur ce que l'inventaire désigne.
 fn dress(content: &Path, scene: &mut Scene, play: &mut Play, bag: &Inventory) -> bool {
     let changed = scene.equip(content, bag);
@@ -1761,6 +1875,10 @@ fn cycle(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fa
         keep.bag.remove(&dropped, 1);
         scene.loot.spill(&Spill { at: play.body.position, always: vec![dropped], ..Spill::default() }, &keep.bag);
     }
+    noise::cue("UI_MenuWeapon_Change", play.body.position);
+    if tab != Tab::Shield {
+        noise::cue(keep.bag.weapon().ware.draw.as_str(), play.body.position);
+    }
     dress(content, scene, play, &keep.bag)
 }
 
@@ -1769,12 +1887,14 @@ fn drink(play: &mut Play, bag: &mut Inventory) {
     if bag.nectar().is_none() || play.fighter.health >= play.fighter.max_health {
         let kit = bag.stacks.iter().position(|s| s.ware.mend > 0.0);
         if let Some(i) = kit.filter(|&i| mend(play, bag.stacks[i].ware.mend)) {
+            bag.stacks[i].ware.sip.iter().for_each(|s| noise::cue(s.as_str(), play.body.position));
             bag.spend(i);
         }
         return;
     }
     if let Some((i, heal)) = bag.nectar() {
         if play.fighter.drink(heal) {
+            bag.stacks[i].ware.sip.iter().for_each(|s| noise::cue(s.as_str(), play.body.position));
             bag.spend(i);
         }
     }
@@ -1802,7 +1922,7 @@ fn interact(content: &Path, scene: &mut Scene, play: &mut Play, mut crowd: Optio
             scene.whisper(&mut keep.saga, id);
             return Action::None;
         }
-        undo(scene, keep, id, &lock);
+        undo(scene, keep, id, &lock, units(position));
         return Action::None;
     }
     if let Some(action) = pick_up(scene, position, size, &mut keep.bag) {
@@ -1859,7 +1979,7 @@ fn interact(content: &Path, scene: &mut Scene, play: &mut Play, mut crowd: Optio
     let portal = &level.portals[i];
     if !portal.lock.open() {
         let (id, lock) = (portal.id, portal.lock.clone());
-        undo(scene, keep, id, &lock);
+        undo(scene, keep, id, &lock, units(position));
         return Action::None;
     }
     let id = portal.id;
@@ -1867,10 +1987,14 @@ fn interact(content: &Path, scene: &mut Scene, play: &mut Play, mut crowd: Optio
     let level = &scene.level;
     let portal = &level.portals[i];
     match &portal.leads {
-        Leads::Level(to) => Action::Travel { to: to.clone(), door: portal.door_id.clone() },
+        Leads::Level(to) => {
+            level.creak(i).into_iter().for_each(noise::flat);
+            Action::Travel { to: to.clone(), door: portal.door_id.clone() }
+        }
         Leads::Here => {
             let other = level.portals.iter().enumerate().find(|(j, p)| *j != i && p.leads == Leads::Here && p.door_id == portal.door_id);
             if let Some((_, other)) = other {
+                noise::flat("FX_WarpZeus");
                 play.body.position = (other.position.0 / level::UNIT, other.position.1 / level::UNIT);
             }
             Action::None
@@ -1899,6 +2023,9 @@ struct Options {
     shelf: Option<Shelf>,
     /// --continue : la partie à reprendre.
     resume: Option<Save>,
+    /// --sound <fichier.wav> : enregistre le son d'un script. --mute : sans son.
+    sound: Option<PathBuf>,
+    mute: bool,
 }
 
 /// Ce qui suit le niveau en cours.
@@ -1922,6 +2049,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
         (i + 1 < args.len()).then(|| args.drain(i..i + 2).nth(1)).flatten()
     };
     let saves = value("--saves").map(|d| Shelf::new(PathBuf::from(d)));
+    let sound = value("--sound").map(PathBuf::from);
     let (capture, script) = (value("--capture").map(PathBuf::from), value("--script"));
     let at = value("--at").and_then(|v| v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))));
     let carried: Vec<String> = [value("--weapon"), value("--shield")].into_iter().flatten().collect();
@@ -1937,6 +2065,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
     }
     let mut take = |flag: &str| args.iter().position(|a| a == flag).map(|i| args.remove(i)).is_some();
     let resuming = take("--continue");
+    let mute = take("--mute");
     let (collisions, playing) = (take("--collisions"), take("--play") || resuming);
     let lights = !take("--no-light");
     let at_player = take("--player") || playing;
@@ -1976,7 +2105,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
             _ => eprintln!("{item} ne se porte pas"),
         }
     }
-    Ok(Options { content, name: name.clone(), capture, collisions, at_player, playing, script, keep, hostile, at, lights, shelf, resume })
+    Ok(Options { sound, mute, content, name: name.clone(), capture, collisions, at_player, playing, script, keep, hostile, at, lights, shelf, resume })
 }
 
 /// La première scène : la partie à reprendre, ou le niveau demandé.
@@ -2061,6 +2190,10 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
     let mut keep = options.keep.clone();
     let mut fades = Fades::default();
     let content = &options.content;
+    // --sound : ce qu'on aurait entendu, dans un fichier.
+    let mut desk = options.sound.as_ref().map(|_| sound::Desk::load(content, dialogue::folder(content).as_deref(), SCRIPT_SEED));
+    desk.iter_mut().for_each(|d| d.log = Some(vec![]));
+    let mut tape: Vec<f32> = vec![];
     let mut crouched = options.resume.as_ref().is_some_and(|s| s.crouched);
     loop {
         let size = body_size(&scene);
@@ -2100,6 +2233,8 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                     hold: action.contains("throw") || action.contains("hold"),
                 };
                 advance(content, &mut scene, &mut play, crowd.as_mut(), &mut keep, &mut fades, input);
+                listen(&mut desk, &mut scene, &play);
+                tape.extend(desk.iter().flat_map(record));
                 spent += STEP / scene.slow;
                 if i == 0 {
                     match action {
@@ -2153,6 +2288,10 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                 "{part} -> x {:.2} y {:.2} sol {} mur {} santé {:.1} endurance {:.2} bouclier {:.1} pièces {} armure {:.1}/{}",
                 p.0, p.1, play.on_ground(), play.on_wall(), play.fighter.health, play.fighter.stamina, play.gear.guard.map_or(0.0, |g| g.strength), keep.purse.coins, play.fighter.armor, play.fighter.max_armor
             );
+            if let Some(desk) = &mut desk {
+                let (all, heard) = desk.count();
+                println!("  sons : {} ({heard} audibles sur {all})", desk.log.replace(vec![]).unwrap_or_default().join(", "));
+            }
             if travel.is_some() || loading.is_some() {
                 break;
             }
@@ -2166,7 +2305,11 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
             scene.conclude(crowd.as_mut(), &mut keep);
             keep.levels.extend([scene.remember(crowd.as_ref(), false)]);
             scene = Scene::load(content, &to, Some((&scene.name, &door)), &keep, SCRIPT_SEED)?;
+            desk.iter_mut().for_each(sound::Desk::clear);
             continue;
+        }
+        if let Some(path) = &options.sound {
+            save_tape(path, &tape)?;
         }
         let mut drawn = Vec::new();
         if let Some(crowd) = &crowd {
@@ -2266,11 +2409,22 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut lights = options.lights;
     // Le viseur remplace la flèche du système tant qu'on joue.
     sdl.mouse().show_cursor(!options.playing);
+    // Sans carte son, le jeu reste muet, et se joue quand même.
+    let mut desk = (options.playing && !options.mute).then(|| sound::Desk::load(content, dialogue::folder(content).as_deref(), seed()));
+    let spec = AudioSpec { freq: Some(sound::RATE as i32), channels: Some(2), format: Some(AudioFormat::f32_sys()) };
+    let speaker = desk.as_ref().and_then(|d| {
+        let open = sdl.audio().and_then(|a| a.open_playback_stream(&spec, Speaker(d.mixer(), vec![])));
+        open.map_err(|e| eprintln!("son : {e}")).ok()
+    });
+    if let Some(Err(e)) = speaker.as_ref().map(|s| s.resume()) {
+        eprintln!("son : {e}");
+    }
     // À droite de Tab : « Q » ou « A » selon le clavier.
     let shield_key = Keycode::from_scancode(Scancode::Q, Mod::empty(), false).map_or_else(|| "Q".to_string(), |k| k.name().to_uppercase());
 
     // Un tour de cette boucle par niveau visité.
     'level: loop {
+        desk.iter_mut().for_each(sound::Desk::clear);
         scene.show(&mut gpu);
         scene.shield_key.clone_from(&shield_key);
         let size = body_size(&scene);
@@ -2462,6 +2616,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                         hold: either(Scancode::J, Scancode::I) || buttons.left() || buttons.middle(),
                     };
                     reload |= advance(content, &mut scene, play, crowd.as_mut(), &mut keep, &mut fades, input);
+                    listen(&mut desk, &mut scene, play);
                 }
                 for geste in presses.drain(..) {
                     reload |= press(content, &mut scene, play, &mut keep, &mut fades, geste);

@@ -59,7 +59,7 @@ répliquent seulement. src/inventory.rs et src/hud.rs : ramassage, piles, barres
 
 Simplifié ou absent : chute par animation (death-quick) au lieu du corps articulé, pas de mise à terre ni de
 coup de bouclier (les potions autres que le nectar se ramassent mais ne servent pas), pas de
-butin, de particules ni de sons.
+butin ni de particules.
 
 ## Armes de jet
 src/shots.rs reprend CreateProjectile, CharacterObjectDamage et CauseExplosion : arcs, javelots, frondes, armes
@@ -112,7 +112,7 @@ Acropolis-Lemnos) tournent sans arrêt ; un bouclier les arrête. Les unes et le
 Une porte, un passage ou un coffre verrouillé s’ouvre avec un crochet, ou quand une explosion l’atteint. S’il est scellé, il
 faut sa clé (E la ramasse ; elle est consommée) ; certains personnages la lâchent à leur mort. Les sceaux sans clé
 dépendent de l’histoire, plus bas. `--item Consumables/lockpick01:3` et `--item Keys/armoury-key` en donnent au départ.
-Simplifié : on crochète et on descelle aussitôt, sans les secondes d’attente. Absents : éclats et sons des lames.
+Simplifié : on crochète et on descelle aussitôt, sans les secondes d’attente. Absents : éclats des lames.
 
 ## Sentinelles
 src/sentry.rs reprend Sentry.cs : au sol, aux murs ou au plafond, elles s’ouvrent quand le joueur est en vue, visent, chargent
@@ -135,7 +135,7 @@ Oiseaux et petites bêtes éclatent, chiens et cerfs s’effondrent ; tous lâch
 articulé. Le loup géant et la chimère attendent leur tour dans l’histoire ; ils
 n’ont que leurs crocs, sans souffle ni replis en cours de combat, et la chimère s’égare parfois d’un étage à l’autre.
 Poissons et hippocampes ne quittent pas l’eau ; le barracuda n’attaque que qui s’y trouve.
-Absents : proies que les loups chassent, sons.
+Absents : proies que les loups chassent.
 
 ## Montures
 E près d’un cheval libre ou d’un hippocampe lent le fait monter en selle, E à nouveau (presque à l’arrêt) l’en fait descendre.
@@ -196,7 +196,7 @@ demeure d’Hadès. Achéron : il faut tenir chaque balance jusqu’à ce que la
 recomposent (src/bones.rs) ; ils ne tombent pour de bon qu’une fois la porte ouverte. Cocyte : le levier lance la barque, les ombres
 nagent jusqu’aux cordes et montent à bord. Phlégéthon : le feu monte derrière le joueur. Léthé : les animaux des portes sont
 tirés au sort à chaque passage, et la bonne porte est celle qui manque au mur ; ce niveau est noir, la torche y sert. Chez Hadès,
-l’ombre d’Ophion puis Perséphone et ses graines. Absents : regards échangés pendant la dernière scène, sons.
+l’ombre d’Ophion puis Perséphone et ses graines. Absents : regards échangés pendant la dernière scène.
 
 ## Scénario de la forêt et d’Artémis
 src/bin/level/forest.rs reprend Forest.cs et ForestGrove.cs. Briser le vin des satyres les fait s’entretuer. Artémis
@@ -234,7 +234,7 @@ secoue le navire en frappant du pied, et appelle tritons et barracudas à mi-san
 Lui mort, la mer se retire et le navire s’échoue ; son symbole attend au-dessus du pont.
 Écarts : une coque traverse les quais ; le balancement est un peu amorti ; la pierre des séismes ne blesse pas en éclatant ;
 les cavaliers chargent et dépassent le joueur sans chercher leur chemin. Absents : caisses, tonneaux et provisions qui flottent pendant le combat, explosion du
-trident, sons de la mer, pouvoir du symbole (roulade en l’air).
+trident, pouvoir du symbole (roulade en l’air).
 À essayer : `level <Content> Sea-hub --play --at 125,-418`, `Sea-posideon --play --at 406,-84 --item Weapons/trident --item Weapons/javelin`,
 `Sea-Temple --play --at 294,-84`, `Sea-Quake --play --at 356,-806`, `Sea-HorseIsland --play --at 160,-190`,
 `Sea-B2-island --play --at 440,-590`.
@@ -243,7 +243,7 @@ trident, sons de la mer, pouvoir du symbole (roulade en l’air).
 src/bin/level/athena.rs reprend Athena.cs. La déesse parle, franchit trois portes qui se scellent derrière elle, et les roues du
 labyrinthe se mettent à tourner. Chaque porte demande une clé d’Athena-deception. Dans Athena-warfare, la première porte ne
 s’ouvre qu’avec un guerrier à ses côtés ; au bout, Athéna offre son égide et le joueur monte à l’Acropole.
-Écart : ses portes retombent sans attendre. Absents : sons.
+Écart : ses portes retombent sans attendre.
 À essayer : `level <Content> Athena --play --at 361,-360`, `Athena-deception --play --at 342,-294`,
 `Athena-warfare --play --at 160,-100 --item Weapons/rare-summon-avenger`, `Athena-warfare --play --at 905,-320`.
 
@@ -255,7 +255,7 @@ Au palais, Zeus est invulnérable, sauf dix secondes après qu’un éclair l’
 laisse alors un bouclier miroir, qui la renvoie vers le viseur et s’y brise. Zeus mort, la pluie cesse, Héra parle, la porte du fond
 mène aux portes de l’Olympe. Son symbole donne le foudre, qui se lance sans s’épuiser.
 Écarts : le veilleur vient au joueur au lieu d’être montré par une flèche ; ce qu’il porte tombe à terre au lieu de flotter.
-Absents : sons, Héra qui recule devant le combat, le grappin et la plume que donnent deux autres symboles.
+Absents : Héra qui recule devant le combat, le grappin et la plume que donnent deux autres symboles.
 À essayer : `level <Content> Zeus-hub --play --at 367,-113`, `Zeus-palace --play --at 300,-106 --item Weapons/xiphos-champion`.
 
 Avec lui viennent, pour tous les niveaux : le vol des gardes ailés (ActivePotions = FLY), sans leurs ailes ; les boucliers miroirs ;
@@ -269,7 +269,7 @@ une seconde sans commandes. Zeus garde son bouclier levé trois secondes après 
 Une partie est enregistrée avant le duel. À l’épilogue, marcher vers l’ouest jusqu’à l’argile, puis E.
 Le ralenti (World.SlowMo) passe par `Scene::slow` ; dans un `--script`, les durées restent en temps réel.
 Écarts : la fin se clôt sur « The End » au lieu de la vidéo du générique ; les deux géants s’écartent doucement au lieu de buter l’un
-contre l’autre ; l’interface montre le sac de l’homme et non les armes du géant. Absents : sons.
+contre l’autre ; l’interface montre le sac de l’homme et non les armes du géant.
 À essayer : `level <Content> village-zeus --play --at 650,-318`, `village-end --play`.
 
 ## Géants, statues et objets à porter
@@ -298,8 +298,23 @@ Des scénarios C#, seul ce qui touche aux mobiles est repris : les quatre levier
 d’Ares scellés après la mort de Diomède, et dans Athena-deception les sentinelles à abattre et le retour au dernier point
 sûr après une chute. À essayer : `level <Content> Ares --play --at 287,-166`, `Athena --play --at 351,-330`,
 `Athena-deception --play --at 344,-370`.
-Absents : sons. Les
+Les
 personnages autres que les sentinelles ne sont emmenés que par le sol qui les porte, et ne se servent pas des monte-charge.
+
+## Sons et voix
+src/xact.rs lit les banques XACT3 du jeu : réglages (.xgs), repères (.xsb) et ondes MS-ADPCM (.xwb). src/sound.rs les joue :
+variations tirées au sort, courbes de volume selon la distance, filtre sous l’eau, panoramique, puis mélange à 44 100 Hz dans un flux SDL.
+Il faut `Content/AudioCompiled` et, pour les dialogues, `Dialog/VoiceCompiled` ; sans eux, ou sans carte son, le jeu reste muet.
+On entend les coups, boucliers, cris, pas (pierre, herbe, eau peu profonde), sauts, traits, explosions, objets brisés, portes, leviers,
+monte-charge, torches, feux, l’ambiance des lieux et ce que les murs en étouffent (AMBIENTZONE), l’interface et les voix des dialogues.
+Une réplique attend la fin de sa voix.
+Les sons se demandent de partout par src/noise.rs, une file que la boucle du jeu vide à chaque pas.
+`--mute` joue sans son. Avec `--script`, `--sound fichier.wav` enregistre ce qu’on aurait entendu et liste les repères joués ;
+un « ? » marque un repère que le jeu demande aussi sans l’avoir.
+Écarts : volume général divisé par deux, pour ne pas saturer dans les mêlées ; les cris de blessé (Injured) restent muets, comme dans le jeu,
+qui les cherche sous un autre nom. Absents : musique (il manque Content/Music), paroles et petits bruits lancés au passage (Gestures),
+respirations, effets continus des fioles.
+À essayer : `level <Content> Agora --play`, `village-zeus --play --at 650,-318`, `Zeus-hub --play --at 367,-113`.
 
 ## Dialogues
 src/dialogue.rs lit les conversations du dossier `Dialog` du jeu (les .xnb de `Dialog/conversations`), à placer à côté de
@@ -310,7 +325,7 @@ E, Entrée, Espace ou un clic passent à la suite, Haut, Bas, 1 à 4 ou la souri
 répliques jusqu’au prochain choix. Les marchands saluent avant d’ouvrir leur étal ; Helios, Dionysos, Déméter et d’autres
 offrent leurs cadeaux. Les symboles des dieux vont au carnet (N), sans leurs pouvoirs.
 Écarts : DialoguePlayer (DLL absente) est réécrit, l’allure du texte est donc un choix ; un geste reprend toujours à sa
-première image. Absents : voix, amendes des gardes, conversations entre personnages,
+première image. Absents : amendes des gardes, conversations entre personnages,
 et ce que seuls les scénarios pas encore repris déclenchent.
 
 ## Mémoire des niveaux

@@ -2,10 +2,11 @@
 //! DamageHit et HitShield (CFunc.cs), ramenés au corps à corps entre humains.
 use crate::actors::Limb;
 use crate::anim::{Animation, Pose};
-use crate::character::Traits;
+use crate::character::{Skin, Timbre, Traits};
 use crate::level::UNIT;
+use crate::noise::{self, Bank, Noise, Throat};
 use crate::objects::Class;
-use crate::physics::{Kind, Polygon, Solid, Vec2, STEP};
+use crate::physics::{Kind, Polygon, Solid, Surface, Vec2, STEP};
 use crate::player::{Overlay, Player};
 use crate::inventory::{Lesson, Potion, Skill};
 use crate::scene::Frame;
@@ -71,6 +72,13 @@ pub struct Weapon {
     full_torso: bool,
     /// Visée de départ : une bombe se lance en cloche.
     loft: f32,
+    /// SoundClass et HitSoundClass : ce qu'elle fait entendre, en l'air et au choc.
+    sound: String,
+    pub clash: String,
+    /// HitEffect SOFT.
+    soft: bool,
+    /// CharacterAttackSound : le cri de qui s'en sert.
+    shout: Option<String>,
 }
 
 impl Weapon {
@@ -124,6 +132,10 @@ impl Weapon {
             ranged: matches!(class.text("WeaponAIType"), Some("THROW" | "CARRYITEM")),
             full_torso: class.flag("FullTorsoRotate"),
             loft: if class.number("ExplodeSize").is_some() { 0.45 } else { 0.03 },
+            sound: class.text("SoundClass").unwrap_or("").to_string(),
+            clash: class.text("HitSoundClass").unwrap_or("").to_string(),
+            soft: class.text("HitEffect") == Some("SOFT"),
+            shout: class.text("CharacterAttackSound").filter(|s| !s.is_empty()).map(str::to_string),
         }
     }
 }
@@ -159,6 +171,10 @@ impl Default for Weapon {
             ranged: false,
             full_torso: false,
             loft: 0.0,
+            sound: String::new(),
+            clash: "Punch".to_string(),
+            soft: true,
+            shout: None,
         }
     }
 }
@@ -179,6 +195,11 @@ impl Cover {
             "LARGE" => Some(Cover::Large),
             _ => None,
         }
+    }
+
+    /// FX_ShieldHit.
+    fn ring(self) -> &'static str {
+        if self == Cover::Small { "FX_ShieldHit_Wood" } else { "FX_ShieldHit_Metal" }
     }
 
     fn cone(self) -> f32 {
@@ -309,6 +330,14 @@ pub enum Outcome {
 
 pub struct Fighter<'a> {
     moves: Moves<'a>,
+    /// Où il est, pour ce qu'on entend de lui ; sa voix, et s'il a la tête sous l'eau.
+    pub at: Vec2,
+    pub throat: u32,
+    timbre: Timbre,
+    pub muffled: bool,
+    next_moan: f32,
+    /// KeyframeTrigger de ce pas : un pied qui se pose, un grognement...
+    pub stepped: Option<&'a str>,
     fearless: bool,
     overlay: Option<Overlay<'a>>,
     pub time: f32,
@@ -381,6 +410,12 @@ impl<'a> Fighter<'a> {
     pub fn new(moves: Moves<'a>, traits: &Traits) -> Self {
         Fighter {
             moves,
+            at: (0.0, 0.0),
+            throat: noise::throat(),
+            timbre: traits.timbre.clone(),
+            muffled: false,
+            next_moan: 0.0,
+            stepped: None,
             fearless: traits.fearless,
             overlay: None,
             time: 0.0,
@@ -434,6 +469,154 @@ impl<'a> Fighter<'a> {
 
     pub fn alive(&self) -> bool {
         self.death.is_none()
+    }
+
+    fn voice(&self, bank: Bank, name: String, polite: bool) {
+        noise::push(Noise::Cue { bank, names: vec![name], at: Some(self.at), throat: Some(Throat { id: self.throat, polite }) });
+    }
+
+    /// Engine.PlayCharacterSound. Le jeu prévoit des cris de blessé (Injured), mais cherche un nom que la banque n'a pas.
+    fn cry(&self, what: &str) {
+        if self.muffled {
+            return;
+        }
+        let Timbre { dialog, classes, .. } = &self.timbre;
+        if !dialog.is_empty() && !matches!(what, "Wake" | "Jump") {
+            if what.contains("Charge") || (dialog == "shade" && what != "Hurt") {
+                return;
+            }
+            let strikes = what.contains("Attack") || what.contains("Throw");
+            if strikes && dialog == "artemis" {
+                return;
+            }
+            let who = if dialog == "apollo-guard" && self.throat % 2 == 1 { "apollo-guard2" } else { dialog };
+            self.voice(Bank::Voices, format!("{who}-{}", if strikes { "Attack" } else { what }), false);
+        } else if let Some(class) = classes.get(self.throat as usize % classes.len().max(1)) {
+            self.voice(Bank::Vocals, format!("VO_Generic_{class}_{what}"), what != "Death");
+        }
+    }
+
+    /// Engine.PlayCombatSound.
+    fn swish(&self, arms: &Weapon, what: &str) {
+        noise::first(vec![format!("Combat_Weapon_{}_{what}", arms.sound), format!("Combat_Weapon_Generic_{what}")], self.at);
+    }
+
+    fn is(&self, name: &str) -> bool {
+        self.timbre.file.contains(name)
+    }
+
+    /// Il a mal : chaque espèce se plaint à sa façon.
+    fn moan(&mut self) {
+        let pain = if self.timbre.kind == "UNGULATE" { 5.0 } else { self.timbre.pain };
+        if self.next_moan > self.time {
+            return;
+        }
+        self.next_moan = self.time + pain;
+        match self.timbre.kind.as_str() {
+            "UNGULATE" if self.is("horse") => self.voice(Bank::Vocals, "VO_Horse_Neigh_07".into(), true),
+            "DOG" if self.is("direwolf") => self.voice(Bank::Vocals, "Creature_Direwolf_Growl".into(), true),
+            "DOG" if self.is("lion") => self.voice(Bank::Vocals, "Creature_Lion_Hurt".into(), true),
+            "DOG" if self.is("chimera") => self.voice(Bank::Vocals, "Creature_Chimera_Growl".into(), true),
+            "DOG" => self.voice(Bank::Effects, "Creature_Wolf_Hurt".into(), true),
+            _ => self.cry("Hurt"),
+        }
+    }
+
+    /// Son dernier cri, ou le fracas d'une sentinelle.
+    fn last_cry(&self) {
+        let (bank, name) = match self.timbre.kind.as_str() {
+            "SENTRY" => return noise::cue("FX_Sentry_Break", self.at),
+            "VERMIN" => (Bank::Effects, "Creature_Critter_DeathSqueak"),
+            "BIRD" if self.is("hawk") => (Bank::Effects, "Creature_Hawk_Death"),
+            "BIRD" => (Bank::Effects, "Creature_Bird_DeathChirp"),
+            "DOG" if self.is("lion") => (Bank::Vocals, "Creature_Lion_Death"),
+            "DOG" if self.is("chimera") => (Bank::Vocals, "Creature_Chimera_Death"),
+            "DOG" => (Bank::Effects, "Creature_Wolf_Death"),
+            _ if self.is("skeleton") => return noise::cue("Creature_Skeleton_BreakApart", self.at),
+            _ => return self.cry("Death"),
+        };
+        self.voice(bank, name.into(), false);
+    }
+
+    /// Il saute, d'un sol ou d'un mur.
+    pub fn leap(&self, from: Surface) {
+        noise::cue(
+            match from {
+                _ if self.is("horse") => "FS_Horse_Jump_01",
+                Surface::Grass => "FS_Grass_Jump",
+                Surface::Shallow => "FS_Shallows_Jump",
+                Surface::Hard => "Movement_FS_Generic_Jump",
+            },
+            self.at,
+        );
+        self.cry("Jump");
+    }
+
+    /// Il touche terre à cette vitesse.
+    pub fn land(&self, speed: f32, on: Surface) {
+        if speed > 25.0 && !self.muffled {
+            noise::cue(
+                match on {
+                    _ if self.is("horse") => "FS_Horse_Land",
+                    Surface::Grass => "FS_Grass_Land",
+                    Surface::Shallow => "FS_Shallows_Land",
+                    Surface::Hard => "Movement_FS_Generic_Land",
+                },
+                self.at,
+            );
+        }
+    }
+
+    /// CFunc.KeyframeTriggers : ce qu'une image de son animation fait entendre. `on` n'est cherché que s'il le faut.
+    pub fn tread(&mut self, on: impl FnOnce() -> Surface) {
+        let Some(what) = self.stepped.take() else { return };
+        let beast = |names: [&'static str; 3]| if self.is("chimera") { names[0] } else if self.is("lion") { names[1] } else { names[2] };
+        let name = match what {
+            "swim" => "FX_Swimming_Underwater",
+            "fall" => "Movement_Collapse",
+            "hang" => "FS_Overhang",
+            "giantwalk" | "giantrun" => if self.timbre.scale < 1.5 { "FS_Cyclops_Small" } else { "FS_Cyclops" },
+            "deerwalk" => if self.is("horse") { "FS_Horse_Walk" } else { "Creature_Deer_FS_Walk" },
+            "deerrun" => if self.is("horse") { "FS_Horse_Run" } else { "Creature_Deer_FS_Run" },
+            "critterrun" => "Creature_Critter_FS_Walk",
+            "spiderrun" => "Creature_Spider_Walk",
+            "hammer" | "hammerheal" => "FX_BlacksmithHammer",
+            "pestle" => "FX_Apothecary_PestleMortar",
+            "riprock" => "FX_GiantBoulder_PickUp",
+            "divine-explode" | "divinerise" => "FX_Magic_EvilSpell",
+            "goddeath" => return noise::flat("FX_GodDeath"),
+            "giant-torsodown" if self.timbre.scale >= 1.2 => "giant_knee_ground",
+            "giant-kneedown" if self.timbre.scale >= 1.2 => "giant_torso_ground",
+            "howl" => return self.voice(Bank::Vocals, beast(["Creature_Chimera_Intro", "Creature_Lion_Growl", "Creature_Direwolf_Growl"]).into(), true),
+            "lunge-attack" => return self.voice(Bank::Vocals, beast(["Creature_Chimera_Bite", "Creature_Lion_Bite", "Creature_Direwolf_Attack_NoBite"]).into(), true),
+            "wolfrun" | "wolfwalk" => {
+                let soft = self.is("chimera") || self.is("direwolf") || on() == Surface::Grass;
+                match (what == "wolfrun", soft) {
+                    (true, true) => "Creature_Wolf_Run",
+                    (true, false) => "FS_Dog_RunConcrete",
+                    (false, true) => "Creature_Wolf_Walk",
+                    (false, false) => "FS_Dog_WalkConcrete",
+                }
+            }
+            "run" | "run-back" | "walk" | "climb" => {
+                let ground = match on() {
+                    Surface::Grass => "FS_Grass",
+                    Surface::Shallow => "FS_Shallows",
+                    Surface::Hard => "Movement_FS_Generic",
+                };
+                let gait = match what {
+                    "run" => "RunForward",
+                    "run-back" => "RunBackward",
+                    _ => "Walk",
+                };
+                if what == "climb" {
+                    noise::cue("FS_Overhang", self.at);
+                }
+                return noise::cue(format!("{ground}_{gait}"), self.at);
+            }
+            _ => return,
+        };
+        noise::cue(name, self.at);
     }
 
     /// Frappe, charge ou garde : le personnage marche au lieu de courir (AttackWalk).
@@ -504,12 +687,23 @@ impl<'a> Fighter<'a> {
         self.death = Some(Death { at: f32::MIN, fall: "death-quick01", settled: true });
     }
 
+    /// Le cri de l'effort : celui de l'arme, ou le sien.
+    fn shout(&self, arms: &Weapon, what: &str) {
+        match &arms.shout {
+            Some(own) => self.voice(Bank::Vocals, own.clone(), true),
+            None => self.cry(what),
+        }
+    }
+
     /// Une morsure : le coup part sans charge (NoCharge), et dure au moins le temps d'atteindre la proie.
     pub fn bite(&mut self, arms: &Weapon, speed: f32) {
         let until = self.time + arms.strike[0].max((arms.reach / speed.max(1.0)).min(0.7));
         (self.strike_until, self.release_until) = (until, until);
         (self.struck_alive, self.wall_struck, self.battered) = (0, false, false);
         self.struck.clear();
+        if arms.shout.is_some() {
+            self.shout(arms, "AttackLight");
+        }
     }
 
     /// Secondes de flammes qui restent ; None s'il ne brûle pas.
@@ -575,6 +769,7 @@ impl<'a> Fighter<'a> {
     /// Il tombe vers la gauche ou vers la droite, en avant ou en arrière selon son regard.
     pub fn die(&mut self, to_left: bool, facing_left: bool) {
         self.health = 0.0;
+        self.last_cry();
         self.death = Some(Death { at: self.time, fall: if to_left == facing_left { "death-quick01" } else { "death-quick02" }, settled: false });
     }
 
@@ -635,6 +830,8 @@ impl<'a> Fighter<'a> {
         // Attaquer abaisse le bouclier ; il ne se relève qu'après le coup.
         let shielding = wants.shield && guarded && !stunned && !drinking && !releasing && !wants.climbing && self.charge == 0.0 && !begins;
         if begins {
+            self.cry(if self.stamina < 0.8 { "ChargeHeavy" } else { "ChargeLight" });
+            self.swish(arms, if throws { "ChargeThrow" } else { "Charge" });
             self.throwing = throws;
             self.aim = arms.loft;
             self.side = match (wants.up, wants.down) {
@@ -667,6 +864,8 @@ impl<'a> Fighter<'a> {
             self.stamina = (self.stamina - STAMINA_USE).max(0.0);
             self.next_stamina = self.time + 1.0;
             self.loosed = Some(self.charge);
+            self.swish(arms, "Throw");
+            self.shout(arms, "Throw");
             self.charge = 0.0;
         } else if self.charge >= 1.0 && !self.throwing {
             // Fire : ForceFullChargeFire, le coup part de lui-même une fois chargé.
@@ -681,6 +880,11 @@ impl<'a> Fighter<'a> {
             self.stamina = (self.stamina - STAMINA_USE).max(0.0);
             self.next_stamina = self.time + 1.0;
             self.charge = 0.0;
+            self.swish(arms, "Attack");
+            self.shout(arms, if self.stamina < 0.5 { "AttackHeavy" } else { "AttackLight" });
+            if self.timbre.kind == "GIANT" && self.timbre.scale > 1.2 {
+                noise::cue("FX_GiantCombatSwish", self.at);
+            }
             self.struck.clear();
             self.struck_alive = 0;
             self.wall_struck = false;
@@ -737,6 +941,7 @@ impl<'a> Fighter<'a> {
     /// Avance les deux animations d'un pas et renvoie la pose.
     pub fn advance(&mut self, main: &mut Player<'a>, pace: f32, arms: &Weapon) -> Stance<'a> {
         let (animation, k, mut local) = main.update_at(STEP, pace);
+        self.stepped = main.trigger.take();
         let speed = if self.charge > 0.0 { self.charge_multiply(arms) } else { 1.0 };
         let blend = self.overlay.as_mut().and_then(|o| o.update(STEP, speed, (animation, k, &local)));
         if blend.is_none() {
@@ -764,6 +969,7 @@ impl<'a> Fighter<'a> {
 
     /// Place la zone de frappe au bout de l'arme (ShotPosition puis WeaponHitBodyUpdate).
     pub fn aim(&mut self, limbs: &[Limb], arms: &Weapon, center: Vec2, solids: &[Solid]) {
+        self.at = center;
         self.last_edge = self.edge.take();
         self.swinging = self.striking;
         if self.charge == 0.0 && self.release_until <= self.time {
@@ -809,6 +1015,14 @@ impl<'a> Fighter<'a> {
         }
         let Some((zones, _)) = self.sweep(arms) else { return false };
         self.wall_struck = solids.iter().any(|s| s.kind == Kind::Plain && zones.iter().any(|(_, z)| z.overlaps(&s.shape)));
+        if let Some((at, _)) = zones.last().filter(|_| self.wall_struck) {
+            // ObjectHitEffect.
+            let giant = self.timbre.kind == "GIANT" && self.timbre.scale > 1.5 && !arms.soft;
+            noise::cue(if giant { "FX_GiantWeapon_WallBounce".to_string() } else { format!("Phys{}_WallBounce", arms.clash) }, *at);
+            if arms.soft {
+                noise::cue("Combat_Melee_HitSoft", *at);
+            }
+        }
         self.wall_struck
     }
 
@@ -847,7 +1061,11 @@ impl<'a> Fighter<'a> {
         if flinch {
             self.recoil = (self.recoil + damage / traits.health.max(1.0) * 4.0).min(1.5);
         }
-        self.health <= 0.0 && !traits.no_death
+        let dies = self.health <= 0.0 && !traits.no_death;
+        if flinch && !dies {
+            self.moan();
+        }
+        dies
     }
 }
 
@@ -939,6 +1157,7 @@ pub fn strike(attacker: &mut Fighter, arms: &Weapon, center: Vec2, facing_left: 
         pierces: false,
         godsbane: arms.godsbane,
         glint: 0.0,
+        din: Din { clash: arms.clash.clone(), melee: true },
     };
     let outcome = land(Target { fighter: victim, ..target }, &blow);
     // GiantFightWeapon : un recul à la mesure des géants, moindre derrière un bouclier.
@@ -958,6 +1177,41 @@ pub fn strike(attacker: &mut Fighter, arms: &Weapon, center: Vec2, facing_left: 
     Some(Hit { outcome, force })
 }
 
+/// Ce que fait entendre ce qui frappe : HitSoundClass, et si c'est au corps à corps. Rien : un souffle, une chute.
+#[derive(Clone, Default)]
+pub struct Din {
+    pub clash: String,
+    pub melee: bool,
+}
+
+impl Din {
+    /// Contre du dur : plus le coup est fort, plus ça sonne.
+    fn bounce(&self, damage: f32, at: Vec2) {
+        if !self.clash.is_empty() {
+            let name = |end: &str| format!("Phys{}_WallBounce{end}", self.clash);
+            noise::first(if damage > 20.0 { vec![name("_Hard"), name("_Soft"), name("")] } else { vec![name("_Soft"), name("")] }, at);
+        }
+    }
+
+    /// Dans un corps.
+    fn bite(&self, lethal: bool, skin: Skin, damage: f32, at: Vec2) {
+        match skin {
+            Skin::Flesh if self.clash.is_empty() => noise::cue("Combat_Melee_HitFlesh", at),
+            Skin::Flesh => {
+                let base = format!("Phys{}_Body{}", self.clash, if self.melee { "MeleeHit" } else { "ProjectileHit" });
+                let mut names = vec![format!("{base}_NonLethal"), base.clone(), format!("Phys{}_BodyMeleeHit_NonLethal", self.clash)];
+                if lethal {
+                    names.insert(0, format!("{base}_Lethal"));
+                }
+                noise::first(names, at);
+            }
+            Skin::Wood => noise::cue("Physics_Projectile_Metal_Soft", at),
+            Skin::Hard => self.bounce(damage, at),
+            Skin::Leaves => {}
+        }
+    }
+}
+
 /// Un coup, une flèche ou un souffle qui arrive sur quelqu'un.
 pub struct Blow {
     pub damage: f32,
@@ -975,6 +1229,7 @@ pub struct Blow {
     pub godsbane: bool,
     /// C'est un trait : ce qu'il coûte au miroir qui le renvoie.
     pub glint: f32,
+    pub din: Din,
 }
 
 /// DamageHit : bouclier, tête, difficulté, puis santé et mort.
@@ -991,6 +1246,7 @@ pub fn land(mut target: Target, blow: &Blow) -> Outcome {
     }
     if let Some(guard) = target.guard.as_deref_mut().filter(|g| g.mirror && blow.glint > 0.0 && g.strength > 0.0 && victim.shield_up && covered(g.cover, target.center, target.facing_left, blow.point)) {
         guard.strength = (guard.strength - blow.glint).max(0.0);
+        noise::cue(guard.cover.ring(), blow.point);
         return Outcome::Mirrored;
     }
     victim.pricked |= blow.godsbane;
@@ -999,6 +1255,13 @@ pub fn land(mut target: Target, blow: &Blow) -> Outcome {
     }
     if let Some(guard) = target.guard.filter(|g| !blow.pierces && victim.shield_up && covered(g.cover, target.center, target.facing_left, blow.point)) {
         guard.strength = (guard.strength - damage * blow.shield_damage / 2.0).max(0.0);
+        if flinch {
+            noise::cue(guard.cover.ring(), blow.point);
+            blow.din.bounce(damage, blow.point);
+        }
+        if guard.strength <= 0.0 {
+            noise::cue("FX_ShieldBreak", blow.point);
+        }
         return Outcome::Blocked;
     }
     if target.traits.no_damage {
@@ -1013,11 +1276,24 @@ pub fn land(mut target: Target, blow: &Blow) -> Outcome {
     if blow.fire && damage > 0.0 && !target.traits.fireproof {
         victim.burn_until = victim.time + BURN_TIME;
     }
+    victim.at = target.center;
+    if flinch && damage > 0.0 {
+        blow.din.bite(damage > victim.health, victim.timbre.skin, damage, blow.point);
+        if blow.behind > 1.0 && !target.player && !victim.timbre.quiet {
+            noise::cue("FX_Backtab_Accent", victim.at);
+        }
+    }
     let armor = if blow.pierces { std::mem::take(&mut victim.armor) } else { 0.0 };
     let dies = victim.suffer(damage, blow.interrupts, target.traits, target.player, flinch);
     victim.armor += armor;
     if !dies {
+        if target.player && damage > 13.0 {
+            noise::cue("UI_CombatDrum_PlayerDamage_01", target.center);
+        }
         return Outcome::Hurt;
+    }
+    if target.player {
+        noise::cue("UI_CombatDrum_PlayerDie_01", target.center);
     }
     // Poussé dans son dos, il tombe en avant.
     victim.die(blow.way.0 < 0.0, target.facing_left);
@@ -1054,7 +1330,7 @@ pub fn blown(blast: Explosion, at: Vec2, center: Vec2, solids: &[Solid], direct:
     let way = (dx / distance.max(0.1), dy / distance.max(0.1));
     // À bout portant, le jeu n'a pas de plafond ; on s'arrête à trois unités.
     let damage = if direct { blast.damage } else { blast.size / distance.max(3.0) * blast.damage / 2.0 };
-    let blow = Blow { damage, point: center, head: false, way, behind: 1.0, shield_damage: 1.0, interrupts: true, fire: blast.fire, pierces: false, godsbane: blast.godsbane, glint: 0.0 };
+    let blow = Blow { damage, point: center, head: false, way, behind: 1.0, shield_damage: 1.0, interrupts: true, fire: blast.fire, pierces: false, godsbane: blast.godsbane, glint: 0.0, din: Din::default() };
     // ExplodeForce : 15 pour une jarre.
     // Farseer : la poussée décroît jusqu'au bord du souffle.
     let push = MAX_PUSH * (blast.force / 15.0).min(1.0) * (1.0 - distance / blast.size).max(0.0);
@@ -1158,7 +1434,7 @@ mod tests {
     fn protections_des_dieux_et_des_geants() {
         let anims = animations();
         let moves = Moves { anims: &anims, names: &NAMES };
-        let blow = |head, godsbane| Blow { damage: 5.0, point: (1.0, 0.0), head, way: (1.0, 0.0), behind: 1.0, shield_damage: 1.0, interrupts: false, fire: false, pierces: false, godsbane, glint: 0.0 };
+        let blow = |head, godsbane| Blow { damage: 5.0, point: (1.0, 0.0), head, way: (1.0, 0.0), behind: 1.0, shield_damage: 1.0, interrupts: false, fire: false, pierces: false, godsbane, glint: 0.0, din: Din::default() };
         let hit = |fighter: &mut Fighter, traits: &Traits, blow: Blow| {
             fighter.time += 1.0;
             land(Target { id: 1, fighter, guard: None, traits, limbs: &[], center: (0.0, 0.0), facing_left: false, player: false }, &blow)

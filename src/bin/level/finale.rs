@@ -3,6 +3,7 @@ use super::{Keep, Scene};
 use xnb2png::crowd::Crowd;
 use xnb2png::game::Play;
 use xnb2png::level::{NEWBORN, NIKANDREOS, UNIT};
+use xnb2png::noise;
 use xnb2png::physics::{Vec2, STEP};
 use xnb2png::waypoints::distance;
 
@@ -128,12 +129,14 @@ impl Scene {
                 play.strike_pose("divine_rise_end");
                 if time < 5.0 {
                     self.particles.trigger("lightning-bolt01", play.body.position, None);
+                    noise::cue("BlastElectric", play.body.position);
                     self.level.glow(play.body.position, 60.0, 0.6);
                 }
             }
         } else if time < 15.0 {
             if !started && !play.titanic() {
                 self.particles.trigger("dust-spawn", play.body.position, None);
+                noise::flat("FX_TurnGiant");
                 if let Some(npc) = crowd.role(NIKANDREOS) {
                     play.swell(npc, true, SPROUT);
                     play.strike_pose("transform");
@@ -183,6 +186,7 @@ impl Scene {
             if time > 2.0 && time < 65.0 / 15.0 {
                 if !std::mem::replace(&mut self.finale.shattered, true) {
                     self.level.erase(CLAY);
+                    noise::cue("FX_FinalScene_BoulderCrush", clay);
                 }
                 let spot = (clay.0 + (self.dice.roll() - 0.5) * 10.0, clay.1 + 6.0 - self.dice.roll() * 5.0);
                 self.particles.trigger("impact-ground", spot, None);
@@ -208,6 +212,7 @@ impl Scene {
         if life > 14.0 / 15.0 && !std::mem::replace(&mut self.finale.alive, true) {
             let at = crowd.vitals(NEWBORN).map_or(clay, |v| v.0);
             self.particles.trigger("lightning-bolt01", at, None);
+            noise::cue("BlastElectric", at);
             self.level.glow(at, 60.0, 0.8);
         }
         if life > 3.0 && !std::mem::replace(&mut self.finale.risen, true) {

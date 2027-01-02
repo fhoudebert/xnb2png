@@ -259,8 +259,18 @@ pub enum Kind {
     Hull,
 }
 
+/// SurfaceSound : sur quoi l'on marche.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Surface {
+    #[default]
+    Hard,
+    Grass,
+    Shallow,
+}
+
 pub struct Solid {
     pub shape: Polygon,
+    pub surface: Surface,
     pub kind: Kind,
     /// Mur que l'on peut escalader.
     pub climbable: bool,
@@ -268,6 +278,12 @@ pub struct Solid {
     pub motion: Vec2,
     /// Monte-charge : qui s'y tient traverse les plateformes.
     pub lift: bool,
+}
+
+/// Ce que foule un corps dont les pieds sont en (x, y).
+pub fn underfoot(solids: &[Solid], x: f32, y: f32) -> Surface {
+    let floors = solids.iter().filter(|s| !matches!(s.kind, Kind::Glass | Kind::Ledge | Kind::Fence | Kind::Pane)).filter_map(|s| Some((s.shape.entry((x, y - 1.0), (x, y + 1.5))?.0, s.surface)));
+    floors.min_by(|a, b| a.0.total_cmp(&b.0)).map_or(Surface::Hard, |f| f.1)
 }
 
 /// Hauteur du premier sol rencontré en descendant de (x, from) à (x, to), plateformes comprises.
@@ -519,7 +535,7 @@ mod tests {
 
     fn block(x: f32, y: f32, w: f32, h: f32) -> Solid {
         let v = rounded_rectangle(w, h, 0.2, 0.2, 2).into_iter().map(|v| add(v, (x, y))).collect();
-        Solid { shape: Polygon::new(v).unwrap(), kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false }
+        Solid { shape: Polygon::new(v).unwrap(), kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false, surface: Default::default() }
     }
 
     fn run(body: &mut Body, solids: &[Solid], steps: usize) -> Vec<Touch> {

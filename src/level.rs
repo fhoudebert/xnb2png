@@ -4,7 +4,7 @@ use crate::actors::{self, Fixed, Hero, Npc, Outline, Placed};
 use crate::loot::Dice;
 use crate::loot::Spill;
 use crate::memory::Memory;
-use crate::physics::{support, Kind, Polygon, Solid, Vec2, GRAVITY, STEP};
+use crate::physics::{support, Kind, Polygon, Solid, Surface, Vec2, GRAVITY, STEP};
 use crate::boats::{Boat, Model};
 use crate::character::{self, find, player_color};
 use crate::doors::{self, Door, Leads, Lock, Portal};
@@ -12,6 +12,7 @@ use crate::traps::Hazard;
 use crate::water::Pool;
 use crate::waypoints::{Graph, Waypoint};
 use crate::inventory;
+use crate::noise::{self, Bank, Noise, DEPTH};
 use crate::objects::{self, State};
 use crate::scene::{Mode, Vertex};
 use crate::movers::{Motion, Rig, Stop};
@@ -98,6 +99,7 @@ pub struct Item {
 
 /// Mur craquelé, sol fragile ou rideau de lianes : il barre le passage jusqu'à ce qu'on le brise.
 struct Wall {
+    breaks: String,
     id: i32,
     /// Indice de son solide.
     solid: usize,
@@ -110,6 +112,8 @@ struct Wall {
 
 /// Caisse, vase, meuble : il n'arrête pas le joueur, mais se brise et lâche ce qu'il contient.
 struct Crate {
+    /// Ce qu'on entend quand elle cède.
+    breaks: String,
     id: i32,
     /// Encombrement, en unités du monde.
     zone: Polygon,
@@ -320,6 +324,39 @@ pub struct Snare {
 
 /// Effet permanent (ParticleEnt, ou ParticleEffect d'un objet) : où, et tous les combien.
 #[derive(Clone, Debug)]
+/// SoundEffectEnt, ou AmbientSound d'un objet : un bruit du décor.
+struct Hum {
+    id: i32,
+    bank: Bank,
+    cue: String,
+    at: Vec2,
+    volume: f32,
+    depth: f32,
+    /// Not3d : il s'entend partout.
+    flat: bool,
+    /// MinRan et MaxRan : il revient de temps en temps, et non sans cesse.
+    gaps: Option<Vec2>,
+    next: f32,
+    on: bool,
+    /// Pièce où il est, et ce que les murs en laissent passer.
+    room: Option<usize>,
+    heard: f32,
+}
+
+/// AMBIENTZONE : ce qu'on y entend du dedans et du dehors.
+struct Room {
+    at: Vec2,
+    half: Vec2,
+    inside: f32,
+    outside: f32,
+}
+
+impl Room {
+    fn holds(&self, p: Vec2) -> bool {
+        (p.0 - self.at.0).abs() < self.half.0 && (p.1 - self.at.1).abs() < self.half.1
+    }
+}
+
 pub struct Ambient {
     pub id: i32,
     pub effect: String,
@@ -338,6 +375,8 @@ struct Slab {
 }
 
 pub struct Level {
+    hums: Vec<Hum>,
+    rooms: Vec<Room>,
     /// Eaux, effets permanents et balances.
     pub pools: Vec<Pool>,
     pub boats: Vec<Boat>,
@@ -600,6 +639,8 @@ impl Piece {
 }
 
 struct Parser<'a> {
+    hums: Vec<Hum>,
+    rooms: Vec<Room>,
     /// Les deux derniers niveaux : leurs murs invisibles comptent.
     finale: bool,
     content: &'a Path,
@@ -658,7 +699,7 @@ impl Parser<'_> {
         let (px, py) = (position.0 / UNIT, position.1 / UNIT);
         let world = local.iter().map(|&(x, y)| (px + x * c - y * s, py + x * s + y * c)).collect();
         if let Some(shape) = Polygon::new(world) {
-            self.solids.push(Solid { shape, kind, climbable, motion: (0.0, 0.0), lift: false });
+            self.solids.push(Solid { shape, kind, climbable, motion: (0.0, 0.0), lift: false, surface: Default::default() });
         }
     }
 
@@ -696,6 +737,13 @@ impl Parser<'_> {
             Kind::Plain
         };
         self.add_solid(shape, position, number(e, "Rotation"), kind, climbable);
+        if let Some(solid) = self.solids.last_mut() {
+            solid.surface = match text(e, "SurfaceSound") {
+                Some("GRASS") => Surface::Grass,
+                Some("SHALLOW") => Surface::Shallow,
+                _ => Surface::Hard,
+            };
+        }
         self.outlines.push(Outline::new(local, position, number(e, "Rotation"), color));
     }
 
@@ -849,13 +897,17 @@ impl Parser<'_> {
             let id = text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0);
             self.add_solid(Outline::rectangle(w, h).to_vec(), position, number(e, "Rotation"), barrier, false);
             if self.solids.len() > solid {
-                self.walls.push(Wall { id, solid, center: (position.0 / UNIT, position.1 / UNIT), toughness: None, broken: false });
+                self.walls.push(Wall { id, solid, center: (position.0 / UNIT, position.1 / UNIT), toughness: None, broken: false, breaks: String::new() });
             }
             return (vec![], false);
         }
         let half = (number(e, "Width") / 2.0, number(e, "Height") / 2.0);
         match class.kind() {
             "LIGHTNINGAREA" => self.storms.push(((position.0 / UNIT, position.1 / UNIT), half)),
+            "AMBIENTZONE" => {
+                let share = |name, usual| text(e, name).and_then(|v| v.parse().ok()).unwrap_or(usual);
+                self.rooms.push(Room { at: (position.0 / UNIT, position.1 / UNIT), half, inside: share("AmbientZone_In", 1.0), outside: share("AmbientZone_Out", 0.4) });
+            }
             "FALLZONE" => self.falls.push(((position.0 / UNIT, position.1 / UNIT), half)),
             _ => {}
         }
@@ -874,6 +926,10 @@ impl Parser<'_> {
         // On_EditorSet : éteinte à dessein, jusqu'à ce qu'un événement l'allume.
         let glows = text(e, "On") == Some("true") || (class.flag("StartOn") && text(e, "On_EditorSet") != Some("true"));
         let id: i32 = text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0);
+        if let Some(cue) = class.text("AmbientSound").filter(|s| !s.is_empty() && layer == GAME && !class.flag("UseOnPickup")) {
+            let bank = if class.flag("AmbientSound_AmbientSoundbank") { Bank::Ambient } else { Bank::Effects };
+            self.hums.push(Hum { id, bank, cue: cue.to_string(), at: (position.0 / UNIT, position.1 / UNIT), volume: 1.0, depth: DEPTH, flat: false, gaps: None, next: 0.0, on: glows, room: None, heard: 1.0 });
+        }
         // Éteint, il n'est gardé que si un événement peut l'allumer.
         let light = class.text("LightInfo.TextureName").filter(|_| glows || text(e, "Tag").is_some()).map(|texture| {
             let channel = |c| class.number(&format!("LightInfo.Color.{c}")).unwrap_or(255.0) / 255.0;
@@ -999,6 +1055,25 @@ impl Parser<'_> {
         let wearable = (inventory::collectable(class) || coins || meal || mends) && layer == GAME;
         let contents: Vec<String> = child(e, "ObjectsContained").into_iter().flat_map(|o| o.children()).filter_map(|s| s.text()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect();
         let helm = class.kind() == "COMPASS";
+        // OFunc.Break.
+        let breaks = class.text("BreakSoundEffect").filter(|s| !s.is_empty()).map_or_else(
+            || {
+                match class.text("BreakEffect") {
+                    Some("STONE") => "fx_stone_break",
+                    Some("CLAY") => "FX_Clay_break",
+                    Some("ROCK") => "FX_Rock_Break",
+                    Some("METAL") if w > 3.0 => "fx_metallarge_break",
+                    Some("METAL") => "fx_metal_break",
+                    Some("MEAT") => "PhysGore_FromBody",
+                    Some("PLANT") => "fx_break_plant",
+                    Some("FIREPIT") => "FX_Campfire_Destroy",
+                    Some("NONE") => "",
+                    _ => "FX_Wood_Break",
+                }
+                .to_string()
+            },
+            str::to_string,
+        );
         let bounds = {
             let (s, c) = rotation.sin_cos();
             ((c * w).abs() + (s * h).abs(), (s * w).abs() + (c * h).abs())
@@ -1071,7 +1146,7 @@ impl Parser<'_> {
                 always: class.drops.clone(),
             };
             let toughness = class.number("BodyTotalStength").filter(|n| *n > 0.0).unwrap_or(w * h * 25.0);
-            self.crates.push(Crate { id, zone, center, half: (bounds.0 / 2.0, bounds.1 / 2.0), toughness, spill, fixed: matches!(class.kind(), "HERACLES_STATUE" | "APOLLO_MACHINE") || class.flag("ApolloHeal") || class.flag("Static") || class.flag("Rope"), fall: None, sunk: 0.0 });
+            self.crates.push(Crate { breaks: breaks.clone(), id, zone, center, half: (bounds.0 / 2.0, bounds.1 / 2.0), toughness, spill, fixed: matches!(class.kind(), "HERACLES_STATUE" | "APOLLO_MACHINE") || class.flag("ApolloHeal") || class.flag("Static") || class.flag("Rope"), fall: None, sunk: 0.0 });
         }
         if classfile.contains("drop_boulder") && layer == GAME {
             self.poised.push((id, inventory::path(classfile), spot));
@@ -1119,7 +1194,7 @@ impl Parser<'_> {
             self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, wall_kind, false);
             if self.solids.len() > solid {
                 let center = (position.0 / UNIT, position.1 / UNIT);
-                self.walls.push(Wall { id, solid, center, toughness, broken: false });
+                self.walls.push(Wall { id, solid, center, toughness, broken: false, breaks: breaks.clone() });
             }
         }
         if wearable {
@@ -1206,6 +1281,8 @@ impl Level {
         let root = doc.root_element();
         let color = child(root, "Color").map(rgba).unwrap_or([0.0, 0.0, 0.0, 1.0]);
         let mut parser = Parser {
+            hums: Vec::new(),
+            rooms: Vec::new(),
             finale: matches!(name.to_lowercase().as_str(), "village-zeus" | "village-end"),
             content,
             pools: Vec::new(),
@@ -1315,6 +1392,25 @@ impl Level {
             }
             if text(e, "Classfile").is_some_and(|c| c.starts_with("Editor\\waypoint")) {
                 parser.waypoints.extend(waypoint(e));
+                continue;
+            }
+            if kind == "SoundEffectEnt" {
+                let (Some(cue), Some(at)) = (text(e, "SoundCue").map(str::trim).filter(|c| !c.is_empty()), child(e, "Position")) else { continue };
+                let (low, high) = (number(e, "MinRan"), number(e, "MaxRan"));
+                parser.hums.push(Hum {
+                    id: text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0),
+                    bank: Bank::Ambient,
+                    cue: cue.to_string(),
+                    at: (number(at, "X"), number(at, "Y")),
+                    volume: text(e, "Volume").and_then(|v| v.parse().ok()).unwrap_or(1.0),
+                    depth: number(e, "Distance"),
+                    flat: text(e, "Not3d") == Some("true"),
+                    gaps: Some((low, high)).filter(|g| g.1 > 0.0),
+                    next: 0.0,
+                    on: text(e, "Disabled") != Some("true"),
+                    room: None,
+                    heard: 1.0,
+                });
                 continue;
             }
             if kind == "ParticleEnt" {
@@ -1492,7 +1588,11 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pools: parser.pools, boats: parser.boats, compass: parser.compass, ambients: parser.ambients, storms: parser.storms, falls: parser.falls, slabs: parser.slabs, fountains: parser.fountains, pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![], suns: parser.suns, poised: parser.poised, dropped: vec![], refills: vec![] })
+        let (rooms, mut hums) = (parser.rooms, parser.hums);
+        for hum in &mut hums {
+            hum.room = rooms.iter().position(|r| r.holds(hum.at));
+        }
+        Ok(Level { hums, rooms, pools: parser.pools, boats: parser.boats, compass: parser.compass, ambients: parser.ambients, storms: parser.storms, falls: parser.falls, slabs: parser.slabs, fountains: parser.fountains, pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![], suns: parser.suns, poised: parser.poised, dropped: vec![], refills: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -1593,6 +1693,14 @@ impl Level {
         self.memory.pulled.insert(id, pulled);
         self.repaint(id, if pulled { self.orange } else { self.green });
         self.tripped.push(i);
+        let at = (self.switches[i].position.0 / UNIT, self.switches[i].position.1 / UNIT);
+        match self.switches[i].kind {
+            Trip::Lever => noise::cue("FX_Lever_Finish", at),
+            Trip::Horn => noise::cue("FX_ConchHorn", at),
+            Trip::Stone => noise::cue("fx_stone_break", at),
+            Trip::Target => noise::cue("misc_objective", at),
+            Trip::Weight => noise::cue("FX_Door_Stone_Button", at),
+        }
     }
 
     /// Levier, conque ou pierre que touche le joueur, s'il peut encore servir.
@@ -1750,6 +1858,7 @@ impl Level {
     }
 
     fn switch_light(&mut self, id: i32, on: bool) {
+        self.hums.iter_mut().filter(|h| h.id == id).for_each(|h| h.on = on);
         for light in self.lights.iter_mut().filter(|l| l.id == id) {
             light.on = on;
             self.memory.lit.insert(id, on);
@@ -1826,6 +1935,7 @@ impl Level {
                 self.suns[i].away = Some((SUN_TIME, pieces, c));
                 continue;
             }
+            noise::cue(c.breaks.as_str(), c.center);
             self.memory.removed.insert(c.id);
             self.pieces.retain(|p| p.id != c.id);
             self.loosen(c.center, c.half);
@@ -2069,6 +2179,7 @@ impl Level {
         for &i in fallen {
             let wall = &mut self.walls[i];
             wall.broken = true;
+            noise::cue(wall.breaks.as_str(), wall.center);
             self.memory.removed.insert(wall.id);
             // Le solide garde son rang, connu des contacts en cours : on l'éloigne.
             let solid = &mut self.solids[wall.solid];
@@ -2170,11 +2281,64 @@ impl Level {
 
     fn slide(&mut self, dt: f32) {
         for door in &mut self.doors {
+            let starts = door.risen == 0.0;
             let step = door.advance(dt);
             if step <= 0.0 {
                 continue;
             }
+            if starts {
+                noise::cue(if door.length > 10.0 && !door.side { "FX_Door_Med_OpenClose" } else { "FX_Door_OpenClose" }, self.solids[door.solid].shape.center);
+            }
             displace(door, step, &mut self.solids, &mut self.pieces);
+        }
+    }
+
+    /// Les bruits du décor, pour qui écoute en `ear` : SoundUpdate, et les pièces d'Engine.Update.
+    pub fn murmur(&mut self, ear: Vec2, dice: &mut Dice) {
+        let here = self.rooms.iter().rposition(|r| r.holds(ear));
+        for (i, hum) in self.hums.iter_mut().enumerate().filter(|(_, h)| h.on && !self.memory.removed.contains(&h.id)) {
+            let goal = match (here, hum.room) {
+                (Some(room), _) if self.rooms[room].holds(hum.at) => self.rooms[room].inside,
+                (_, Some(own)) => self.rooms[own].outside,
+                (Some(room), None) => self.rooms[room].outside,
+                (None, None) => 1.0,
+            };
+            hum.heard += (goal - hum.heard) * 0.05;
+            let (at, volume) = ((!hum.flat).then_some(hum.at), hum.volume * hum.heard);
+            if let Some((low, high)) = hum.gaps {
+                let mut wait = || low + (high - low) * dice.roll();
+                if hum.next == 0.0 {
+                    hum.next = wait();
+                }
+                hum.next -= STEP;
+                if hum.next <= 0.0 {
+                    hum.next = 0.0;
+                    noise::push(Noise::Far { bank: hum.bank, name: hum.cue.clone(), at, volume, depth: hum.depth });
+                }
+                continue;
+            }
+            noise::push(Noise::Hold { key: i as u64, bank: hum.bank, name: hum.cue.clone(), at, volume, pitch: None, depth: hum.depth });
+        }
+        for (i, rig) in self.rigs.iter_mut().enumerate().filter(|(_, r)| r.motion == Motion::Lift) {
+            let moves = rig.rumbles();
+            if moves {
+                noise::hold((1 << 32) + i as u64, Bank::Effects, "FX_Elevator_MovingLoop", rig.at, 1.0);
+            } else if rig.roared {
+                noise::cue("FX_Elevator_Stop", rig.at);
+            }
+            rig.roared = moves;
+        }
+    }
+
+    /// Ce que fait entendre ce passage quand on l'emprunte.
+    pub fn creak(&self, i: usize) -> Option<&'static str> {
+        let texture = self.pieces.iter().find(|p| p.id == self.portals[i].id).map_or("", |p| p.texture.as_str()).to_lowercase();
+        if texture.contains("cave") || texture.contains("lethe") {
+            None
+        } else if texture.contains("gate") {
+            Some("FX_BigFlatDoorOpen")
+        } else {
+            Some("FX_FlatDoorOpen")
         }
     }
 
@@ -2673,7 +2837,7 @@ mod tests {
     #[test]
     fn une_porte_scellee_se_referme() {
         let shape = Polygon::rectangle((0.0, 0.0), (1.0, 10.0), 0.0).unwrap();
-        let mut solids = vec![Solid { shape, kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false }];
+        let mut solids = vec![Solid { shape, kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false, surface: Default::default() }];
         let mut door = Door { id: 1, solid: 0, side: false, length: 10.0, opening: true, risen: 0.0, lock: Lock::default() };
         let step = door.advance(1.0);
         displace(&door, step, &mut solids, &mut []);

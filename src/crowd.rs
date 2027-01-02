@@ -12,7 +12,8 @@ use crate::combat::{self, Blow, Fighter, Moves, Outcome, Stance, Target, Wants, 
 use crate::equipment::Equipment;
 use crate::game::Play;
 use crate::level::{UNIT, WATCHMAN};
-use crate::physics::{support, Body, Kind, Polygon, Solid, Vec2, STEP};
+use crate::noise;
+use crate::physics::{support, underfoot, Body, Kind, Polygon, Solid, Vec2, STEP};
 use crate::player::Player;
 use crate::scene::Frame;
 use crate::sentry::{self, Model, Turret};
@@ -437,7 +438,9 @@ impl<'a> Crowd<'a> {
                     facing_left: foe.facing_left,
                     player: false,
                 };
+                let before = target.fighter.health;
                 if let Some(hit) = combat::strike(&mut play.fighter, &play.gear.arms, center, left, speed, target) {
+                    foe.drum(before, hit.outcome);
                     foe.struck(npc, hit.force);
                     if hit.outcome != Outcome::Pushed {
                         play.wear += 1.0;
@@ -928,6 +931,11 @@ impl<'a> Crowd<'a> {
         self.foes.iter_mut().zip(self.npcs).filter(|(_, n)| n.spawn.id == who).for_each(|(f, _)| f.facing_left = left);
     }
 
+    /// Sa gorge, pour ce qu'il dit.
+    pub fn throat(&self, who: i32) -> Option<u32> {
+        self.npcs.iter().position(|n| n.spawn.id == who).map(|i| self.foes[i].fighter.throat)
+    }
+
     /// Il garde cette posture si longtemps.
     pub fn hold_pose(&mut self, who: i32, name: &str, seconds: f32) {
         for (foe, npc) in self.foes.iter_mut().zip(self.npcs).filter(|(_, n)| n.spawn.id == who) {
@@ -1015,6 +1023,7 @@ impl<'a> Crowd<'a> {
             let own = npc.spawn.own.as_str();
             if distance(foe.position, hero) < 20.0 && (own.is_empty() || holds(own) || (own == "hostile" && fighting)) {
                 (foe.stone, foe.up) = (None, true);
+                noise::cue("FX_Statue_Wake", foe.position);
                 any = true;
             }
         }
@@ -1294,7 +1303,11 @@ impl<'a> Crowd<'a> {
         let harm = harm * rule.unwrap_or(1.0);
         let (foe, npc) = (&mut self.foes[i], &self.npcs[i]);
         let blow = ammo.blow(harm, from, to, t, head);
+        let before = foe.fighter.health;
         let outcome = combat::land(foe.target(i), &blow);
+        if owner == Owner::Player {
+            foe.drum(before, outcome);
+        }
         foe.prize |= matches!(outcome, Outcome::Hurt | Outcome::Killed) && owner == Owner::Player;
         let force = (blow.way.0 * 2000.0, 0.0);
         match archer {
@@ -1374,7 +1387,12 @@ impl<'a> Crowd<'a> {
                 continue;
             }
             if let Some((blow, force)) = combat::blown(blast, at, foe.position, solids, direct == Some(i)) {
-                foe.prize |= matches!(combat::land(foe.target(i), &blow), Outcome::Hurt | Outcome::Killed) && owner == Owner::Player;
+                let before = foe.fighter.health;
+                let outcome = combat::land(foe.target(i), &blow);
+                if owner == Owner::Player {
+                    foe.drum(before, outcome);
+                    foe.prize |= matches!(outcome, Outcome::Hurt | Outcome::Killed);
+                }
                 foe.struck(npc, force);
             }
         }
@@ -1558,6 +1576,8 @@ impl<'a> Foe<'a> {
                 self.position = body.position;
                 self.stance = beast.animate(&mut self.animation, moves, body, self.ground, self.facing_left, self.fighter.alive());
             }
+            self.fighter.stepped = self.animation.trigger.take();
+            self.tread(npc, solids);
             if beast.bites {
                 let speed = self.body.as_ref().map_or(0.0, |b| b.velocity.0.abs());
                 self.fighter.bite(&self.gear.arms, speed);
@@ -1726,6 +1746,7 @@ impl<'a> Foe<'a> {
         self.fighter = Fighter::new(moves, &npc.traits);
         (self.fighter.charge_speed, self.fighter.time) = (FOE_CHARGE, time);
         (self.angry, self.up, self.strayed) = (false, true, false);
+        noise::cue("Creature_Skeleton_Reform", self.position);
         false
     }
 
@@ -2000,6 +2021,10 @@ impl<'a> Foe<'a> {
         }
         let deep = water::depth(pools, self.position, npc.spawn.size.1).filter(|d| d.0 > 0.0 && !npc.traits.dry && self.fighter.alive()).map(|d| d.0);
         // WaterOnly : sans rien à poursuivre, il reste entre deux eaux.
+        if deep.is_some() != self.fighter.muffled && !npc.traits.aquatic {
+            self.fighter.muffled = deep.is_some();
+            noise::cue(if deep.is_some() { "FX_Water_JumpInto_Outside" } else { "FX_Water_Surfacing" }, self.position);
+        }
         let goal = self.swims.take().or((npc.traits.aquatic && deep.is_some()).then_some(self.position));
         if let Some(to) = goal.filter(|_| self.fighter.alive()) {
             self.board(npc, to, deep, pools, solids);
@@ -2020,6 +2045,9 @@ impl<'a> Foe<'a> {
             // Sans regarder derrière lui : ni mur ni vide n'arrêtent celui qui suit un chemin, ses points les évitent.
             (Stride::Go(way), _) => (self.heading, self.facing_left) = (way, way < 0.0),
             (Stride::Leap(velocity), Some(body)) => {
+                if !self.sailing {
+                    self.fighter.leap(underfoot(solids, body.position.0, body.position.1 + npc.spawn.size.1 / 2.0));
+                }
                 (body.velocity, self.sailing, self.ground) = (velocity, true, None);
                 self.facing_left = velocity.0 < 0.0;
             }
@@ -2073,7 +2101,11 @@ impl<'a> Foe<'a> {
                 water::swim(body, deep, (way(to.0 - body.position.0, reach), way(to.1 - body.position.1, 1.0)), npc.traits.wild.force, npc.spawn.size);
                 gait = moves.find(if body.velocity.0.hypot(body.velocity.1) > 5.0 { "swimming-forward" } else { "swimming-idle" });
             }
+            let (falling, aloft) = (body.velocity.1, self.ground.is_none());
             let touches = body.step(solids, STEP);
+            if let Some(t) = touches.iter().find(|t| t.normal.1 < -0.3).filter(|_| aloft) {
+                self.fighter.land(falling, solids[t.solid].surface);
+            }
             if let Some(at) = root {
                 (body.position, body.velocity) = (at, (0.0, 0.0));
             }
@@ -2118,6 +2150,7 @@ impl<'a> Foe<'a> {
         self.fighter.burn(&npc.traits, self.facing_left, false);
         self.fighter.act(wants, &self.gear.arms, self.gear.moveset(), self.gear.guard.is_some(), &self.animation);
         self.stance = self.fighter.advance(&mut self.animation, pace, &self.gear.arms);
+        self.tread(npc, solids);
         let limbs = self.limbs(npc, hero);
         self.fighter.aim(&limbs, &self.gear.arms, self.position, solids);
     }
@@ -2196,6 +2229,27 @@ impl<'a> Foe<'a> {
         }
         self.beast.iter_mut().for_each(Beast::startle);
         self.jolt(npc, force);
+    }
+
+    /// UI_CombatDrum : ce que le joueur entend de ses coups.
+    fn drum(&self, before: f32, outcome: Outcome) {
+        let lost = before - self.fighter.health;
+        let name = match outcome {
+            _ if self.traits.timbre.quiet => return,
+            Outcome::Killed if self.traits.top_health => "UI_CombatDrum_EnemyKillSpecial_01",
+            Outcome::Killed => "UI_CombatDrum_EnemyKill_01",
+            Outcome::Hurt if lost > 30.0 => "UI_CombatDrum_EnemyDamageHeavy_01",
+            Outcome::Hurt if lost > 13.0 => "UI_CombatDrum_EnemyDamageLight_01",
+            _ => return,
+        };
+        noise::cue(name, self.position);
+    }
+
+    /// Les pas de ce moment, selon ce qu'il foule.
+    fn tread(&mut self, npc: &Npc, solids: &[Solid]) {
+        let (x, feet) = (self.position.0, self.position.1 + npc.spawn.size.1 / 2.0);
+        self.fighter.at = self.position;
+        self.fighter.tread(|| underfoot(solids, x, feet));
     }
 
     /// Un coup reçu : il réplique s'il est armé, et le choc le déplace.

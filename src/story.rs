@@ -106,6 +106,7 @@ impl Event {
             deeds.push(Deed::Alone(0));
         }
         deeds.extend(text(node, "SetCustomAnimation").map(|name| Deed::Pose(0, name)));
+        deeds.extend(["PlaySound", "PlayCharacterSound"].into_iter().filter_map(|tag| text(node, tag)).filter(|s| !s.is_empty()).map(Deed::Ring));
         if flag(node, "SaveGame") {
             deeds.push(Deed::Save);
         }
@@ -156,6 +157,8 @@ pub enum Deed {
     /// Cet objet aussi.
     Yield(&'static str),
     Say(String),
+    /// PlaySound, et PlayCharacterSound.
+    Ring(String),
     Save,
 }
 
