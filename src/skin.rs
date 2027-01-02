@@ -18,6 +18,9 @@ pub fn parse(xml: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Ce qui distingue un torse aux ailes repliées.
+pub const FOLDED: &str = "-wings";
+
 /// Habillage d'un animal : chaque pièce, et ses autres vues (-b de trois quarts ou gueule ouverte, -front, -c).
 pub fn beast(pairs: &[(String, String)], dict: &TextureDictionary) -> Skin {
     let mut skin = Skin::new();
@@ -34,8 +37,8 @@ pub fn beast(pairs: &[(String, String)], dict: &TextureDictionary) -> Skin {
 
 /// Règles de LoadSkinTextures pour BoneSetupType.HUMAN.
 /// `straight` est l'animation de référence qui liste les pièces remplaçables.
-/// Les ailes (WingedTextures) ne sont pas gérées.
-pub fn human(pairs: &[(String, String)], straight: &Animation, dict: &TextureDictionary) -> Skin {
+/// `winged` (WingedTextures) : le torse qui porte des ailes repliées, s'il existe.
+pub fn human(pairs: &[(String, String)], straight: &Animation, dict: &TextureDictionary, winged: bool) -> Skin {
     let mut skin = Skin::new();
     let mut replace = |name: String, texture: String| {
         // Une entrée absente du dictionnaire est ignorée : la pièce d'origine reste.
@@ -51,6 +54,8 @@ pub fn human(pairs: &[(String, String)], straight: &Animation, dict: &TextureDic
         {
             continue;
         }
+        let folded = format!("{texture}{FOLDED}");
+        let texture = if winged && name == "torso" && dict.entries.contains_key(&folded) { &folded } else { texture };
         replace(name.clone(), texture.clone());
         if name == "torso" || name == "toes" {
             replace(format!("{name}-b"), format!("{texture}-b"));

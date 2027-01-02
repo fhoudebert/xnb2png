@@ -1,5 +1,6 @@
 //! Fiches Content/Characters et couleurs Content/Settings/Colors.xml.
 use crate::inventory::path;
+use crate::chatter::{self, Gaze};
 use crate::errands::Follow;
 use crate::feuds::Feud;
 use crate::story::{Fight, Part};
@@ -161,6 +162,8 @@ pub struct Traits {
     pub colossal: bool,
     /// ActivePotions = FLY : ses ailes, s'il les a toujours ouvertes et s'il marche dès qu'il touche terre.
     pub winged: Option<Wings>,
+    /// Il a des plumes, et pas seulement le don de voler (Wings).
+    pub feathered: bool,
     pub timbre: Timbre,
     /// NoCombatAreaMusic : ses combats ont leur propre musique.
     pub hushed: bool,
@@ -207,6 +210,7 @@ impl Default for Traits {
             rooted: false,
             colossal: false,
             winged: None,
+            feathered: false,
             drops: vec![],
             nimble: false,
             timbre: Timbre::default(),
@@ -260,7 +264,8 @@ fn invalid(message: String) -> io::Error {
 }
 
 /// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
-const TRAITS: [&str; 69] = [
+const TRAITS: [&str; 70] = [
+    "Wings",
     "NoCombatAreaMusic",    "SoundClass", "DialogSoundClass", "NextPainSound", "HitType", "NoHitDrums",
     "EndGiant",    "ActivePotions_AIState", "Fly_GroundWalk",    "ActionsFromOwner",
     "Ridable", "Maxspeed_Sprinting", "ForceMultiply_Running", "ForceMultiply_Sprinting", "ForceMultiply_Jump",
@@ -349,6 +354,18 @@ fn attacks_within(xml: &str) -> Option<f32> {
     xml.split("<CharacterAction>").skip(1).filter_map(|b| b.split("</CharacterAction>").next()).filter(attack).map(|b| element(b, "FocusDistance").and_then(|d| d.parse().ok()).unwrap_or(0.0)).reduce(f32::max)
 }
 
+/// AIType de la fiche, hors des listes où ce mot désigne quelqu'un d'autre.
+fn species(xml: &str) -> Option<String> {
+    let mut own = xml.to_string();
+    for list in ["CharacterActions", "Dialogs", "StateBehavoirs", "Gestures"] {
+        let (open, close) = (format!("<{list}>"), format!("</{list}>"));
+        while let Some((before, rest)) = own.split_once(&open) {
+            own = format!("{before}{}", rest.split_once(&close).map_or("", |r| r.1));
+        }
+    }
+    element(&own, "AIType").map(str::to_string)
+}
+
 /// StateBehavoir à ForceWalk, sans condition ni but : il marche toujours.
 fn walks(xml: &str) -> bool {
     let plain = |b: &&str| !b.contains("<Is") && !b.contains("<GoTo") && !b.contains("<AIState");
@@ -371,7 +388,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     let (mut teaches, mut resets, mut poses) = (None, None, None);
     let (mut attacks, mut drops, mut walks) = (None, None, false);
     let (mut fears, mut spread, mut voices) = (None, None, None);
-    let mut part = Part::default();
+    let (mut part, mut silent) = (Part::default(), false);
     for _ in 0..16 {
         let Some(current) = next.take() else { break };
         let path = find(characters, &format!("{current}.xml"))
@@ -404,16 +421,18 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         kind = kind.or_else(|| element(&xml, "Type").map(str::to_string));
         scale = scale.or_else(|| element(&xml, "AnimationScale").and_then(|s| s.parse().ok()));
         for (tag, value) in fields.iter_mut().filter(|f| f.1.is_none()) {
-            *value = element(&xml, tag).map(str::to_string);
+            // AIType : le sien, pas celui que vise une de ses actions.
+            *value = if *tag == "AIType" { species(&xml) } else { element(&xml, tag).map(str::to_string) };
         }
         // Les actions de BaseActions s'ajoutent à celles de la fiche.
         let base = element(&xml, "BaseActions").and_then(|b| find(characters, &format!("{b}.xml"))).and_then(|p| fs::read_to_string(p).ok());
-        let mut own = Vec::new();
+        let (mut own, mut gazes) = (Vec::new(), Vec::new());
         for xml in [base.as_deref(), Some(xml.as_str())].into_iter().flatten() {
             if let Ok(doc) = Document::parse(xml.trim_start_matches('\u{feff}')) {
                 part.fights.extend(Fight::list(doc.root_element()));
                 part.follows.extend(Follow::list(doc.root_element()));
                 own.extend(Feud::list(doc.root_element()));
+                gazes.extend(Gaze::list(doc.root_element()));
             }
         }
         // BaseDialog et BaseBehavoir : dialogues et buts pris à une autre fiche.
@@ -425,6 +444,16 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         }
         // Celles des parents viennent avant celles de l'enfant.
         part.feuds.splice(0..0, own);
+        part.gazes.splice(0..0, gazes);
+        // Classes.cs : sans parent, BaseGestures remplace les siens.
+        let lent = element(&xml, "BaseGestures").filter(|_| element(&xml, "BaseFile").is_none());
+        let lent = lent.and_then(|b| Some((b.to_string(), without_comments(&fs::read_to_string(find(characters, &format!("{b}.xml"))?).ok()?))));
+        let (source, speech) = lent.as_ref().map_or((current.as_str(), &xml), |(b, x)| (b.as_str(), x));
+        if let Some(Ok(doc)) = (!silent).then(|| Document::parse(speech.trim_start_matches('\u{feff}'))) {
+            part.lines.splice(0..0, chatter::Line::list(doc.root_element(), source));
+        }
+        silent |= element(&xml, "NoBaseGestures") == Some("true");
+        part.voices = Some(part.voices).filter(|v| *v > 0).or_else(|| element(speech, "VoiceAmount")?.parse().ok()).unwrap_or(0);
         if let Ok(doc) = Document::parse(xml.trim_start_matches('\u{feff}')) {
             part.merge(doc.root_element());
         }
@@ -506,6 +535,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         sunlit: flag("ApolloPowers"),
         divine: flag("GodDeath"),
         winged: field("ActivePotions").filter(|p| p.contains("FLY") && !flag("ApolloPowers")).map(|_| Wings { always: field("ActivePotions_AIState").is_none(), walks: flag("Fly_GroundWalk") }),
+        feathered: flag("Wings"),
         colossal: flag("EndGiant"),
         rooted: field("ActivePotions").is_some_and(|p| p.contains("STATIC")),
         grain: number("BoneTextureScale").unwrap_or(1.0),
@@ -577,6 +607,13 @@ mod tests {
         let c = load(&dir, "fils").unwrap();
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(c, Character { traits: Traits { timbre: Timbre { kind: "HUMAN".into(), file: "fils".into(), ..Timbre::default() }, ..Traits::default() }, part: Part::default(), follows_owner: false, kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, spread: 0.0, items: vec![], hands: None, choices: vec![], sells: vec![], gifts: vec![], teaches: None, resets: false, name: "fils".into(), habit: None, poses: vec![] });
+    }
+
+    #[test]
+    fn sorte_et_cible() {
+        let action = "<CharacterActions><CharacterAction><AIType>PLAYER</AIType></CharacterAction></CharacterActions>";
+        assert_eq!(species(&format!("<C>{action}<AIType>DOG</AIType></C>")).as_deref(), Some("DOG"));
+        assert_eq!(species(&format!("<C>{action}</C>")), None);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Personnages non joueurs : repos, combat contre le joueur, santé et mort.
 use crate::bones::Bones;
+use crate::chatter::{faces, Moment, Seen, Tongue};
 use crate::water::{self, Pool};
 use crate::beasts::{footing, Beast, Jaws, Order, Sense};
 use crate::actors::{self, Fixed, Hero, Kind as Nature, Limb, Npc};
@@ -12,7 +13,7 @@ use crate::combat::{self, Blow, Fighter, Moves, Outcome, Stance, Target, Wants, 
 use crate::equipment::Equipment;
 use crate::game::Play;
 use crate::level::{UNIT, WATCHMAN};
-use crate::noise;
+use crate::noise::{self, Bank, Noise, Throat};
 use crate::physics::{support, underfoot, Body, Kind, Polygon, Solid, Vec2, STEP};
 use crate::player::Player;
 use crate::scene::Frame;
@@ -43,6 +44,8 @@ const REACH: f32 = 7.0;
 const NOISE: f32 = 25.0;
 /// CharacterCheckTime : on choisit sa cible de temps à autre, chacun à son tour.
 const WATCH: usize = 12;
+/// Au-delà (et des trois cinquièmes en hauteur), on est hors de vue, et l'on se tait.
+const EARSHOT: f32 = 50.0;
 /// Une explosion s'entend de loin.
 const BANG: f32 = 50.0;
 /// AIThreatLevel : une arme qui fait moins de dégâts n'effraie pas un loup.
@@ -150,6 +153,10 @@ struct Foe<'a> {
     detour: (f32, f32),
     /// Sa dernière cible.
     mark: Option<Vec2>,
+    /// Ce qu'il dit au passage, et le geste qu'il fait : de tout le corps, ou du buste.
+    tongue: Tongue,
+    tic: Option<usize>,
+    waves: bool,
 }
 
 /// Ce qu'un combattant voit de l'autre.
@@ -191,6 +198,17 @@ pub struct Crowd<'a> {
     pub arrivals: Vec<(i32, Event)>,
     /// Coups portés au sol : souffle, lieu, qui et effet.
     pub quakes: Vec<(Explosion, Vec2, Owner, String)>,
+    /// On tient un dialogue : les autres se taisent. Le joueur est dans une zone surveillée. On veut des sous-titres.
+    pub talking: bool,
+    pub menaced: bool,
+    pub captions: bool,
+    /// Gorges qui parlent encore.
+    pub uttering: Vec<u32>,
+    dice: Dice,
+    clock: f32,
+    /// OverallNextGestureTime, et GlobalNextUse de chaque geste.
+    hush: f32,
+    worn: HashMap<u64, f32>,
 }
 
 impl<'a> Crowd<'a> {
@@ -206,7 +224,13 @@ impl<'a> Crowd<'a> {
             }
             foe
         });
-        Crowd { hero, npcs, foes: foes.collect(), hostile, paths, pools: vec![], steed: None, truce: false, tick: 0, puffs: vec![], dirges: vec![], arrivals: vec![], quakes: vec![] }
+        Crowd { hero, npcs, foes: foes.collect(), hostile, paths, pools: vec![], steed: None, truce: false, tick: 0, puffs: vec![], dirges: vec![], arrivals: vec![], quakes: vec![], talking: false, menaced: false, captions: false, uttering: vec![], dice: Dice::new(npcs.len() as u64 + 77), clock: 0.0, hush: 0.0, worn: HashMap::new() }
+    }
+
+    /// Avec ou sans sous-titres, et de quoi tirer leurs paroles au sort.
+    pub fn voiced(mut self, captions: bool, seed: u64) -> Self {
+        (self.captions, self.dice) = (captions, Dice::new(seed));
+        self
     }
 
     /// Avec les eaux du niveau.
@@ -419,6 +443,7 @@ impl<'a> Crowd<'a> {
             let swims = self.npcs[i].look.kind.swims();
             play.sit((self.foes[i].fighter.alive() && !self.foes[i].absent).then_some((seat, speed, swims.then_some(left))));
         }
+        self.chatter(play, solids);
         let player_limbs = play.limbs();
         for (i, (foe, npc)) in self.foes.iter_mut().zip(self.npcs).enumerate() {
             if npc.traits.team == play.team() || Some(i) == self.steed || foe.gone() || truce || foe.stone.is_some() {
@@ -546,6 +571,196 @@ impl<'a> Crowd<'a> {
         }
     }
 
+    /// AI.cs : chacun choisit un geste ou une parole selon son humeur et celui qu'il regarde.
+    fn chatter(&mut self, play: &Play, solids: &[Solid]) {
+        self.clock += STEP;
+        let (now, hero) = (self.clock, play.body.position);
+        if self.talking {
+            // NextGestureAfter.
+            self.hush = now + 2.0;
+        }
+        for i in 0..self.foes.len() {
+            let (foe, npc) = (&self.foes[i], &self.npcs[i]);
+            if npc.part.lines.is_empty() {
+                continue;
+            }
+            let (dx, dy) = ((foe.position.0 - hero.0).abs(), (foe.position.1 - hero.1).abs());
+            let away = dx > EARSHOT || dy > EARSHOT * 0.6 || foe.absent || foe.hidden || foe.turret.is_some() || foe.stone.is_some() || !foe.fighter.alive();
+            if away || self.talking || !play.fighter.alive() || now < 1.0 {
+                let moves = self.hero.moves_of(npc);
+                let foe = &mut self.foes[i];
+                if self.talking && foe.tongue.until > now {
+                    noise::push(Noise::Hush(foe.fighter.throat));
+                }
+                (foe.tongue.line, foe.tongue.until, foe.tongue.caption) = (None, 0.0, None);
+                foe.rest(npc, moves);
+                continue;
+            }
+            if i % WATCH == self.tick % WATCH {
+                self.look_about(i, play, solids);
+            }
+            self.utter(i);
+        }
+    }
+
+    /// CheckForCharacters : qui regarde-t-il, et qui a-t-il vu en dernier ?
+    fn look_about(&mut self, i: usize, play: &Play, solids: &[Solid]) {
+        let (foe, npc, now) = (&self.foes[i], &self.npcs[i], self.clock);
+        let hero = play.body.position;
+        let state = foe.state(npc);
+        // FINDENEMY : il ne voit plus celui qu'il combat.
+        let mark = foe.prey.map_or(hero, |(j, _)| self.foes[j].position);
+        let sees = distance(mark, foe.position) < LOST && clear(solids, foe.position, mark);
+        let old = foe.tongue.gaze.filter(|g| g.1 > now);
+        let watched = foe.tongue.target.filter(|t| t.1 > now).map(|t| t.0);
+        // NotAfterGesture : il vient de parler, il passe à autre chose.
+        let spoken = foe.tongue.until < now && foe.tongue.next > now;
+        let pick = |who: usize, at: Vec2, seen: Seen| {
+            let rule = foe.tongue.gazes.iter().rev().copied().find(|r| {
+                let gaze = &npc.part.gazes[*r];
+                gaze.catches(&state, &seen) && !(gaze.once && spoken) && (gaze.most == 0 || foe.tongue.counts.len() < gaze.most) && (seen.known || gaze.behind || faces(foe.position, foe.facing_left, at))
+            })?;
+            (npc.part.gazes[rule].through || clear(solids, foe.position, at)).then_some((rule, seen.far, who))
+        };
+        let speed = |v: Vec2| v.0.hypot(v.1);
+        let others = self.foes.iter().zip(self.npcs).enumerate().filter(|(j, (f, _))| *j != i && f.fighter.alive() && !f.absent && !f.hidden && !f.spared);
+        let others = others.filter(|(_, (f, _))| distance(f.position, foe.position) < 110.0).filter_map(|(j, (f, n))| {
+            let velocity = f.body.as_ref().map_or((0.0, 0.0), |b| b.velocity);
+            let charging = f.fighter.charge > 0.05 || f.fighter.striking;
+            pick(j + 1, f.position, Seen { kind: &n.traits.wild.species, far: distance(f.position, foe.position), speed: speed(velocity), charging, menace: false, known: watched == Some(j + 1) })
+        });
+        let charging = play.fighter.charge > 0.05 || play.fighter.striking;
+        let player = pick(PLAYER, hero, Seen { kind: "player", far: distance(hero, foe.position), speed: speed(play.body.velocity), charging, menace: self.menaced, known: watched == Some(PLAYER) });
+        let best = feuds::best(others.chain(player));
+        // En plein combat, c'est son adversaire qu'il regarde.
+        let fought = (foe.angry || foe.prey.is_some()).then(|| foe.prey.map_or(PLAYER, |(j, _)| j + 1)).filter(|_| sees);
+        let target = fought.or(best.map(|b| b.2));
+        // Il se tourne vers celui qui l'arrête.
+        let turn = best.filter(|b| b.2 == PLAYER && !npc.part.gazes[b.0].aloof && foe.held(npc).is_some() && foe.up && foe.heading == 0.0 && foe.beast.is_none() && !foe.fighter.busy());
+        let turn = turn.map(|_| hero.0 < foe.position.0);
+        let fresh = best.filter(|b| npc.part.gazes[b.0].afresh && watched != Some(b.2));
+        if let Some(left) = turn {
+            self.foes[i].facing_left = left;
+        }
+        let tongue = &mut self.foes[i].tongue;
+        (tongue.sees, tongue.hero) = (sees, hero);
+        if let Some(who) = target {
+            // AISearchTime, et deux secondes et demie.
+            tongue.target = Some((who, now + 15.5));
+        }
+        tongue.gaze = best.map(|(rule, ..)| (rule, now + 0.25 + npc.part.gazes[rule].off)).or(old);
+        if fresh.is_some() {
+            (tongue.line, tongue.next) = (None, 0.0);
+        }
+    }
+
+    /// Le geste en cours, le suivant, et ce qu'il fait entendre.
+    fn utter(&mut self, i: usize) {
+        let (npc, now) = (&self.npcs[i], self.clock);
+        let moves = self.hero.moves_of(npc);
+        let tongue = &mut self.foes[i].tongue;
+        tongue.gaze = tongue.gaze.filter(|g| g.1 > now);
+        let (foe, lines) = (&self.foes[i], &npc.part.lines);
+        let state = foe.state(npc);
+        let steady = state == foe.tongue.state;
+        let gaze = foe.tongue.gaze.map(|g| &npc.part.gazes[g.0]);
+        let target = foe.tongue.target.filter(|t| t.1 > now).map(|t| t.0);
+        let far = match target {
+            Some(PLAYER) | None => None,
+            Some(j) => self.foes.get(j - 1).map(|f| (self.npcs[j - 1].traits.wild.species.as_str(), f.position)),
+        };
+        let focus = if target == Some(PLAYER) { Some(("player", foe.tongue.hero)) } else { far };
+        let cut = foe.tongue.line.is_some_and(|l| !lines[l].suits(&state));
+        let idle = foe.tongue.line.is_none() || cut || foe.tongue.next < now;
+        let mut line = foe.tongue.line.filter(|_| !cut);
+        if steady && idle && self.hush < now && !gaze.is_some_and(|g| g.quiet) {
+            let seated = matches!(npc.spawn.state.as_str(), "ONCHAIR" | "SITTING" | "DEAD" | "GROUND") && !foe.up;
+            let moment = Moment {
+                state: &state,
+                focus: focus.map(|(kind, at)| (kind, distance(at, foe.position))),
+                upright: !seated,
+                armed: !foe.gear.arms.hands,
+                talks: !npc.part.talks.is_empty(),
+                voice: foe.tongue.voice,
+            };
+            let worn = |l: &usize| self.worn.get(&lines[*l].key).is_some_and(|t| *t > now);
+            let spent = |l: &usize| lines[*l].most > 0 && foe.tongue.counts.get(&lines[*l].class).is_some_and(|n| *n >= lines[*l].most);
+            let open: Vec<usize> = foe.tongue.lines.iter().copied().filter(|l| lines[*l].fits(&moment) && !worn(l) && !spent(l)).collect();
+            let forced: Vec<usize> = open.iter().copied().filter(|l| lines[*l].forced).collect();
+            let open = if forced.is_empty() { open } else { forced };
+            line = (!open.is_empty()).then(|| open[self.dice.below(open.len())]);
+            // Deux sous-titres de la même humeur ne se couvrent pas.
+            if line.is_some_and(|l| !lines[l].constant) && self.foes.iter().any(|f| f.tongue.caption.as_ref().is_some_and(|c| c.1 > now) && f.tongue.state == state) {
+                line = None;
+            }
+        }
+        let uttering = self.uttering.contains(&foe.fighter.throat);
+        let ready = foe.fighter.charge < 0.1 && !foe.fighter.busy() && foe.tongue.next < now;
+        let foe = &mut self.foes[i];
+        foe.tongue.state = state;
+        (foe.tongue.line, foe.tongue.until) = (line, if cut { 0.0 } else { foe.tongue.until });
+        // Le geste dure autant que la voix.
+        if foe.tongue.until < now && uttering && (foe.waves || foe.tic.is_some()) && !cut {
+            foe.tongue.until = now + 0.1;
+        }
+        if foe.tongue.caption.as_ref().is_some_and(|c| c.1 <= now) {
+            foe.tongue.caption = None;
+        }
+        if foe.tongue.until > now {
+            return;
+        }
+        foe.rest(npc, moves);
+        let Some(line) = line.map(|l| &lines[l]).filter(|l| ready && self.worn.get(&l.key).is_none_or(|t| *t < now)) else { return };
+        if self.dice.roll() < line.probability && (foe.beast.is_none() || !line.sound.is_empty()) {
+            let still = foe.stride == Stride::Stay && foe.heading == 0.0 && foe.wings.is_none() && foe.seat.is_none();
+            let pose = line.animation.as_deref().and_then(|a| moves.find(a)).filter(|_| foe.beast.is_none());
+            let length = pose.map_or(0.0, |p| moves.anims[p].duration());
+            if let Some(name) = line.animation.as_deref().filter(|_| pose.is_some()) {
+                let whole = !name.contains("torso");
+                foe.tongue.until = now + length;
+                if !whole {
+                    (foe.fighter.speech, foe.waves) = (pose, true);
+                } else if still && !matches!(npc.spawn.state.as_str(), "ONCHAIR" | "SITTING" | "GROUND") {
+                    foe.tic = pose;
+                }
+            }
+            if still && line.look != 0.0 {
+                foe.facing_left = line.look < 0.0;
+            } else if let Some((_, at)) = focus.filter(|_| still && !line.text.is_empty() && foe.beast.is_none() && !gaze.is_some_and(|g| g.aloof)) {
+                foe.facing_left = at.0 < foe.position.0;
+            }
+            if self.captions && !line.text.is_empty() {
+                foe.tongue.caption = Some((line.text.clone(), now + 2.5 + length.max(line.text.len() as f32 / 15.0)));
+            }
+            if !line.sound.is_empty() {
+                if npc.part.voices > 0 && foe.tongue.voice.is_none() {
+                    foe.tongue.voice = Some(line.voice.unwrap_or_else(|| self.dice.below(npc.part.voices)));
+                }
+                let bank = if line.dialog { Bank::Voices } else if line.vocal { Bank::Vocals } else { Bank::Effects };
+                let throat = (bank != Bank::Effects).then_some(Throat { id: foe.fighter.throat, polite: false });
+                noise::push(Noise::Cue { bank, names: line.cues(foe.tongue.voice), at: Some(foe.position), throat });
+                self.hush = now + 3.0;
+            }
+            if line.rest > 0.0 {
+                self.worn.insert(line.key, now + line.rest);
+            }
+            if line.most > 0 {
+                *foe.tongue.counts.entry(line.class).or_default() += 1;
+            }
+        }
+        foe.tongue.next = now + line.next.0 + self.dice.roll() * line.next.1;
+    }
+
+    /// Les sous-titres du moment : centre et haut (unités), texte et opacité.
+    pub fn subtitles(&self) -> Vec<(Vec2, f32, &str, f32)> {
+        let list = self.foes.iter().zip(self.npcs).filter(|(f, _)| f.fighter.alive() && !f.absent);
+        list.filter_map(|(f, n)| {
+            let (text, until) = f.tongue.caption.as_ref()?;
+            let up = if matches!(n.spawn.state.as_str(), "ONCHAIR" | "SITTING") { 0.25 } else { 0.5 };
+            Some((f.position, f.position.1 - n.spawn.size.1 * up, text.as_str(), (until - self.clock).clamp(0.0, 1.0)))
+        }).collect()
+    }
+
     /// Les coups qu'ils se portent entre eux.
     fn brawl(&mut self) {
         for i in 0..self.foes.len() {
@@ -657,6 +872,8 @@ impl<'a> Crowd<'a> {
             foe.tasks = part.errands.iter().enumerate().filter(|(_, e)| e.gate.open(holds)).filter_map(|(i, e)| Some((i, place(&e.goal)?))).collect();
             foe.leash = part.follows.iter().rev().find(|f| f.gate.open(holds)).cloned();
             foe.feuds = part.feuds.iter().enumerate().filter(|(_, f)| f.gate.open(holds)).map(|(i, _)| i).collect();
+            foe.tongue.lines = part.lines.iter().enumerate().filter(|(_, l)| l.gate.open(holds)).map(|(i, _)| i).collect();
+            foe.tongue.gazes = part.gazes.iter().enumerate().filter(|(_, g)| g.gate.open(holds)).map(|(i, _)| i).collect();
             let waits = |c: &Option<String>| c.as_deref().is_some_and(|c| !holds(c));
             foe.traits.untouchable = npc.traits.untouchable || waits(&part.untouchable);
             foe.traits.no_death = npc.traits.no_death || waits(&part.no_death);
@@ -1539,6 +1756,9 @@ impl<'a> Foe<'a> {
             drops: 0.0,
             detour: (0.0, 1.0),
             mark: None,
+            tongue: Tongue::default(),
+            tic: None,
+            waves: false,
             traits,
             absent: false,
             hidden: npc.part.hidden.is_some(),
@@ -1567,6 +1787,40 @@ impl<'a> Foe<'a> {
                 beast.jaws = jaws;
                 beast
             }),
+        }
+    }
+
+    /// Son AIState.
+    fn state(&self, npc: &Npc) -> String {
+        let gaze = self.held(npc);
+        let state = match &self.beast {
+            Some(beast) => beast.temper(),
+            None if self.scared.is_some() || self.exile.is_some() || self.fighter.burning().is_some() && !npc.traits.fearless => "SCARED",
+            None if self.angry || self.prey.is_some() => if self.tongue.sees { "COMBAT" } else { "FINDENEMY" },
+            None if self.errand.is_some() => "GOTO",
+            None if self.following => "FOLLOW",
+            None if gaze.is_some() => gaze.unwrap_or_default(),
+            None if self.strayed => "RETURN_ENEMYLOST",
+            None if matches!(self.mood.as_str(), "" | "NONE") => "STATIONARY",
+            None => self.mood.as_str(),
+        };
+        state.to_string()
+    }
+
+    /// L'humeur où le met celui qu'il regarde, et qui l'arrête.
+    fn held<'n>(&self, npc: &'n Npc) -> Option<&'n str> {
+        self.tongue.gaze.map(|g| npc.part.gazes[g.0].state.as_str()).filter(|s| matches!(*s, "THREATEN" | "COWER" | "ONGUARD" | "STATIONARY"))
+    }
+
+    /// Il finit son geste et reprend sa pose.
+    fn rest(&mut self, npc: &Npc, moves: Moves) {
+        if std::mem::take(&mut self.waves) {
+            self.fighter.speech = None;
+        }
+        if self.tic.take().is_some() && self.acting.is_none() {
+            if let Some(rest) = npc.rest().iter().find_map(|n| moves.find(n)) {
+                self.animation.transition_to(rest, 0.3);
+            }
         }
     }
 
@@ -1726,7 +1980,7 @@ impl<'a> Foe<'a> {
                 self.brisk = false;
                 self.stride = self.legs.toward(at, grounded, slow, false, home, paths, solids);
             }
-        } else if self.mood.starts_with("WANDER") && !lying && npc.spawn.state != "SITTING" && far < 90.0 {
+        } else if self.mood.starts_with("WANDER") && !lying && npc.spawn.state != "SITTING" && far < 90.0 && self.held(npc).is_none() {
             self.brisk = self.mood != "WANDER";
             self.stride = self.legs.wander(at, paths);
         }
@@ -2096,7 +2350,7 @@ impl<'a> Foe<'a> {
                 body.step(solids, STEP);
                 (self.position, self.ground, self.up) = (body.position, None, true);
                 let along = if self.facing_left { -body.velocity.0 } else { body.velocity.0 };
-                gait = moves.find(if along > 4.0 { "flying-forward" } else if along < -4.0 { "flying-backward" } else { "flying-idle" });
+                gait = moves.find(if npc.traits.feathered { "flying-wings-idle" } else if along > 4.0 { "flying-forward" } else if along < -4.0 { "flying-backward" } else { "flying-idle" });
             }
         }
         let climbs = matches!(self.stride, Stride::Climb(_)) || flight.is_some();
@@ -2151,7 +2405,7 @@ impl<'a> Foe<'a> {
             }
         } else if let Some((pose, _)) = self.pose.filter(|p| p.1 > self.fighter.time) {
             self.animation.transition_to(pose, 0.05);
-        } else if let Some(acting) = self.acting.filter(|_| gait.is_none()) {
+        } else if let Some(acting) = self.acting.or(self.tic).filter(|_| gait.is_none()) {
             self.animation.transition_to(acting, 0.15);
         } else if self.angry || self.prey.is_some() || self.up {
             // Il se lève s'il était assis.

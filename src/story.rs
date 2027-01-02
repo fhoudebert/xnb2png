@@ -4,6 +4,7 @@
 //! les objets dont l'étiquette (Tag) est ce mot, puis fait avancer les objectifs qui l'attendent. Ce module
 //! ne connaît ni le décor ni les personnages : il rend des effets (`Deed`) que le jeu applique.
 use crate::character::find;
+use crate::chatter::{Gaze, Line};
 use crate::errands::{Errand, Follow};
 use crate::feuds::Feud;
 use roxmltree::{Document, Node};
@@ -321,6 +322,10 @@ pub struct Part {
     pub spared: Option<String>,
     /// Une action sans condition lui fait voir le joueur à travers les murs (IgnoreLOS).
     pub keen: bool,
+    /// Ce qu'il dit au passage, en combien de voix (VoiceAmount), et qui attire son regard.
+    pub lines: Vec<Line>,
+    pub voices: usize,
+    pub gazes: Vec<Gaze>,
 }
 
 impl Part {

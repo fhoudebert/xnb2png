@@ -248,6 +248,15 @@ pub enum Signal {
     Alarm,
     /// MUSIC et MUSIC_STAY.
     Music,
+    /// THREATENZONE : les gardes y surveillent le joueur de près.
+    Threat,
+}
+
+impl Signal {
+    /// Elle sert à chaque passage.
+    fn stays(self) -> bool {
+        matches!(self, Signal::Alarm | Signal::Threat)
+    }
 }
 
 /// Ce que l'histoire attache à un objet.
@@ -860,6 +869,7 @@ impl Parser<'_> {
     fn zone(&mut self, e: Node) -> bool {
         let (Some(class), Some(at)) = (text(e, "Classfile"), child(e, "Position")) else { return false };
         let (signal, reach) = match class.strip_prefix("Trigger\\") {
+            _ if class.eq_ignore_ascii_case("Editor\\threaten_zone") => (Signal::Threat, 0.0),
             Some("trigger") => (Signal::Level, 10.0),
             Some("trigger_area") => (Signal::Level, 0.0),
             Some("worldtrigger") => (Signal::World, 10.0),
@@ -868,7 +878,7 @@ impl Parser<'_> {
             _ => return false,
         };
         let words = text(e, "Trigger").map_or("", str::trim).to_string();
-        if !words.is_empty() || signal == Signal::Alarm {
+        if !words.is_empty() || signal.stays() {
             self.zones.push(Zone { at: (number(at, "X"), number(at, "Y")), reach, half: (number(e, "Width") / 2.0, number(e, "Height") / 2.0), words, signal });
         }
         true
@@ -1727,7 +1737,7 @@ impl Level {
         };
         let crossed: Vec<(Signal, String)> = self.zones.iter().filter(|z| inside(z)).map(|z| (z.signal, z.words.clone())).collect();
         // Une alarme reste ; les autres zones servent une fois, toutes celles du même mot ensemble.
-        self.zones.retain(|z| z.signal == Signal::Alarm || !crossed.iter().any(|(_, w)| *w == z.words));
+        self.zones.retain(|z| z.signal.stays() || !crossed.iter().any(|(_, w)| *w == z.words));
         crossed
     }
 
@@ -2101,7 +2111,7 @@ impl Level {
         }
         self.solids.iter_mut().for_each(|s| s.motion = (0.0, 0.0));
         // Les zones déjà traversées ont laissé leur mot.
-        self.zones.retain(|z| z.signal == Signal::Alarm || !z.words.split_whitespace().all(|w| memory.triggers.contains(w)));
+        self.zones.retain(|z| z.signal.stays() || !z.words.split_whitespace().all(|w| memory.triggers.contains(w)));
         self.slide(f32::MAX);
         for chest in &mut self.chests {
             if let Some(contents) = memory.chests.get(&chest.id) {

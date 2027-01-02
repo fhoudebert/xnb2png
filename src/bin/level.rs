@@ -216,6 +216,8 @@ struct Scene {
     whim: Dice,
     /// Celui à qui l'on parle n'a pas fini sa phrase.
     voiced: bool,
+    /// Gorges qui parlent encore.
+    uttering: Vec<u32>,
     /// L'inventaire a changé : il faut se rééquiper.
     redress: bool,
     /// Depuis quand l'eau empoisonnée le tient, et quand elle blessera de nouveau.
@@ -307,7 +309,7 @@ impl Scene {
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
         let tide = if level.compass.is_some() { sea::charts(content, name, keep, &mut level.textures) } else { Default::default() };
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), slow: 1.0, zoom: 1.0, voiced: false, score: Score::read(&xml, name), tune: memory.and_then(|m| m.music.clone()), intense: false, triumph: 0.0, battle: 0.0, whim: Dice::new(seed ^ 1), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), slow: 1.0, zoom: 1.0, voiced: false, uttering: vec![], score: Score::read(&xml, name), tune: memory.and_then(|m| m.music.clone()), intense: false, triumph: 0.0, battle: 0.0, whim: Dice::new(seed ^ 1), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -456,13 +458,15 @@ impl Scene {
         }
         self.story.wait(&mut keep.saga, STEP);
         let here = play.body.position;
+        crowd.iter_mut().for_each(|c| c.menaced = false);
         if play.fighter.alive() {
             for (signal, words) in self.level.tread(here, play.size()) {
                 match (signal, crowd.as_deref_mut()) {
                     (Signal::Level, _) => self.story.add(&mut keep.saga, &words),
                     (Signal::World, _) => self.story.add_world(&mut keep.saga, &words),
                     (Signal::Alarm, Some(crowd)) => crowd.provoke(here, &self.level.solids),
-                    (Signal::Alarm, None) => {}
+                    (Signal::Threat, Some(crowd)) => crowd.menaced = true,
+                    (Signal::Alarm | Signal::Threat, None) => {}
                     (Signal::Music, _) => self.tune = Some((words, false)),
                 }
             }
@@ -1270,6 +1274,16 @@ fn add_speech(quads: &mut Vec<(usize, [Vertex; 6])>, scene: &Scene, crowd: Optio
         let lines: Vec<String> = voice.spoken().into_iter().flat_map(|l| hud::wrap(l, (screen.0 / scale - 40.0).min(900.0), font)).collect();
         quads.extend(font::speech(font, &lines, (screen.0 / 2.0, screen.1 - 150.0 * scale), screen, scale, *image, scene.level.white));
     }
+    if let (Some((font, image)), Some(crowd)) = (&scene.font, crowd) {
+        let scale = (screen.1 / 1080.0).max(1.0);
+        for (at, top, text, alpha) in crowd.subtitles() {
+            let anchor = ((at.0 * level::UNIT - camera.center.0) * camera.zoom + screen.0 / 2.0, (top * level::UNIT - camera.center.1) * camera.zoom + screen.1 / 2.0);
+            let lines = hud::wrap(text, 500.0, font);
+            let mut block = font::speech(font, &lines, anchor, screen, scale, *image, scene.level.white);
+            block.iter_mut().flat_map(|(_, v)| v).for_each(|v| v.color = v.color.map(|c| c * alpha));
+            quads.extend(block);
+        }
+    }
     let (Some((font, image)), Some(now)) = (&scene.font, &scene.talking) else { return };
     let Some((_, at, top)) = crowd.and_then(|c| c.face(now.speaker)) else { return };
     let at = (at.0 * level::UNIT, top * level::UNIT);
@@ -1731,6 +1745,8 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         scene.level.batter(zones, force) || shut
     });
     if let Some(crowd) = crowd.as_deref_mut() {
+        crowd.talking = scene.talking.is_some();
+        crowd.uttering.clone_from(&scene.uttering);
         crowd.update(&scene.level.solids, Some(play));
     }
     scene.shots.update(&mut scene.level, Some(play), crowd.as_deref_mut());
@@ -1864,6 +1880,7 @@ fn listen(desk: &mut Option<sound::Desk>, band: &mut Soundtrack, scene: &mut Sce
     band.step(desk, &scene.score, &mood, |w| scene.story.holds(&keep.saga, None, w));
     desk.step(noises, ear, play.under_water(), if paused { 0.0 } else { 1.0 - scene.shade });
     scene.voiced = scene.talking.as_ref().is_some_and(|t| desk.speaks(t.throat));
+    scene.uttering = desk.speakers();
 }
 
 /// Un pas de son.
@@ -2069,6 +2086,8 @@ struct Options {
     /// --sound <fichier.wav> : enregistre le son d'un script. --mute : sans son.
     sound: Option<PathBuf>,
     mute: bool,
+    /// --subtitles : ce que les personnages disent au passage s'écrit aussi (Ingame Subtitles).
+    subtitles: bool,
 }
 
 /// Ce qui suit le niveau en cours.
@@ -2109,6 +2128,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
     let mut take = |flag: &str| args.iter().position(|a| a == flag).map(|i| args.remove(i)).is_some();
     let resuming = take("--continue");
     let mute = take("--mute");
+    let subtitles = take("--subtitles");
     let (collisions, playing) = (take("--collisions"), take("--play") || resuming);
     let lights = !take("--no-light");
     let at_player = take("--player") || playing;
@@ -2124,7 +2144,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
         _ => None,
     };
     let [content, name] = &args[..] else {
-        return Err("usage : level <Content> <niveau> [--play] [--player] [--collisions] [--hostile] [--at <x>,<y>] [--weapon <classe>] [--shield <classe>] [--item <classe>[:<nombre>]] [--coins <n>] [--recipe <classe>] [--know \"<mot> <mot>\"] [--saves <dossier>] [--capture <sortie.png>]\n        level <Content> --continue".into());
+        return Err("usage : level <Content> <niveau> [--play] [--player] [--collisions] [--hostile] [--subtitles] [--at <x>,<y>] [--weapon <classe>] [--shield <classe>] [--item <classe>[:<nombre>]] [--coins <n>] [--recipe <classe>] [--know \"<mot> <mot>\"] [--saves <dossier>] [--capture <sortie.png>]\n        level <Content> --continue".into());
     };
     let content = PathBuf::from(content);
     let mut keep = resume.as_ref().map_or_else(Keep::default, |s| s.keep.clone());
@@ -2148,7 +2168,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
             _ => eprintln!("{item} ne se porte pas"),
         }
     }
-    Ok(Options { sound, mute, content, name: name.clone(), capture, collisions, at_player, playing, script, keep, hostile, at, lights, shelf, resume })
+    Ok(Options { sound, mute, subtitles, content, name: name.clone(), capture, collisions, at_player, playing, script, keep, hostile, at, lights, shelf, resume })
 }
 
 /// La première scène : la partie à reprendre, ou le niveau demandé.
@@ -2251,7 +2271,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
         if std::mem::take(&mut crouched) {
             play.crouch();
         }
-        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile, scene.level.paths.clone()).bathed(scene.level.pools.clone()));
+        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile, scene.level.paths.clone()).bathed(scene.level.pools.clone()).voiced(options.subtitles, seed()));
         let (mut travel, mut loading) = (None, None);
         while let Some(part) = parts.next() {
             let (action, seconds) = part.split_once(':').ok_or("script : action:durée")?;
@@ -2480,7 +2500,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         if let Some(play) = play.as_mut().filter(|_| crouched) {
             play.crouch();
         }
-        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile, scene.level.paths.clone()).bathed(scene.level.pools.clone()));
+        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile, scene.level.paths.clone()).bathed(scene.level.pools.clone()).voiced(options.subtitles, seed()));
         let mut fades = Fades::default();
         let mut camera: Option<Camera> = None;
         let mut zoomed = 1.0;

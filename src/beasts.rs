@@ -188,6 +188,18 @@ impl Beast {
         }
     }
 
+    /// Son AIState.
+    pub fn temper(&self) -> &'static str {
+        match self.mood {
+            Mood::Still => "STATIONARY",
+            Mood::Wander => "WANDER",
+            Mood::Scared => "SCARED",
+            Mood::Hunt => "COMBAT",
+            Mood::Seek(_) => "FINDENEMY",
+            Mood::Return => "RETURN",
+        }
+    }
+
     pub fn hunting(&self) -> bool {
         matches!(self.mood, Mood::Hunt | Mood::Seek(_))
     }
