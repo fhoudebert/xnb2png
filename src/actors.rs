@@ -390,8 +390,8 @@ const ANIMATIONS: &[&str] = &[
     "torso-meleedown-charge", "torso-meleedown-release", "torso-meleedown-charge-hands", "torso-meleedown-release-hands",
     "divine_rise", "divine_inair", "prone-front-kneel", "prone-front-recover-b", "thetis_rise",
     "swimming-idle", "swimming-forward", "swimming-back",
-    "flying-idle", "flying-forward", "flying-backward", "riding", "riding-mount", "riding-dismount", "special-groundpound", "special-lunge", "torso-carry-pot", "divine_goddeath",
-    "prone-back-inair", "prone-back-recover", "idle-daphne", "daphne-awake", "item-lyre",
+    "flying-idle", "flying-forward", "flying-backward", "riding", "riding-mount", "riding-dismount", "special-groundpound", "special-lunge", "special-airlunge", "torso-carry-pot", "divine_goddeath",
+    "prone-back-inair", "prone-back-recover", "idle-daphne", "daphne-awake", "item-lyre", "gesture-weaponfidgit",
     "statue_pose01", "statue_pose02", "statue_pose03", "statue_pose04", "statue_pose05", "statue_pose06", "statue_pose07", "statue_pose08", "statue_pose09",
 ];
 
@@ -697,6 +697,18 @@ pub fn humans(
                         spares.extend(one.equip(content, bow, textures).is_ok().then_some(one));
                     }
                 }
+                if spawn.class.ends_with("zeus\\zeus") {
+                    // AI_NeededPotion et AI_IsTriggered : le scénario lui met l'épée ou la foudre en main.
+                    for arm in ["WeaponsEnemies\\Zeus-sword", "WeaponsEnemies\\Zeus-bolt"] {
+                        let mut one = Equipment::default();
+                        spares.extend(one.equip(content, arm, textures).is_ok().then_some(one));
+                    }
+                    far = None;
+                    gear = spares.first().cloned().unwrap_or(gear);
+                    traits.keeps_weapon = true;
+                }
+                // DieDropItems : le scénario décide de ce que lâchent ceux-là.
+                traits.keeps_weapon |= spawn.class.ends_with("guard-flying-end");
                 let stomp = look.items.iter().find_map(|i| Stomp::load(content, i));
                 npcs.push(Npc { stomp, spares, spawn, look, gear, far, traits, part, said: HashMap::new(), health: None, dormant, pool });
             }

@@ -730,8 +730,8 @@ impl<'a> Play<'a> {
         self.using = pressed && self.gear.tool;
         // Angle du regard, depuis les épaules.
         let look = self.target.map(|(x, y)| (self.body.position.1 - self.size.1 * 0.2 - y).atan2((x - self.body.position.0).abs()));
-        // Poussière d'os comprise : elle se lance aussi (ForceThrow).
-        let ranged = self.gear.arms.ranged || self.gear.missile.as_ref().is_some_and(|(a, _)| a.spawns.is_some() && a.trap.is_none());
+        // Ce qui ne sait que se lancer (ForceThrow) compte aussi : poussière d'os, disque, foudre.
+        let ranged = self.gear.arms.ranged || self.gear.missile.as_ref().is_some_and(|(a, _)| a.forced && a.trap.is_none() && !self.gear.tool);
         let wants = Wants {
             // Un arc ou une bombe ne frappent pas : attaquer, c'est tirer.
             attack: pressed && !ranged && !self.gear.tool && !places,
@@ -807,10 +807,10 @@ impl<'a> Play<'a> {
                 from,
                 center: self.body.position,
                 velocity,
-                ware: self.held.clone().filter(|_| i == 0),
+                ware: self.held.clone().filter(|_| i == 0 && !ammo.keeps),
             });
         }
-        self.spent = true;
+        self.spent = !ammo.keeps;
     }
 
     /// Traits lâchés depuis la dernière lecture.
@@ -823,6 +823,13 @@ impl<'a> Play<'a> {
         let Some((ammo, _)) = self.gear.missile.as_ref().filter(|_| self.fighter.aiming().is_some() && self.target.is_none()) else { return vec![] };
         let Some((from, velocity)) = self.throw_from(&self.limbs(), self.fighter.charge.max(0.75), 0.0) else { return vec![] };
         ammo.path(from, velocity, solids).into_iter().map(|(x, y)| (x * UNIT, y * UNIT)).collect()
+    }
+
+    /// Direction du regard : le viseur, ou droit devant.
+    pub fn sight(&self) -> Vec2 {
+        let p = self.body.position;
+        let ahead = if self.facing_left { (-1.0, 0.0) } else { (1.0, 0.0) };
+        self.target.map(|t| (t.0 - p.0, t.1 - p.1)).filter(|d| d.0.hypot(d.1) > 1.0).map_or(ahead, |d| (d.0 / d.0.hypot(d.1), d.1 / d.0.hypot(d.1)))
     }
 
     /// Un trait adverse, de `from` à `to`, avant la fraction `limit` du trajet.

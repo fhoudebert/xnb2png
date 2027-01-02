@@ -71,6 +71,8 @@ mod forest;
 mod hades;
 #[path = "level/sea.rs"]
 mod sea;
+#[path = "level/zeus.rs"]
+mod zeus;
 
 /// Un marchand : son nom, ses marchandises et, s'il vend des progressions, laquelle et jusqu'à quel niveau.
 struct Shop {
@@ -187,6 +189,8 @@ struct Scene {
     tide: sea::Tide,
     /// Celui d'Athéna.
     maze: athena::Maze,
+    /// Et celui de Zeus.
+    storm: zeus::Storm,
     /// L'inventaire a changé : il faut se rééquiper.
     redress: bool,
     /// Depuis quand l'eau empoisonnée le tient, et quand elle blessera de nouveau.
@@ -266,7 +270,7 @@ impl Scene {
         }
         let particles = Particles::load(content, level.ambients.iter().map(|a| a.effect.clone()), &mut level.textures, seed);
         let left = memory.map_or(&[][..], |m| &m.left);
-        let spills: Vec<Spill> = level.spills().cloned().chain(level.npcs.iter().map(Npc::spill)).chain([Spill { always: CARRIED.iter().map(|c| c.to_string()).collect(), ..Spill::default() }].iter().filter(|_| level.items.iter().any(|i| i.classfile.starts_with("Carry")) || name.eq_ignore_ascii_case("ares-eris")).cloned()).chain([Spill { always: left.iter().map(|l| l.classfile.clone()).collect(), ..Spill::default() }]).collect();
+        let spills: Vec<Spill> = level.spills().cloned().chain(level.npcs.iter().map(Npc::spill)).chain([Spill { always: CARRIED.iter().map(|c| c.to_string()).collect(), ..Spill::default() }].iter().filter(|_| level.items.iter().any(|i| i.classfile.starts_with("Carry")) || name.eq_ignore_ascii_case("ares-eris")).cloned()).chain([Spill { always: zeus::GIFTS.iter().map(|c| c.to_string()).collect(), ..Spill::default() }].iter().filter(|_| name.eq_ignore_ascii_case("zeus-palace")).cloned()).chain([Spill { always: left.iter().map(|l| l.classfile.clone()).collect(), ..Spill::default() }]).collect();
         let color = hero.as_ref().map_or([1.0; 4], Hero::color);
         let mut loot = Loot::load(content, name, &spills, color, &mut level.textures, seed);
         loot.restore(left);
@@ -278,7 +282,7 @@ impl Scene {
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
         let tide = if level.compass.is_some() { sea::charts(content, name, keep, &mut level.textures) } else { Default::default() };
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -324,7 +328,8 @@ impl Scene {
             self.particles.trigger(&cue.effect, cue.at, cue.age);
         }
         if let Some(at) = play.torch() {
-            self.particles.trigger("fire-fuse", at, Some(play.fighter.time));
+            let flame = play.gear.missile.as_ref().and_then(|(a, _)| a.flame.as_deref()).filter(|f| f.contains("lightning")).unwrap_or("fire-fuse");
+            self.particles.trigger(flame, at, Some(play.fighter.time));
             self.level.glow(at, 5.0, 0.3);
         }
         // FLICKER1 : la flamme vacille.
@@ -398,6 +403,12 @@ impl Scene {
             if classfile.ends_with("DionysusWine") {
                 keep.bag.remove(&classfile, 1);
                 self.sips += 1;
+            }
+            for extra in cue.extras {
+                if let Some((ware, count)) = Ware::load(content, &extra) {
+                    keep.bag.add(ware, count);
+                    self.redress = true;
+                }
             }
             if let Some((map, tag)) = cue.rise {
                 self.rise = Some((map, tag, 2.0));
@@ -476,7 +487,7 @@ impl Scene {
     }
 
     /// Les scénarios (LevelScripts) portés.
-    fn stage<'a>(&mut self, play: &mut Play<'a>, crowd: Option<&mut Crowd<'a>>, keep: &mut Keep, input: Input) {
+    fn stage<'a>(&mut self, content: &Path, play: &mut Play<'a>, crowd: Option<&mut Crowd<'a>>, keep: &mut Keep, input: Input) {
         self.since += STEP;
         let name = self.name.to_lowercase();
         if name.starts_with("village-") || name == "agora-gate" {
@@ -500,6 +511,8 @@ impl Scene {
             self.stage_sea(&name, play, crowd.as_deref_mut(), keep);
         } else if name.starts_with("athena") {
             self.stage_athena(&name, play, crowd.as_deref_mut(), keep);
+        } else if name.starts_with("zeus") {
+            self.stage_zeus(content, &name, play, crowd.as_deref_mut(), keep);
         } else if name.starts_with("ares") {
             self.stage_ares(&name, play, crowd.as_deref_mut(), keep);
         }
@@ -507,6 +520,7 @@ impl Scene {
             let (story, saga) = (&self.story, &keep.saga);
             crowd.stir(play.body.position, |w| story.holds(saga, None, w));
         }
+        self.plunge(&name, play, crowd.as_deref_mut());
         self.soak(play);
         self.ascend(play);
         if let Some((left, at)) = self.burst.take() {
@@ -538,6 +552,29 @@ impl Scene {
                 level.rigs.iter_mut().filter(|r| r.motion == Motion::Lift && r.tag.as_deref() != Some("5")).for_each(|r| r.sealed = sealed);
             }
             _ => {}
+        }
+    }
+
+    /// FallZone : au palais de Zeus et aux portes de l'Olympe on revient au dernier point sûr ; ailleurs, on meurt.
+    fn plunge(&mut self, name: &str, play: &mut Play, crowd: Option<&mut Crowd>) {
+        if self.level.falls.is_empty() {
+            return;
+        }
+        if play.grounded() {
+            self.haven = self.level.haven(play.body.position);
+        }
+        let level = &self.level;
+        crowd.into_iter().for_each(|c| c.lose(|at| level.falling(at)));
+        if !level.falling(play.body.position) || !play.fighter.alive() {
+            return;
+        }
+        if name == "agora-gate" || name.starts_with("zeus") {
+            if let Some(safe) = self.haven.or_else(|| level.haven(play.body.position)) {
+                (play.body.position, play.body.velocity) = (safe, (0.0, 0.0));
+            }
+        } else {
+            play.fighter.health = 0.0;
+            play.fighter.die(false, play.facing_left());
         }
     }
 
@@ -1002,6 +1039,9 @@ impl Scene {
         let mut quads = hud.world(&bars, &shields, &self.colors, camera, screen);
         quads.extend(hud.trajectory(&play.trajectory(&self.level.solids), camera, screen));
         quads.extend(hud.draw(&play.fighter, &keep.bag, &keep.purse, &self.shield_key, fades, screen));
+        if let Some(crowd) = crowd {
+            quads.extend(hud.champions(&crowd.champions(), screen));
+        }
         if let Some(panel) = &self.panel {
             let shop = self.shops.get(panel.owner).map_or("", |s| &s.name);
             let (title, help) = match panel.desk {
@@ -1099,7 +1139,7 @@ fn barred(lock: &Lock, bag: &Inventory) -> Option<String> {
 /// Ce que ferait la touche d'action ici : texte de l'info-bulle et point désigné (pixels).
 fn hint(scene: &Scene, crowd: Option<&Crowd>, position: (f32, f32), size: (f32, f32), keep: &Keep) -> Option<(String, (f32, f32))> {
     let (level, bag) = (&scene.level, &keep.bag);
-    if scene.listening() {
+    if scene.listening() || scene.frozen {
         return None;
     }
     if let Some((i, at)) = level.door_at(position, size) {
@@ -1176,6 +1216,11 @@ fn over(scene: &Scene, camera: &Camera, screen: (f32, f32)) -> Vec<(usize, [Vert
 
 /// Ajoute les répliques du dialogue en cours au-dessus de celui qui parle.
 fn add_speech(quads: &mut Vec<(usize, [Vertex; 6])>, scene: &Scene, crowd: Option<&Crowd>, camera: &Camera, screen: (f32, f32)) {
+    if let (Some((font, image)), Some(voice)) = (&scene.font, &scene.storm.voice) {
+        let scale = (screen.1 / 1080.0).max(1.0);
+        let lines: Vec<String> = voice.spoken().into_iter().flat_map(|l| hud::wrap(l, (screen.0 / scale - 40.0).min(900.0), font)).collect();
+        quads.extend(font::speech(font, &lines, (screen.0 / 2.0, screen.1 - 150.0 * scale), screen, scale, *image, scene.level.white));
+    }
     let (Some((font, image)), Some(now)) = (&scene.font, &scene.talking) else { return };
     let Some((_, at, top)) = crowd.and_then(|c| c.face(now.speaker)) else { return };
     let at = (at.0 * level::UNIT, top * level::UNIT);
@@ -1632,7 +1677,7 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
     }
     let v = if play.steed().is_some() { play.body.velocity } else { (0.0, 0.0) };
     scene.lead = (scene.lead.0 * 0.8 + v.0 * 1.65, scene.lead.1 * 0.8 + v.1 * 1.65);
-    scene.stage(play, crowd.as_deref_mut(), keep, input);
+    scene.stage(content, play, crowd.as_deref_mut(), keep, input);
     scene.level.watch(Some(play.body.position));
     scene.level.animate(STEP);
     if !scene.level.boats.is_empty() {

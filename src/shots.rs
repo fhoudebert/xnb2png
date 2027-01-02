@@ -32,6 +32,13 @@ pub struct Ammo {
     bounce: f32,
     spins: bool,
     damping: f32,
+    /// IgnoreGravity : il file tout droit.
+    floats: bool,
+    /// ForceThrow : attaquer, c'est le lancer. KeepOnThrow : il reste en main.
+    pub forced: bool,
+    pub keeps: bool,
+    /// IgnorePotions : il perce la protection des dieux.
+    godsbane: bool,
     length: f32,
     /// Ce que le choc ajoute à TotalForce, par unité de vitesse.
     punch: f32,
@@ -54,7 +61,7 @@ pub struct Ammo {
     /// Effets de particules : explosion, morsure, et flamme tant qu'il est allumé.
     burst: String,
     bite: Option<String>,
-    flame: Option<String>,
+    pub flame: Option<String>,
     /// OnInHand : il brûle déjà dans la main.
     pub lit_in_hand: bool,
     /// Rocher ou jarre : il se brise au premier choc, avec cet effet.
@@ -97,14 +104,21 @@ pub struct Explosion {
     spares: bool,
     /// ExplodeBoatsOnly : il ne secoue que les bateaux.
     pub boats: bool,
+    /// IgnorePotions = FULLSHIELD.
+    pub godsbane: bool,
     fuse: f32,
 }
 
 impl Explosion {
     pub fn read(class: &Class) -> Option<Explosion> {
         let size = class.number("ExplodeSize").filter(|s| *s > 0.0)?;
-        Some(Explosion { size, damage: class.number("ExplodeDamage").unwrap_or(0.0), force: class.number("ExplodeForce").unwrap_or(15.0), fire: class.flag("FireHit"), spares: class.flag("ExplosionIgnoreTeam"), boats: class.flag("ExplodeBoatsOnly"), fuse: f32::MAX })
+        Some(Explosion { size, damage: class.number("ExplodeDamage").unwrap_or(0.0), force: class.number("ExplodeForce").unwrap_or(15.0), fire: class.flag("FireHit"), spares: class.flag("ExplosionIgnoreTeam"), boats: class.flag("ExplodeBoatsOnly"), godsbane: bane(class), fuse: f32::MAX })
     }
+}
+
+/// IgnorePotions : la protection des dieux ne l'arrête pas.
+fn bane(class: &Class) -> bool {
+    class.text("IgnorePotions").is_some_and(|p| p.contains("FULLSHIELD"))
 }
 
 impl Ammo {
@@ -133,13 +147,17 @@ impl Ammo {
             bounce: n("Restitution", 0.3),
             spins: class.flag("ProjAllowSpin") || class.kind() == "CARRY_ITEM",
             damping: n("LinearDamping", 1.0),
+            floats: class.flag("IgnoreGravity") || class.flag("IgnoreGravityProjectile"),
+            forced: class.flag("ForceThrow"),
+            keeps: class.flag("KeepOnThrow"),
+            godsbane: bane(class),
             length: h,
             punch: mass * 200.0 * n("PushMultiply", 1.0),
             shield_damage: n("ShieldDamageMultiply", 1.0),
             fire: class.flag("FireHit"),
             vanishes: class.number("RemoveAfterHitTime").is_some_and(|t| t > 0.0 && t < 1.0),
             number: n("ProjectileNumber", 1.0) as usize,
-            explosion: explodes.then(|| Explosion { size, damage: n("ExplodeDamage", 0.0), force: n("ExplodeForce", 15.0), fire: class.flag("FireHit"), spares: class.flag("ExplosionIgnoreTeam"), boats: false, fuse }),
+            explosion: explodes.then(|| Explosion { size, damage: n("ExplodeDamage", 0.0), force: n("ExplodeForce", 15.0), fire: class.flag("FireHit"), spares: class.flag("ExplosionIgnoreTeam"), boats: false, godsbane: bane(class), fuse }),
             on_impact,
             after_hit,
             spawns: class.text("CharactersSpawnOnRemove.string").map(|c| c.trim().replace('\\', "/")),
@@ -179,7 +197,7 @@ impl Ammo {
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let length = dx.hypot(dy).max(1e-3);
         let point = (from.0 + dx * t, from.1 + dy * t);
-        Blow { damage, point, head, way: (dx / length, dy / length), behind: 1.0, shield_damage: self.shield_damage, interrupts: true, fire: self.fire, pierces: false, godsbane: false }
+        Blow { damage, point, head, way: (dx / length, dy / length), behind: 1.0, shield_damage: self.shield_damage, interrupts: true, fire: self.fire, pierces: false, godsbane: self.godsbane, glint: if self.classfile.contains("Zeus-bolt") { 1e6 } else { 1.0 } }
     }
 
     /// Points du trajet à venir, tous les deux pas, pour montrer la visée.
@@ -187,7 +205,7 @@ impl Ammo {
         let (mut at, mut v) = (from, velocity);
         let mut points = Vec::new();
         for i in 0..60 {
-            v.1 += GRAVITY * STEP;
+            v.1 += if self.floats { 0.0 } else { GRAVITY * STEP };
             let slow = 1.0 - self.damping * STEP;
             v = (v.0 * slow, v.1 * slow);
             let next = (at.0 + v.0 * STEP, at.1 + v.1 * STEP);
@@ -206,7 +224,7 @@ impl Ammo {
     pub fn aim(&self, from: Vec2, to: Vec2) -> f32 {
         let (dx, dy) = ((to.0 - from.0).abs().max(0.1), from.1 - to.1);
         let time = dx.hypot(dy) / self.speed.max(1.0);
-        (dy + 0.5 * GRAVITY * time * time).atan2(dx)
+        (dy + if self.floats { 0.0 } else { 0.5 * GRAVITY * time * time }).atan2(dx)
     }
 }
 
@@ -494,7 +512,7 @@ impl Shot {
     /// Avance d'un pas ; renvoie l'explosion si l'impact la déclenche.
     fn fly(&mut self, level: &mut Level, play: Option<&mut Play>, crowd: Option<&mut Crowd>) -> Option<Explosion> {
         let ammo = self.launch.ammo.clone();
-        self.velocity.1 += GRAVITY * STEP;
+        self.velocity.1 += if ammo.floats { 0.0 } else { GRAVITY * STEP };
         let slow = 1.0 - ammo.damping * STEP;
         self.velocity = (self.velocity.0 * slow, self.velocity.1 * slow);
         let speed = self.velocity.0.hypot(self.velocity.1);
@@ -519,17 +537,30 @@ impl Shot {
         // Un personnage avant le mur ?
         if ammo.trap.is_none() && (!ammo.rolls() || ammo.on_impact) {
             let harm = ammo.harm(speed);
+            let mut sight = None;
             let struck = match self.launch.owner {
                 Owner::Level => None,
                 owner => {
                     // Le camp adverse vise le joueur, puis ses sentinelles.
                     let friend = crowd.as_ref().is_some_and(|c| c.friendly(owner));
-                    let hit = play.filter(|_| !friend).and_then(|p| p.shot(from, to, limit, harm, &ammo)).map(|(t, o)| (usize::MAX, t, o, (0.0, 0.0)));
+                    let hit = play.filter(|_| !friend).and_then(|p| {
+                        let (t, o) = p.shot(from, to, limit, harm, &ammo)?;
+                        // Le joueur renvoie vers ce qu'il vise.
+                        sight = (o == Outcome::Mirrored).then(|| p.sight());
+                        Some((usize::MAX, t, o, (0.0, 0.0)))
+                    });
                     hit.or_else(|| crowd?.shot(from, to, limit, harm, &ammo, owner))
                 }
             };
             if let Some((who, t, outcome, center)) = struck {
                 self.position = (from.0 + (to.0 - from.0) * t - way.0 * lead * 0.6, from.1 + (to.1 - from.1) * t - way.1 * lead * 0.6);
+                if outcome == Outcome::Mirrored {
+                    let back = sight.unwrap_or((-way.0, -way.1));
+                    self.velocity = (back.0 * speed, back.1 * speed);
+                    self.launch.owner = if who == usize::MAX { Owner::Player } else { Owner::Foe(who) };
+                    self.launch.ware = None;
+                    return None;
+                }
                 if ammo.on_impact {
                     (self.until, self.hit) = (0.0, Some(who));
                     return None;
@@ -659,7 +690,7 @@ mod tests {
 
     fn arrow() -> Ammo {
         Ammo {
-            classfile: String::new(), speed: 200.0, damage: 12.0, slow: 50.0, fast: 200.0, stick: 30.0, bounce: 0.3, spins: false, damping: 1.0,
+            classfile: String::new(), speed: 200.0, damage: 12.0, slow: 50.0, fast: 200.0, stick: 30.0, bounce: 0.3, spins: false, damping: 1.0, floats: false, forced: false, keeps: false, godsbane: false,
             length: 2.5, punch: 1.0, shield_damage: 1.0, fire: false, vanishes: false, number: 1, explosion: None, on_impact: false, after_hit: None, spawns: None, trap: None,
             closed: None, height: 1.0, burst: String::new(), bite: None, flame: None, lit_in_hand: false, shatters: None,
         }
@@ -682,7 +713,7 @@ mod tests {
 
     #[test]
     fn mur_qui_abrite_du_souffle() {
-        let blast = Explosion { size: 13.0, damage: 35.0, force: 15.0, fire: false, spares: false, boats: false, fuse: 2.0 };
+        let blast = Explosion { size: 13.0, damage: 35.0, force: 15.0, fire: false, spares: false, boats: false, godsbane: false, fuse: 2.0 };
         let wall = Solid { shape: Polygon::rectangle((3.0, 0.0), (1.0, 10.0), 0.0).unwrap(), kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false };
         let hurt = |solids: &[Solid]| combat::blown(blast, (0.0, 0.0), (6.5, 0.0), solids, false).map(|(b, _)| b.damage);
         assert!((hurt(&[]).unwrap() - 35.0).abs() < 0.01);

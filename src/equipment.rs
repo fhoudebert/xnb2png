@@ -108,7 +108,7 @@ impl Equipment {
                 self.shield = Some(load(texture).ok_or_else(|| format!("texture introuvable : {texture}"))?);
                 self.shield_side = load(&format!("{texture}-b"));
                 let full = class.number("Strength").unwrap_or(0.0);
-                self.guard = Cover::read(&class).map(|cover| Guard { cover, strength: full, full });
+                self.guard = Cover::read(&class).map(|cover| Guard { cover, strength: full, full, mirror: class.flag("MirrorShield") });
             }
             Slot::Lamp => {
                 (self.shield, self.shield_side) = (load(texture), None);

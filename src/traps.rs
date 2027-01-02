@@ -131,7 +131,7 @@ pub fn strike(hazards: &mut [Hazard], mut play: Option<&mut Play>, mut crowd: Op
         let blow = |at: Vec2, victim: Vec2| {
             let (dx, dy) = (victim.0 - center.0, victim.1 - center.1);
             let length = dx.hypot(dy).max(0.1);
-            Blow { damage, point: at, head: false, way: (dx / length, dy / length), behind: 1.0, shield_damage: 1.0, interrupts: true, fire: false, pierces: leap.is_some(), godsbane: false }
+            Blow { damage, point: at, head: false, way: (dx / length, dy / length), behind: 1.0, shield_damage: 1.0, interrupts: true, fire: false, pierces: leap.is_some(), godsbane: false, glint: 0.0 }
         };
         let reach = h.size.0.hypot(h.size.1) / 2.0;
         let mut hit = Vec::new();

@@ -343,6 +343,9 @@ pub struct Level {
     pub boats: Vec<Boat>,
     pub compass: Option<Compass>,
     pub ambients: Vec<Ambient>,
+    /// LIGHTNINGAREA et FALLZONE : centre et demi-dimensions.
+    pub storms: Vec<(Vec2, Vec2)>,
+    pub falls: Vec<(Vec2, Vec2)>,
     slabs: Vec<Slab>,
     /// Fontaines de lune (MOON_FOUNTAIN).
     pub fountains: Vec<(i32, Vec2)>,
@@ -518,10 +521,14 @@ fn cast(level: &str) -> Vec<(String, (String, String, String, String, usize))> {
     match level.to_lowercase().as_str() {
         "forest-grove" => vec![one(HIND, "STATIONARY", 1), one(STAG, "STATIONARY", 1), one(DRYAD, "SCARED", 4)],
         "ares-eris" => vec![one(GLADIATOR, "COMBAT", 8)],
+        "zeus-palace" => vec![one(WATCHMAN, "COMBAT", 3)],
         "sea-hub" => vec![one("sea\\thetis_fish", "STATIONARY", 1)],
         _ => vec![],
     }
 }
+
+/// Il apporte de quoi percer la protection de Zeus.
+pub const WATCHMAN: &str = "zeus\\guard-flying-end";
 
 /// Renfort de l'arène d'Éris.
 pub const GLADIATOR: &str = "ares\\gladitor-eris";
@@ -592,6 +599,8 @@ struct Parser<'a> {
     boats: Vec<Boat>,
     compass: Option<Compass>,
     ambients: Vec<Ambient>,
+    storms: Vec<(Vec2, Vec2)>,
+    falls: Vec<(Vec2, Vec2)>,
     slabs: Vec<Slab>,
     fountains: Vec<(i32, Vec2)>,
     brush_colors: HashMap<String, [f32; 4]>,
@@ -835,6 +844,12 @@ impl Parser<'_> {
                 self.walls.push(Wall { id, solid, center: (position.0 / UNIT, position.1 / UNIT), toughness: None, broken: false });
             }
             return (vec![], false);
+        }
+        let half = (number(e, "Width") / 2.0, number(e, "Height") / 2.0);
+        match class.kind() {
+            "LIGHTNINGAREA" => self.storms.push(((position.0 / UNIT, position.1 / UNIT), half)),
+            "FALLZONE" => self.falls.push(((position.0 / UNIT, position.1 / UNIT), half)),
+            _ => {}
         }
         if class.flag("NoDraw") || class.flag("EditorOnly") || class.flag("MapOnly") || matches!(class.kind(), "DEBUGTEXT" | "MAPTEXT") {
             return (vec![], false);
@@ -1188,6 +1203,8 @@ impl Level {
             boats: Vec::new(),
             compass: None,
             ambients: Vec::new(),
+            storms: Vec::new(),
+            falls: Vec::new(),
             slabs: Vec::new(),
             fountains: Vec::new(),
             brush_colors: brush_colors(&colors_xml)?,
@@ -1460,7 +1477,7 @@ impl Level {
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pools: parser.pools, boats: parser.boats, compass: parser.compass, ambients: parser.ambients, slabs: parser.slabs, fountains: parser.fountains, pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![], suns: parser.suns, poised: parser.poised, dropped: vec![], refills: vec![] })
+        Ok(Level { pools: parser.pools, boats: parser.boats, compass: parser.compass, ambients: parser.ambients, storms: parser.storms, falls: parser.falls, slabs: parser.slabs, fountains: parser.fountains, pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![], suns: parser.suns, poised: parser.poised, dropped: vec![], refills: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -2169,6 +2186,24 @@ impl Level {
         }
     }
 
+    /// La pluie cesse peu à peu.
+    pub fn dry(&mut self) {
+        for piece in self.pieces.iter_mut().filter(|p| p.texture.contains("rain01") && p.color[3] > 0.0) {
+            piece.color = piece.color.map(|c| (c - 1.0 / 255.0).max(0.0));
+        }
+    }
+
+    /// Où sont les points de passage de cette étiquette.
+    pub fn spots(&self, tag: &str) -> Vec<Vec2> {
+        let ids = self.tags.get(tag).map_or(&[][..], Vec::as_slice);
+        self.paths.points.iter().filter(|p| ids.contains(&p.id)).map(|p| p.at).collect()
+    }
+
+    /// Ce point est-il dans une zone de chute ?
+    pub fn falling(&self, at: Vec2) -> bool {
+        self.falls.iter().any(|(c, h)| (at.0 - c.0).abs() < h.0 && (at.1 - c.1).abs() < h.1)
+    }
+
     /// Les objets de cette classe ne paraissent qu'une fois ce mot connu.
     pub fn reserve(&mut self, class: &str, word: &str) {
         let ids: Vec<i32> = self.items.iter().filter(|i| i.classfile.contains(class)).map(|i| i.id).collect();
@@ -2402,7 +2437,7 @@ impl Level {
     /// Point de passage ou d'arrêt le plus proche.
     pub fn haven(&self, at: Vec2) -> Option<Vec2> {
         let far = |p: &Vec2| (p.0 - at.0).hypot(p.1 - at.1);
-        self.paths.points.iter().map(|p| p.at).chain(self.stops.iter().map(|s| s.at)).min_by(|a, b| far(a).total_cmp(&far(b)))
+        self.paths.points.iter().filter(|p| !p.flying).map(|p| p.at).chain(self.stops.iter().map(|s| s.at)).min_by(|a, b| far(a).total_cmp(&far(b)))
     }
 
     /// Premier mobile de cette étiquette.
