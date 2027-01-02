@@ -91,6 +91,10 @@ struct Shop {
     gifts: Vec<Offer>,
 }
 
+/// LastGuardPay : le temps sans nouvelle amende, et ce qu'elle coûte.
+const AMNESTY: f32 = 250.0;
+const FINE: i32 = 20;
+
 /// Un dialogue en cours.
 struct Talking {
     /// La gorge de celui qui parle.
@@ -458,7 +462,7 @@ impl Scene {
         }
         self.story.wait(&mut keep.saga, STEP);
         let here = play.body.position;
-        crowd.iter_mut().for_each(|c| c.menaced = false);
+        crowd.iter_mut().for_each(|c| (c.menaced, c.trespass, c.purse, c.amnesty) = (false, false, keep.purse.coins.max(0) as u32, keep.amnesty > 0.0));
         if play.fighter.alive() {
             for (signal, words) in self.level.tread(here, play.size()) {
                 match (signal, crowd.as_deref_mut()) {
@@ -466,7 +470,8 @@ impl Scene {
                     (Signal::World, _) => self.story.add_world(&mut keep.saga, &words),
                     (Signal::Alarm, Some(crowd)) => crowd.provoke(here, &self.level.solids),
                     (Signal::Threat, Some(crowd)) => crowd.menaced = true,
-                    (Signal::Alarm | Signal::Threat, None) => {}
+                    (Signal::Hostile, Some(crowd)) => crowd.trespass = true,
+                    (Signal::Alarm | Signal::Threat | Signal::Hostile, None) => {}
                     (Signal::Music, _) => self.tune = Some((words, false)),
                 }
             }
@@ -506,6 +511,10 @@ impl Scene {
                 (play.fighter.alive() && self.talking.is_none() && self.panel.is_none()).then(|| crowd.hails(here, &self.level.solids, |who, c| story.holds(saga, Some(who), c))).flatten()
             };
             if let Some((who, name, talk)) = met {
+                if talk.fine {
+                    // Qu'il paie ou non, on ne l'arrêtera plus avant longtemps.
+                    keep.amnesty = AMNESTY;
+                }
                 self.hear(&mut keep.saga, who, name, talk);
             }
         }
@@ -892,6 +901,9 @@ impl Scene {
         now.chat.step(STEP);
         for word in now.chat.words.drain(..) {
             self.story.add(&mut keep.saga, &word);
+            if word == "GuardsPaid" && crowd.pardon() {
+                keep.purse.coins = (keep.purse.coins - FINE).max(0);
+            }
         }
         if now.trading && self.panel.is_none() {
             now.trading = false;
@@ -1583,6 +1595,7 @@ fn unlock(scene: &mut Scene, keep: &mut Keep, id: i32, lock: &Lock) -> bool {
     };
     keep.bag.remove(&classfile, 1);
     scene.say(&format!("{name} -1"));
+    scene.level.picked |= !lock.sealed;
     scene.level.unlock(id);
     scene.level.herald(id);
     true
@@ -1746,6 +1759,7 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
     });
     if let Some(crowd) = crowd.as_deref_mut() {
         crowd.talking = scene.talking.is_some();
+        crowd.caught(std::mem::take(&mut scene.level.picked), std::mem::take(&mut scene.level.havoc));
         crowd.uttering.clone_from(&scene.uttering);
         crowd.update(&scene.level.solids, Some(play));
     }
@@ -1804,6 +1818,11 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         crowd.carry(&carried);
     }
     scene.unfold(play, crowd, keep);
+    keep.amnesty = (keep.amnesty - STEP).max(0.0);
+    if scene.talking.as_ref().is_some_and(|t| t.talk.fine) {
+        // ShowCoins.
+        fades.coins = 5.0;
+    }
     fades.update();
     (keep.health, keep.armor) = (Some(play.fighter.health), Some(play.fighter.armor));
     keep.potions = POTIONS.map(|p| play.fighter.left(p));

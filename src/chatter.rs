@@ -38,6 +38,8 @@ pub struct Line {
     /// ForceUse : il passe avant les autres.
     pub forced: bool,
     pub constant: bool,
+    /// InHostileZone : malgré son nom, seulement quand le joueur n'est pas en zone interdite (AI.cs).
+    pub outside: bool,
     /// LookDirection.
     pub look: f32,
 }
@@ -50,6 +52,7 @@ pub struct Moment<'a> {
     pub upright: bool,
     pub armed: bool,
     pub talks: bool,
+    pub trespass: bool,
     pub voice: Option<usize>,
 }
 
@@ -83,6 +86,7 @@ impl Line {
                 mute: says(n, "OnlyIfNoDialog"),
                 forced: says(n, "ForceUse"),
                 constant: says(n, "ConstantUse"),
+                outside: says(n, "InHostileZone"),
                 look: child(n, "LookDirection").map_or(0.0, |d| value(d, "X")),
             }
         };
@@ -101,6 +105,7 @@ impl Line {
             && (!self.upright || now.upright)
             && !(self.bare && now.armed)
             && !(self.mute && now.talks)
+            && !(self.outside && (now.trespass || now.focus.is_none()))
             && !self.voice.zip(now.voice).is_some_and(|(a, b)| a != b)
     }
 
@@ -251,7 +256,7 @@ mod tests {
     fn choisit_ses_mots() {
         let doc = roxmltree::Document::parse(XML).unwrap();
         let lines = Line::list(doc.root_element(), "a");
-        let now = |state, focus, voice| Moment { state, focus, upright: true, armed: false, talks: false, voice };
+        let now = |state, focus, voice| Moment { state, focus, upright: true, armed: false, talks: false, trespass: false, voice };
         let hero = Some(("player", 5.0));
         assert!(lines[0].fits(&now("WANDER", hero, None)) && !lines[0].fits(&now("COMBAT", hero, None)));
         assert!(!lines[0].fits(&now("WANDER", None, None)) && !lines[0].fits(&now("WANDER", hero, Some(0))));

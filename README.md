@@ -321,10 +321,19 @@ src/chatter.rs lit les GestureType et ce qui attire le regard (CharacterAction �
 ou une phrase : le passant arrêté devant le joueur, le garde qui le voit brandir une arme ou entrer dans une zone surveillée, l’homme qui
 fuit, le soldat qui charge, la bête qui grogne. Une seule phrase à la fois, toutes les trois secondes au plus, et la même ne revient pas de sitôt.
 Chacun garde sa voix ; on se tait pendant les dialogues. Comme dans le jeu, le texte ne s’écrit qu’avec les sous-titres : `--subtitles`.
-Écarts : un garde qui a perdu le joueur le cherche sans finir par renoncer, ses phrases de dépit ne viennent donc pas ; ce qui a été dit s’oublie
-quand on quitte le niveau. Absent : HOSTILEZONE, où les gardes attaquent l’intrus.
+Écart : ce qui a été dit s’oublie quand on quitte le niveau.
 À essayer : `level <Content> Agora-sewers --play --subtitles --at 314,-457`, `Agora --play --subtitles --at 497,-326 --weapon Weapons/xiphos`,
 `Acropolis --play --at 560,-231`.
+
+## Gardes, lieux interdits et amendes
+Un humain qui perd le joueur de vue court où il l’a vu, fouille les environs après cinq secondes, puis renonce et rentre à son poste (AISearchTime :
+quinze secondes en tout, le plus souvent). Ceux de sa sorte qui voient encore le joueur le renseignent. Les chefs, les tritons et ceux que fait naître un
+scénario ne lâchent pas. La rangée « état » d’un script le dit : en colère, cherche, fouille, rentre.
+Les gardes attaquent qui entre en zone interdite (HOSTILEZONE : maisons, temple des satyres, navires pirates), crochète une serrure, casse quelque chose
+ou se bat déjà avec l’un d’eux, s’ils le voient ; les passants s’enfuient. Hors de ces zones, le garde de l’Agora arrête le joueur qui a vingt pièces : payer, et tous
+rentrent ; refuser, et le combat reprend. Qu’il ait payé ou non, on ne l’arrête plus avant 250 secondes, et la partie enregistrée s’en souvient.
+Écarts : le bruit des pas n’attire personne ; les gardes ne soufflent pas dans leur cor ; les géants cherchent sans renoncer.
+À essayer : `level <Content> Agora --play --at 475,-300 --weapon Weapons/xiphos --coins 50`, `Agora-house07 --play --at 232,-79`.
 
 ## Musique
 src/music.rs reprend Soundtrack.cs, avec les banques de `Content/Music`. Chaque lieu a son morceau (Singleplayer.xml) ; les événements,
@@ -345,7 +354,7 @@ E, Entrée, Espace ou un clic passent à la suite, Haut, Bas, 1 à 4 ou la souri
 répliques jusqu’au prochain choix. Les marchands saluent avant d’ouvrir leur étal ; Helios, Dionysos, Déméter et d’autres
 offrent leurs cadeaux. Les symboles des dieux vont au carnet (N), sans leurs pouvoirs.
 Écarts : DialoguePlayer (DLL absente) est réécrit, l’allure du texte est donc un choix ; un geste reprend toujours à sa
-première image. Absents : amendes des gardes, conversations entre personnages,
+première image. Absents : conversations entre personnages,
 et ce que seuls les scénarios pas encore repris déclenchent.
 
 ## Mémoire des niveaux

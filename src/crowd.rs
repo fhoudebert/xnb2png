@@ -19,7 +19,7 @@ use crate::player::Player;
 use crate::scene::Frame;
 use crate::sentry::{self, Model, Turret};
 use crate::errands::{Follow, Legs, Stride};
-use crate::feuds::{self, Mood};
+use crate::feuds::{self, Deeds, Mood};
 use crate::story::{Event, Talk};
 use crate::waypoints::{clear, distance, Graph, Walker};
 use std::collections::HashMap;
@@ -50,6 +50,16 @@ const EARSHOT: f32 = 50.0;
 const BANG: f32 = 50.0;
 /// AIThreatLevel : une arme qui fait moins de dégâts n'effraie pas un loup.
 const THREAT: f32 = 7.0;
+
+/// Il en veut au joueur : quand et où il l'a vu en dernier (FindCharacterLastSeen et FindCharacterPosition).
+#[derive(Clone, Copy)]
+struct Hunt {
+    seen: f32,
+    trail: Vec2,
+    sees: bool,
+    /// LOSTENEMY : il fouille les environs.
+    roam: Option<Vec2>,
+}
 
 struct Foe<'a> {
     /// DisableAirControl : jusque-là, le coup d'un géant l'emporte.
@@ -157,6 +167,12 @@ struct Foe<'a> {
     tongue: Tongue,
     tic: Option<usize>,
     waves: bool,
+    hunt: Option<Hunt>,
+    /// Méfaits qu'il punit, par rang dans sa fiche, et quand il réagira à celui qu'il voit.
+    crimes: Vec<usize>,
+    alarm: Option<f32>,
+    /// Jusque-là, il se dit qu'il abandonne.
+    sulks: f32,
 }
 
 /// Ce qu'un combattant voit de l'autre.
@@ -202,6 +218,12 @@ pub struct Crowd<'a> {
     pub talking: bool,
     pub menaced: bool,
     pub captions: bool,
+    /// Ce que fait le joueur ; ses pièces, et s'il a déjà été arrêté il y a peu.
+    pub trespass: bool,
+    picking: f32,
+    breaking: f32,
+    pub purse: u32,
+    pub amnesty: bool,
     /// Gorges qui parlent encore.
     pub uttering: Vec<u32>,
     dice: Dice,
@@ -224,7 +246,7 @@ impl<'a> Crowd<'a> {
             }
             foe
         });
-        Crowd { hero, npcs, foes: foes.collect(), hostile, paths, pools: vec![], steed: None, truce: false, tick: 0, puffs: vec![], dirges: vec![], arrivals: vec![], quakes: vec![], talking: false, menaced: false, captions: false, uttering: vec![], dice: Dice::new(npcs.len() as u64 + 77), clock: 0.0, hush: 0.0, worn: HashMap::new() }
+        Crowd { hero, npcs, foes: foes.collect(), hostile, paths, pools: vec![], steed: None, truce: false, tick: 0, puffs: vec![], dirges: vec![], arrivals: vec![], quakes: vec![], talking: false, menaced: false, trespass: false, picking: 0.0, breaking: 0.0, purse: 0, amnesty: false, captions: false, uttering: vec![], dice: Dice::new(npcs.len() as u64 + 77), clock: 0.0, hush: 0.0, worn: HashMap::new() }
     }
 
     /// Avec ou sans sous-titres, et de quoi tirer leurs paroles au sort.
@@ -342,6 +364,7 @@ impl<'a> Crowd<'a> {
         let truce = self.truce;
         if let Some(play) = play.as_deref() {
             self.watch_out(play, solids);
+            self.track(play, solids);
         }
         // Où sont les cibles, et si elles menacent.
         let rivals: Vec<Rival> = self.foes.iter().map(|f| Rival { at: f.position, threat: f.fighter.charge > 0.05 || f.fighter.striking, alive: f.fighter.alive() }).collect();
@@ -681,6 +704,7 @@ impl<'a> Crowd<'a> {
                 upright: !seated,
                 armed: !foe.gear.arms.hands,
                 talks: !npc.part.talks.is_empty(),
+                trespass: self.trespass,
                 voice: foe.tongue.voice,
             };
             let worn = |l: &usize| self.worn.get(&lines[*l].key).is_some_and(|t| *t > now);
@@ -759,6 +783,85 @@ impl<'a> Crowd<'a> {
             let up = if matches!(n.spawn.state.as_str(), "ONCHAIR" | "SITTING") { 0.25 } else { 0.5 };
             Some((f.position, f.position.1 - n.spawn.size.1 * up, text.as_str(), (until - self.clock).clamp(0.0, 1.0)))
         }).collect()
+    }
+
+    /// LockPickTime et DestroyObjectTime : il vient de crocheter, ou de briser quelque chose.
+    pub fn caught(&mut self, picking: bool, breaking: bool) {
+        if picking {
+            self.picking = self.clock + 3.0;
+        }
+        if breaking {
+            self.breaking = self.clock + 1.5;
+        }
+    }
+
+    /// « GuardsPaid » : l'amende est payée, chacun rentre à son poste. Vrai si l'on s'en prenait au joueur.
+    pub fn pardon(&mut self) -> bool {
+        let mut any = false;
+        for (foe, npc) in self.foes.iter_mut().zip(self.npcs).filter(|(f, n)| f.fighter.alive() && f.beast.is_none() && f.turret.is_none() && !n.summoned()) {
+            any |= foe.angry;
+            foe.relent(npc);
+            foe.sulks = 0.0;
+        }
+        any
+    }
+
+    /// Qui voit encore le joueur, qui le cherche, qui renonce (FINDENEMY, LOSTENEMY et RETURN_ENEMYLOST de Human.cs),
+    /// et qui le prend sur le fait.
+    fn track(&mut self, play: &Play, solids: &[Solid]) {
+        let hero = play.body.position;
+        if self.truce {
+            self.foes.iter_mut().filter_map(|f| f.hunt.as_mut()).for_each(|h| h.seen += STEP);
+            return;
+        }
+        let deeds = Deeds { trespass: self.trespass, picking: self.picking > self.clock, breaking: self.breaking > self.clock, hunted: self.foes.iter().any(|f| f.angry && f.fighter.alive() && f.hunt.is_none_or(|h| h.sees)) };
+        let team = self.hero.traits().team;
+        for i in (0..self.foes.len()).filter(|i| i % WATCH == self.tick % WATCH) {
+            let (foe, npc) = (&self.foes[i], &self.npcs[i]);
+            if foe.beast.is_some() || foe.turret.is_some() || foe.stone.is_some() || npc.summoned() || !foe.fighter.alive() || foe.absent || foe.hidden {
+                continue;
+            }
+            let (at, now, far) = (foe.position, foe.fighter.time, distance(foe.position, hero));
+            if !foe.angry {
+                let crime = (play.fighter.alive() && npc.traits.team != team && foe.scared.is_none()).then(|| {
+                    foe.crimes.iter().map(|c| &npc.part.crimes[*c]).find(|c| c.punishes(&deeds) && far < c.within && (c.behind || faces(at, foe.facing_left, hero)) && (c.through || clear(solids, at, hero)))
+                }).flatten();
+                let foe = &mut self.foes[i];
+                foe.hunt = None;
+                match crime {
+                    Some(crime) if crime.scares => foe.take_fright(hero),
+                    Some(crime) if !foe.gear.arms.hands || foe.other.is_some() => {
+                        if now >= *foe.alarm.get_or_insert(now + crime.delay) {
+                            (foe.angry, foe.alarm) = (true, None);
+                            foe.next_attack = foe.next_attack.max(now + 0.5);
+                        }
+                    }
+                    _ => foe.alarm = None,
+                }
+                continue;
+            }
+            // IgnoreWalls : rien ne le lui cache.
+            let keen = foe.feuds.iter().map(|r| &npc.part.feuds[*r]).any(|f| f.through && f.mood == Mood::Fight && f.aims("player"));
+            let sees = play.fighter.alive() && (keen || foe.stays || far < foe.reach(npc) && clear(solids, at, hero));
+            // ShareEnemyLocation : les siens le renseignent.
+            let told = !sees && play.fighter.alive() && self.foes.iter().zip(self.npcs).any(|(f, n)| f.angry && f.fighter.alive() && f.hunt.is_some_and(|h| h.sees) && n.traits.wild.species == npc.traits.wild.species);
+            let gives_up = npc.look.kind == Nature::Human && !npc.traits.aquatic && !npc.traits.top_health && !npc.traits.divine;
+            let foe = &mut self.foes[i];
+            let fresh = Hunt { seen: now, trail: hero, sees: true, roam: None };
+            let hunt = foe.hunt.get_or_insert(fresh);
+            if sees || !gives_up {
+                *hunt = fresh;
+            } else if told {
+                *hunt = Hunt { sees: false, ..fresh };
+            } else {
+                hunt.sees = false;
+                if !play.fighter.alive() || now - hunt.seen > npc.traits.search + 2.5 {
+                    foe.relent(npc);
+                    foe.sulks = now + 3.0;
+                    foe.tongue.target = Some((PLAYER, self.clock + 3.0));
+                }
+            }
+        }
     }
 
     /// Les coups qu'ils se portent entre eux.
@@ -872,6 +975,7 @@ impl<'a> Crowd<'a> {
             foe.tasks = part.errands.iter().enumerate().filter(|(_, e)| e.gate.open(holds)).filter_map(|(i, e)| Some((i, place(&e.goal)?))).collect();
             foe.leash = part.follows.iter().rev().find(|f| f.gate.open(holds)).cloned();
             foe.feuds = part.feuds.iter().enumerate().filter(|(_, f)| f.gate.open(holds)).map(|(i, _)| i).collect();
+            foe.crimes = part.crimes.iter().enumerate().filter(|(_, c)| c.gate.open(holds)).map(|(i, _)| i).collect();
             foe.tongue.lines = part.lines.iter().enumerate().filter(|(_, l)| l.gate.open(holds)).map(|(i, _)| i).collect();
             foe.tongue.gazes = part.gazes.iter().enumerate().filter(|(_, g)| g.gate.open(holds)).map(|(i, _)| i).collect();
             let waits = |c: &Option<String>| c.as_deref().is_some_and(|c| !holds(c));
@@ -1340,6 +1444,8 @@ impl<'a> Crowd<'a> {
                 && (t.moods.is_empty() || t.moods.iter().any(mood))
                 && (t.health.0..=t.health.1).contains(&fit)
                 && t.gate.open(|c| holds(npc.spawn.id, c))
+                && self.purse >= t.coins
+                && !(t.fine && (self.trespass || self.amnesty || !foe.angry))
         })
     }
 
@@ -1678,7 +1784,11 @@ impl<'a> Crowd<'a> {
     /// (classe, santé, vivant, état d'un animal et sa place) de chacun, pour les vérifications.
     pub fn report(&self) -> Vec<(&str, f32, bool, String)> {
         self.foes.iter().zip(self.npcs).filter(|(f, n)| !f.absent && !(n.summoned() && f.gone())).map(|(f, n)| (n.spawn.class.as_str(), f.fighter.health, f.fighter.alive(), {
-            let state = f.bones.as_ref().map(|b| if b.spent { "en poussière" } else { "en morceaux" }).or(f.beast.as_ref().map(Beast::state)).or(f.errand.map(|_| "en route")).or(f.scared.map(|_| "a peur")).or(f.prey.map(|_| "se bat")).or(f.angry.then_some("en colère")).or(f.following.then_some("suit")).or((f.stride != Stride::Stay).then_some("marche"));
+            let state = f.bones.as_ref().map(|b| if b.spent { "en poussière" } else { "en morceaux" }).or(f.beast.as_ref().map(Beast::state)).or(f.errand.map(|_| "en route")).or(f.scared.map(|_| "a peur")).or(f.prey.map(|_| "se bat")).or(f.angry.then(|| match f.hunt {
+                Some(Hunt { roam: Some(_), .. }) => "fouille",
+                Some(Hunt { sees: false, .. }) => "cherche",
+                _ => "en colère",
+            })).or(f.following.then_some("suit")).or((f.strayed && f.stride != Stride::Stay).then_some("rentre")).or((f.stride != Stride::Stay).then_some("marche"));
             state.map_or(String::new(), |s| format!(" {s} {:.1},{:.1}", f.position.0, f.position.1))
         })).collect()
     }
@@ -1759,6 +1869,10 @@ impl<'a> Foe<'a> {
             tongue: Tongue::default(),
             tic: None,
             waves: false,
+            hunt: None,
+            crimes: vec![],
+            alarm: None,
+            sulks: 0.0,
             traits,
             absent: false,
             hidden: npc.part.hidden.is_some(),
@@ -1796,11 +1910,17 @@ impl<'a> Foe<'a> {
         let state = match &self.beast {
             Some(beast) => beast.temper(),
             None if self.scared.is_some() || self.exile.is_some() || self.fighter.burning().is_some() && !npc.traits.fearless => "SCARED",
-            None if self.angry || self.prey.is_some() => if self.tongue.sees { "COMBAT" } else { "FINDENEMY" },
+            None if self.prey.is_some() => if self.tongue.sees { "COMBAT" } else { "FINDENEMY" },
+            None if self.angry => match self.hunt {
+                Some(Hunt { roam: Some(_), .. }) => "LOSTENEMY",
+                Some(Hunt { sees: false, .. }) => "FINDENEMY",
+                _ => "COMBAT",
+            },
             None if self.errand.is_some() => "GOTO",
             None if self.following => "FOLLOW",
             None if gaze.is_some() => gaze.unwrap_or_default(),
-            None if self.strayed => "RETURN_ENEMYLOST",
+            None if self.sulks > self.fighter.time => "RETURN_ENEMYLOST",
+            None if self.strayed => "RETURN",
             None if matches!(self.mood.as_str(), "" | "NONE") => "STATIONARY",
             None => self.mood.as_str(),
         };
@@ -1810,6 +1930,44 @@ impl<'a> Foe<'a> {
     /// L'humeur où le met celui qu'il regarde, et qui l'arrête.
     fn held<'n>(&self, npc: &'n Npc) -> Option<&'n str> {
         self.tongue.gaze.map(|g| npc.part.gazes[g.0].state.as_str()).filter(|s| matches!(*s, "THREATEN" | "COWER" | "ONGUARD" | "STATIONARY"))
+    }
+
+    /// Jusqu'où il poursuit celui qu'il voit (FocusLostDistance).
+    fn reach(&self, npc: &Npc) -> f32 {
+        let lost = npc.part.crimes.iter().filter(|c| !c.scares).map(|c| c.lost);
+        lost.chain(self.traits.attacks_within).fold(LOST, f32::max)
+    }
+
+    /// Il n'en veut plus au joueur, et rentre.
+    fn relent(&mut self, npc: &Npc) {
+        self.strayed |= self.angry || self.up && self.scared.is_none() && distance(self.position, (npc.spawn.position.0 / UNIT, npc.spawn.position.1 / UNIT)) > 4.0;
+        (self.angry, self.grudge, self.hunt, self.alarm) = (false, None, None, None);
+        (self.swims, self.mark) = (None, None);
+    }
+
+    /// Il ne le voit plus : il court où il l'a vu, puis fouille les environs.
+    fn search(&mut self, npc: &Npc, hunt: Hunt, paths: &Graph, solids: &[Solid], index: usize) -> Wants {
+        let at = self.position;
+        let mut goal = hunt.roam.unwrap_or(hunt.trail);
+        if hunt.roam.is_none() && self.fighter.time - hunt.seen > 5.0 && distance(at, goal) < 5.0 {
+            let near: Vec<Vec2> = paths.points.iter().filter(|p| !p.flying && distance(p.at, at) < 100.0).map(|p| p.at).collect();
+            goal = near.get((self.legs.roll() * near.len() as f32) as usize).copied().unwrap_or(goal);
+            self.hunt = Some(Hunt { roam: Some(goal), ..hunt });
+        }
+        if distance(at, goal) < 3.0 || self.fighter.busy() {
+            return Wants::default();
+        }
+        if self.ground.is_none() && self.body.is_some() {
+            self.take_wing(npc, goal, true, paths, solids, index);
+            if self.wings.is_some() {
+                self.facing_left = goal.0 < at.0;
+                return Wants::default();
+            }
+        }
+        let slow = self.up && self.body.as_ref().is_none_or(|b| b.velocity.0.abs() < 0.5);
+        (self.brisk, self.strayed) = (true, true);
+        self.stride = self.legs.toward(at, self.grounded(), slow, false, goal, paths, solids);
+        Wants::default()
     }
 
     /// Il finit son geste et reprend sa pose.
@@ -1976,8 +2134,11 @@ impl<'a> Foe<'a> {
             let home = (npc.spawn.position.0 / UNIT, npc.spawn.position.1 / UNIT);
             if npc.pool.is_some() || distance(home, at) < 4.0 || self.legs.stuck() > 0.9 {
                 self.strayed = false;
+                if distance(home, at) < 4.0 {
+                    self.facing_left = npc.spawn.facing_left;
+                }
             } else {
-                self.brisk = false;
+                self.brisk = distance(home, at) > 100.0;
                 self.stride = self.legs.toward(at, grounded, slow, false, home, paths, solids);
             }
         } else if self.mood.starts_with("WANDER") && !lying && npc.spawn.state != "SITTING" && far < 90.0 && self.held(npc).is_none() {
@@ -2100,6 +2261,9 @@ impl<'a> Foe<'a> {
             return Wants::default();
         }
         (self.stride, self.heading) = (Stride::Stay, 0.0);
+        if let Some(hunt) = self.hunt.filter(|h| !h.sees && !prey) {
+            return self.search(npc, hunt, paths, solids, index);
+        }
         (self.swims, self.mark) = (Some(to), Some(to));
         if dx.abs() > 0.5 && !self.fighter.busy() {
             self.facing_left = dx < 0.0;
@@ -2154,7 +2318,7 @@ impl<'a> Foe<'a> {
                 self.heading = way;
             }
         }
-        if self.heading == 0.0 && (far || dy.abs() > tall.max(8.0)) && !self.fighter.busy() && distance < if prey { 110.0 } else { LOST.max(self.traits.attacks_within.unwrap_or(0.0)) } {
+        if self.heading == 0.0 && (far || dy.abs() > tall.max(8.0)) && !self.fighter.busy() && distance < if prey { 110.0 } else { self.reach(npc) } {
             // UseWaypoints : un étage, un trou ou un mur les sépare, il fait le tour.
             let slow = self.up && self.body.as_ref().is_none_or(|b| b.velocity.0.abs() < 0.5);
             (self.brisk, self.strayed) = (true, true);
@@ -2207,7 +2371,7 @@ impl<'a> Foe<'a> {
     fn take_wing(&mut self, npc: &Npc, to: Vec2, prey: bool, paths: &Graph, solids: &[Solid], index: usize) {
         let Some(wing) = npc.traits.winged.filter(|_| !self.fighter.shaken()) else { return };
         let (at, arms) = (self.position, &self.gear.arms);
-        if distance(at, to) > if prey || self.stays { 250.0 } else { LOST.max(self.traits.attacks_within.unwrap_or(0.0)) } {
+        if distance(at, to) > if prey || self.stays { 250.0 } else { self.reach(npc) } {
             return;
         }
         let seen = clear(solids, at, to);

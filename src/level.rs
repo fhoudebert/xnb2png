@@ -250,12 +250,14 @@ pub enum Signal {
     Music,
     /// THREATENZONE : les gardes y surveillent le joueur de près.
     Threat,
+    /// HOSTILEZONE : lieu interdit.
+    Hostile,
 }
 
 impl Signal {
     /// Elle sert à chaque passage.
     fn stays(self) -> bool {
-        matches!(self, Signal::Alarm | Signal::Threat)
+        matches!(self, Signal::Alarm | Signal::Threat | Signal::Hostile)
     }
 }
 
@@ -471,6 +473,11 @@ pub struct Level {
     /// Rochers posés sur une trappe, et ce qui vient d'en tomber.
     poised: Vec<(i32, String, Vec2)>,
     pub dropped: Vec<(String, Vec2)>,
+    /// Le joueur vient de briser quelque chose, ou de crocheter une serrure.
+    pub havoc: bool,
+    pub picked: bool,
+    /// Le coup qui porte est le sien.
+    pub vandal: bool,
     /// Jarres emportées qui reviendront : combien de temps, et leurs images.
     refills: Vec<(f32, Item, Vec<Piece>)>,
 }
@@ -870,6 +877,7 @@ impl Parser<'_> {
         let (Some(class), Some(at)) = (text(e, "Classfile"), child(e, "Position")) else { return false };
         let (signal, reach) = match class.strip_prefix("Trigger\\") {
             _ if class.eq_ignore_ascii_case("Editor\\threaten_zone") => (Signal::Threat, 0.0),
+            _ if class.eq_ignore_ascii_case("Editor\\hostile_zone") => (Signal::Hostile, 0.0),
             Some("trigger") => (Signal::Level, 10.0),
             Some("trigger_area") => (Signal::Level, 0.0),
             Some("worldtrigger") => (Signal::World, 10.0),
@@ -1605,7 +1613,7 @@ impl Level {
         for hum in &mut hums {
             hum.room = rooms.iter().position(|r| r.holds(hum.at));
         }
-        Ok(Level { hums, rooms, pools: parser.pools, boats: parser.boats, compass: parser.compass, ambients: parser.ambients, storms: parser.storms, falls: parser.falls, slabs: parser.slabs, fountains: parser.fountains, pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![], suns: parser.suns, poised: parser.poised, dropped: vec![], refills: vec![] })
+        Ok(Level { hums, rooms, pools: parser.pools, boats: parser.boats, compass: parser.compass, ambients: parser.ambients, storms: parser.storms, falls: parser.falls, slabs: parser.slabs, fountains: parser.fountains, pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![], suns: parser.suns, poised: parser.poised, dropped: vec![], havoc: false, picked: false, vandal: false, refills: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -1669,10 +1677,13 @@ impl Level {
             }
         }
         self.shatter(&fallen);
+        self.havoc |= !fallen.is_empty();
+        self.vandal = true;
         for c in self.crates.iter_mut().filter(|c| zones.iter().any(|z| z.overlaps(&c.zone))) {
             c.toughness -= force;
         }
         self.smash();
+        self.vandal = false;
         self.hit(|zone| zones.iter().any(|z| z.overlaps(zone))) || touched
     }
 
@@ -1941,6 +1952,7 @@ impl Level {
     fn smash(&mut self) {
         let (broken, kept): (Vec<Crate>, Vec<Crate>) = std::mem::take(&mut self.crates).into_iter().partition(|c| c.toughness <= 0.0);
         self.crates = kept;
+        self.havoc |= self.vandal && !broken.is_empty();
         for c in broken {
             if let Some(i) = self.suns.iter().position(|s| s.id == c.id) {
                 let pieces = self.pieces.extract_if(.., |p| p.id == c.id).collect();
