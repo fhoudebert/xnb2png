@@ -389,7 +389,7 @@ mod tests {
         keep.seized.push(("Arme/arc".into(), vec![12.0, 3.5]));
         keep.bag.add(ware("Arme/lance longue").unwrap(), 2);
         keep.bag.add(ware("Trait/fleche").unwrap(), 7);
-        keep.bag.cycle(Tab::Arrows);
+        keep.bag.cycle(Tab::Arrows, false);
         let left = Left { classfile: "Arme/epee".into(), position: (1.5, -2.25), strength: Some(3.0), rotation: 0.3, resting: true, armed: true };
         let memory = Memory {
             staying: true,

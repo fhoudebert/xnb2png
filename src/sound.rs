@@ -4,7 +4,7 @@ use crate::loot::Dice;
 use crate::noise::{Bank, Noise, Throat, DEPTH};
 use crate::physics::{Vec2, STEP};
 use crate::xact::{self, Clip, Cue, Knob, Order, Settings, SoundBank, Wave, WaveBank};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -123,10 +123,18 @@ impl Voice {
     }
 }
 
+/// Le son d'une vidéo, à gauche et à droite, qui attend son tour.
+#[derive(Default)]
+pub struct Reel {
+    pub samples: VecDeque<[f32; 2]>,
+    pub volume: f32,
+}
+
 /// Ce que le fil du son mélange.
 #[derive(Default)]
 pub struct Mixer {
     voices: Vec<Voice>,
+    pub reel: Reel,
 }
 
 impl Mixer {
@@ -134,6 +142,11 @@ impl Mixer {
     pub fn render(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         self.voices.retain_mut(|v| v.mix(out));
+        let ready = (out.len() / 2).min(self.reel.samples.len());
+        for (frame, heard) in out.as_chunks_mut::<2>().0.iter_mut().zip(self.reel.samples.drain(..ready)) {
+            frame[0] += heard[0] * self.reel.volume;
+            frame[1] += heard[1] * self.reel.volume;
+        }
         for s in out {
             // Au-delà de 0,7, on plie au lieu d'écrêter.
             let over = s.abs() - 0.7;
@@ -553,12 +566,12 @@ mod tests {
     #[test]
     fn une_onde_finit_ou_reprend() {
         let mut out = vec![0.0; 2 * 300];
-        let mut mixer = Mixer { voices: vec![voice(Some(0))] };
+        let mut mixer = Mixer { voices: vec![voice(Some(0))], ..Mixer::default() };
         mixer.render(&mut out);
         let value = 200.0 / 32768.0;
         assert_eq!((out[0], out[1], out[2 * 255], out[2 * 256]), (value, value / 2.0, value, 0.0));
         assert!(mixer.voices.is_empty());
-        let mut mixer = Mixer { voices: vec![voice(None)] };
+        let mut mixer = Mixer { voices: vec![voice(None)], ..Mixer::default() };
         mixer.render(&mut out);
         assert_eq!((out[2 * 299], mixer.voices.len()), (value, 1));
     }
@@ -569,7 +582,7 @@ mod tests {
         let mut block = vec![0u8, 16, 0, 100, 0, 100, 0];
         block.extend([0; 63]);
         first.next = Some(xact::tests::clip(block));
-        let (mut mixer, mut out) = (Mixer { voices: vec![first] }, vec![0.0; 2 * 400]);
+        let (mut mixer, mut out) = (Mixer { voices: vec![first], ..Mixer::default() }, vec![0.0; 2 * 400]);
         mixer.render(&mut out);
         // 256 échantillons de l'une, puis les 128 de l'autre, qui reprend.
         assert_eq!([255, 256, 383, 384].map(|i: usize| (out[2 * i] * 32768.0) as i32), [200, 100, 100, 100]);
@@ -580,7 +593,7 @@ mod tests {
     fn un_son_arrete_s_efface_sans_claquer() {
         let mut quiet = voice(None);
         (quiet.dying, quiet.goal) = (true, (0.0, 0.0));
-        let mut mixer = Mixer { voices: vec![quiet] };
+        let mut mixer = Mixer { voices: vec![quiet], ..Mixer::default() };
         let mut out = vec![0.0; 2 * 100];
         mixer.render(&mut out);
         assert!(out[0] > out[100] && out[100] > out[198] && out[198].abs() < 1e-4);

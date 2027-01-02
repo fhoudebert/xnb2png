@@ -17,8 +17,10 @@ mod gpu;
 use gpu::Gpu;
 use sdl3::audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream};
 use sdl3::event::Event;
-use sdl3::keyboard::{Keycode, Mod, Scancode};
+use sdl3::gamepad::Button;
+use sdl3::keyboard::Scancode;
 use sdl3::mouse::MouseButton;
+use sdl3::video::WindowPos;
 use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::fs;
@@ -31,10 +33,12 @@ use xnb2png::dialogue::{self, Chat, State};
 use xnb2png::doors::{self, Leads, Lock};
 use xnb2png::equipment::Equipment;
 use xnb2png::character::{find, player_color, without_comments};
+use xnb2png::film::Film;
 use xnb2png::font::{self, Font};
 use xnb2png::game::{Input, Play};
 use xnb2png::hud::{self, Fades, Hud, Pointer, Quad};
 use xnb2png::inventory::{Inventory, Potion, Tab, Ware};
+use xnb2png::keys::{Grip, Knob, Verb};
 use xnb2png::level::{self, Camera, Level, Signal};
 use xnb2png::loot::{Dice, Gain, Loot, Spill};
 use xnb2png::memory::Memory;
@@ -42,6 +46,7 @@ use xnb2png::menu::{self, Act, Art, Menu, Pic, Settings};
 use xnb2png::movers::Motion;
 use xnb2png::music::{Mood, Score, Soundtrack};
 use xnb2png::noise::{self, Bank, Noise, Throat};
+use xnb2png::pad::{Pads, Tap};
 use xnb2png::particles::Particles;
 use xnb2png::water;
 use xnb2png::physics::{Vec2, STEP};
@@ -61,7 +66,6 @@ const CAPTURE: (u32, u32) = (1600, 900);
 const RETRY_DELAY: f32 = 3.0;
 const LOCKPICK: &str = "Consumables/lockpick01";
 /// Fabrication : touche du jeu, sur la position physique de C.
-const CRAFT: Scancode = Scancode::C;
 
 const POTIONS: [Potion; 3] = [Potion::Power, Potion::Dexterity, Potion::Ward];
 
@@ -164,6 +168,8 @@ struct Scene {
     gaze: ((f32, f32), f32),
     /// À cheval, la caméra regarde devant (LookAround), en pixels.
     lead: (f32, f32),
+    /// « Look Around » : où la caméra doit aller, tant qu'on tient la touche.
+    look: Option<(f32, f32)>,
     /// Le joueur est entré : les événements du niveau ont commencé.
     entered: bool,
     /// Story::turn la dernière fois que le niveau et ses habitants en ont tenu compte.
@@ -231,7 +237,10 @@ struct Scene {
     /// Depuis quand on est entré dans le niveau, et d'où l'on vient.
     since: f32,
     last: String,
-    shield_key: String,
+    /// Touches des cases de l'inventaire, le bouclier en dernier.
+    tags: [String; 5],
+    /// Le joueur tient une manette.
+    pad: bool,
     /// Équipements déjà chargés, par classe.
     outfits: HashMap<String, Equipment>,
     colors: HashMap<&'static str, [f32; 3]>,
@@ -315,7 +324,7 @@ impl Scene {
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
         let tide = if level.compass.is_some() { sea::charts(content, name, keep, &mut level.textures) } else { Default::default() };
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), slow: 1.0, zoom: 1.0, voiced: false, uttering: vec![], score: Score::read(&xml, name), tune: memory.and_then(|m| m.music.clone()), intense: false, triumph: 0.0, battle: 0.0, whim: Dice::new(seed ^ 1), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), look: None, autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), slow: 1.0, zoom: 1.0, voiced: false, uttering: vec![], score: Score::read(&xml, name), tune: memory.and_then(|m| m.music.clone()), intense: false, triumph: 0.0, battle: 0.0, whim: Dice::new(seed ^ 1), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), tags: ["1", "2", "3", "4", "Q"].map(String::from), pad: false };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -635,6 +644,7 @@ impl Scene {
                 ("wall6", input.down && input.jump),
             ],
             "village-act1-blacksmith" => [("wall1", input.shield), ("", false), ("", false), ("", false)],
+            "village-act1-market" => [("wall1", self.look.is_some()), ("", false), ("", false), ("", false)],
             "village-act1-hunter" => [("wall1", play.gear.missile.is_some()), ("wall2", knows(self, keep, "hunterdoor")), ("", false), ("", false)],
             _ => [("", false); 4],
         };
@@ -1101,7 +1111,7 @@ impl Scene {
         let mut quads = hud.world(&bars, &shields, &self.colors, camera, screen);
         quads.extend(hud.trajectory(&play.trajectory(&self.level.solids), camera, screen));
         if !self.finale.epilogue() {
-            quads.extend(hud.draw(&play.fighter, &keep.bag, &keep.purse, &self.shield_key, fades, screen));
+            quads.extend(hud.draw(&play.fighter, &keep.bag, &keep.purse, &self.tags, fades, screen));
         }
         if let Some(crowd) = crowd {
             quads.extend(hud.champions(&crowd.champions(), screen));
@@ -1120,7 +1130,8 @@ impl Scene {
             if panel.desk == Desk::Journal {
                 quads.extend(hud.objectives(&self.story.objectives(&keep.saga), screen));
             }
-            quads.extend(hud.panel(panel, title, help, &self.catalog, &keep.bag, &keep.purse, screen));
+            let help = if self.pad { help.replace("Haut, Bas", "Croix").replace("Entrée", "A").replace("Échap", "B").replace("Tab", "LB") } else { help.to_string() };
+            quads.extend(hud.panel(panel, title, &help, &self.catalog, &keep.bag, &keep.purse, screen));
         }
         if let Some(now) = self.talking.as_ref().filter(|t| t.chat.state == State::Choosing) {
             quads.extend(hud.choices(&now.chat.choices, now.chat.chosen, screen));
@@ -1807,7 +1818,10 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         receive(play, keep, fades, gain);
     }
     let v = if play.steed().is_some() { play.body.velocity } else { (0.0, 0.0) };
-    scene.lead = (scene.lead.0 * 0.8 + v.0 * 1.65, scene.lead.1 * 0.8 + v.1 * 1.65);
+    scene.lead = match scene.look {
+        Some(look) => (scene.lead.0 + (look.0 - scene.lead.0) * 0.1, scene.lead.1 + (look.1 - scene.lead.1) * 0.1),
+        None => (scene.lead.0 * 0.8 + v.0 * 1.65, scene.lead.1 * 0.8 + v.1 * 1.65),
+    };
     scene.stage(content, play, crowd.as_deref_mut(), keep, input);
     scene.level.watch(Some(play.body.position));
     scene.level.animate(STEP);
@@ -1945,10 +1959,10 @@ fn dress(content: &Path, scene: &mut Scene, play: &mut Play, bag: &Inventory) ->
 }
 
 /// Change d'arme ou de bouclier, sauf en plein coup.
-fn cycle(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fades: &mut Fades, tab: Tab) -> bool {
+fn cycle(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fades: &mut Fades, tab: Tab, back: bool) -> bool {
     let shown = if tab == Tab::Shield { &mut fades.shields } else { &mut fades.weapons };
     *shown = 2.0;
-    if play.fighter.busy() || play.placing() || !keep.bag.cycle(tab) {
+    if play.fighter.busy() || play.placing() || !keep.bag.cycle(tab, back) {
         return false;
     }
     // DropOnSwitch : on repose ce qu'on portait.
@@ -2120,6 +2134,8 @@ enum Next {
     Resume(Save),
     /// Retourne à l'accueil.
     Home,
+    /// L'histoire est finie : le générique, puis l'accueil.
+    Credits,
 }
 
 /// Graine du butin : fixe pour un script, afin de le rejouer à l'identique.
@@ -2338,10 +2354,10 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                 spent += STEP / scene.slow;
                 if i == 0 {
                     match action {
-                        "weapon" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Weapon),
-                        "arrows" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Arrows),
-                        "bombs" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Bombs),
-                        "item" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Item),
+                        "weapon" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Weapon, false),
+                        "arrows" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Arrows, false),
+                        "bombs" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Bombs, false),
+                        "item" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Item, false),
                         "craft" => open_craft(content, &mut scene, &keep),
                         "revisit" => travel = Some((scene.name.clone(), String::new())),
                         "autosave" => _ = options.shelf.as_ref().ok_or("autosave demande --saves")?.put("auto", &scene.save(&play, crowd.as_ref(), &keep))?,
@@ -2362,7 +2378,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                             };
                             press(content, &mut scene, &mut play, &mut keep, &mut fades, geste);
                         }
-                        "guard" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Shield),
+                        "guard" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Shield, false),
                         "drink" => drink(&mut play, &mut keep.bag),
                         _ => {}
                     }
@@ -2531,13 +2547,127 @@ impl Stage {
     }
 }
 
-fn apply(settings: &Settings, stage: &mut Stage, desk: &mut Option<sound::Desk>) {
+fn apply(settings: &Settings, desk: &mut Option<sound::Desk>) {
     desk.iter_mut().for_each(|d| d.levels = settings.volumes.map(|v| v as f32 / 100.0));
+}
+
+/// VideoApply : plein écran, ou fenêtre de la taille choisie.
+fn fit(settings: &Settings, stage: &mut Stage) {
     if stage.window.fullscreen_state() == sdl3::video::FullscreenType::Off && settings.full || !settings.full && stage.window.fullscreen_state() != sdl3::video::FullscreenType::Off {
         if let Err(e) = stage.window.set_fullscreen(settings.full) {
             eprintln!("plein écran : {e}");
         }
+        stage.window.sync();
     }
+    if !settings.full && stage.window.size() != settings.size {
+        if let Err(e) = stage.window.set_size(settings.size.0, settings.size.1) {
+            eprintln!("fenêtre : {e}");
+        }
+        stage.window.set_position(WindowPos::Centered, WindowPos::Centered);
+    }
+}
+
+/// MiscSettings.ResolutionOptions, sans ce qui dépasse l'écran.
+fn window_sizes(content: &Path, window: &sdl3::video::Window) -> Vec<(u32, u32)> {
+    let xml = find(content, "Settings/Misc.xml").and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+    let doc = roxmltree::Document::parse(&xml).ok();
+    let number = |n: roxmltree::Node, tag| n.children().find(|c| c.has_tag_name(tag)).and_then(|c| c.text()).and_then(|t| t.trim().parse::<u32>().ok());
+    let mut sizes: Vec<_> = doc.iter().flat_map(|d| d.descendants()).filter(|n| n.has_tag_name("ResolutionOption")).filter_map(|n| Some((number(n, "Width")?, number(n, "Height")?))).collect();
+    if sizes.is_empty() {
+        sizes = vec![(1280, 720), (1600, 900), (1920, 1080)];
+    }
+    if let Ok(screen) = window.get_display().and_then(|d| d.get_bounds()) {
+        sizes.retain(|s| s.0 <= screen.width() && s.1 <= screen.height());
+    }
+    sizes
+}
+
+/// Ce que tient le joueur : clavier, souris, manettes.
+struct Hands {
+    events: sdl3::EventPump,
+    mouse: sdl3::mouse::MouseUtil,
+    pads: Option<Pads>,
+    /// La dernière chose qu'il a touchée est une manette.
+    pad: bool,
+}
+
+impl Hands {
+    /// Les boutons qui viennent d'être pressés ; à demander après les événements.
+    fn taps(&mut self) -> Vec<Tap> {
+        let taps = self.pads.as_mut().map_or_else(Vec::new, Pads::poll);
+        let leans = self.pads.as_ref().is_some_and(|p| [p.left(), p.right()].iter().any(|s| s.0.hypot(s.1) > 0.3));
+        self.pad |= leans || !taps.is_empty();
+        taps
+    }
+
+    /// Clavier et souris reprennent la main.
+    fn touched(&mut self, event: &Event) {
+        self.pad &= match event {
+            Event::KeyDown { .. } | Event::MouseButtonDown { .. } => false,
+            Event::MouseMotion { xrel, yrel, .. } => xrel.abs() + yrel.abs() <= 3.0,
+            _ => true,
+        };
+    }
+}
+
+/// La prise que presse un événement.
+fn gripped(event: &Event) -> Option<Grip> {
+    match *event {
+        Event::KeyDown { scancode: Some(key), repeat: false, .. } => Some(Grip::Key(key)),
+        Event::MouseButtonDown { mouse_btn, .. } => Some(Grip::Mouse(mouse_btn)),
+        Event::MouseWheel { y, .. } if y != 0.0 => Some(Grip::Wheel(y > 0.0)),
+        _ => None,
+    }
+}
+
+/// Un événement, pour le menu ouvert.
+fn menu_event(menu: &mut Menu, event: &Event, density: f32, art: &Art, screen: (f32, f32)) -> Option<Act> {
+    if menu.waiting() {
+        if let Some(grip) = gripped(event) {
+            menu.take(Some(grip).filter(|g| *g != Grip::Key(Scancode::Escape)));
+        }
+        return None;
+    }
+    menu.press(menu_press(event, density)?, art, screen)
+}
+
+/// Un bouton de manette, pour le menu ouvert.
+fn menu_tap(menu: &mut Menu, tap: Tap, art: &Art, screen: (f32, f32)) -> Option<Act> {
+    use menu::Press;
+    if menu.waiting() {
+        if let Tap::Knob(knob) = tap {
+            menu.take(Some(Grip::Pad(knob)).filter(|_| knob != Knob::Button(Button::Start)));
+        }
+        return None;
+    }
+    let press = match tap {
+        Tap::Flick(0, y) => Press::Step(y),
+        Tap::Flick(x, _) => Press::Side(x),
+        Tap::Knob(Knob::Button(button)) => match button {
+            Button::DPadUp => Press::Step(-1),
+            Button::DPadDown => Press::Step(1),
+            Button::DPadLeft => Press::Side(-1),
+            Button::DPadRight => Press::Side(1),
+            Button::South => Press::Confirm,
+            Button::East => Press::Back,
+            Button::Start if menu.popup => Press::Back,
+            _ => return None,
+        },
+        Tap::Knob(_) => return None,
+    };
+    menu.press(press, art, screen)
+}
+
+/// Où se tient le viseur de la souris directionnelle, en unités autour du joueur.
+const CIRCLE: f32 = 20.0;
+
+/// LookAround : au-delà de 300 pixels du centre, la caméra part du côté de la souris, de 900 pixels au plus.
+fn look_around(pointer: (f32, f32), screen: (f32, f32)) -> (f32, f32) {
+    let scale = screen.0 / 1920.0;
+    let (x, y) = ((pointer.0 - screen.0 / 2.0) / scale, (pointer.1 - screen.1 / 2.0) / scale * 1.77);
+    let far = x.hypot(y);
+    let go = ((far - 300.0) * 1.9).clamp(0.0, 900.0) / far.max(1.0);
+    (x * go, y * go)
 }
 
 /// Ce que veut dire un événement pour un menu.
@@ -2574,6 +2704,14 @@ struct Hall<'a> {
     options: &'a Options,
     art: &'a Art,
     names: &'a HashMap<String, String>,
+    sizes: Vec<(u32, u32)>,
+}
+
+const INTRO: &str = "opening_720p";
+const OUTRO: &str = "credits_720p";
+
+fn film_path(content: &Path, name: &str) -> Option<PathBuf> {
+    find(content, &format!("Videos/{name}.ogv"))
 }
 
 /// BrushColors : « Orange ».
@@ -2581,10 +2719,13 @@ const ORANGE: [f32; 3] = [226.0 / 255.0, 113.0 / 255.0, 43.0 / 255.0];
 
 impl Hall<'_> {
     /// Accueille le joueur jusqu'à ce qu'une partie commence ; None s'il s'en va.
-    fn welcome(&self, stage: &mut Stage, events: &mut sdl3::EventPump, desk: &mut Option<sound::Desk>, band: &mut Soundtrack, settings: &mut Settings) -> Result<Option<Begun>, Box<dyn Error>> {
+    fn welcome(&self, stage: &mut Stage, hands: &mut Hands, desk: &mut Option<sound::Desk>, band: &mut Soundtrack, settings: &mut Settings) -> Result<Option<Begun>, Box<dyn Error>> {
         stage.window.set_title("Apotheon")?;
         loop {
-            let Some(act) = self.wait(stage, events, desk, band, settings)? else { return Ok(None) };
+            let Some(act) = self.wait(stage, hands, desk, band, settings)? else { return Ok(None) };
+            if matches!(act, Act::New(_)) && !self.watch(stage, hands, desk, band, INTRO, menu::ENGLISH.skip_intro)? {
+                return Ok(None);
+            }
             let size = stage.window.size_in_pixels();
             if let Some(frame) = stage.frame((size.0.max(1), size.1.max(1)))? {
                 let screen = (size.0 as f32, size.1 as f32);
@@ -2599,6 +2740,105 @@ impl Hall<'_> {
                 Err(e) => eprintln!("Impossible de commencer : {e}"),
             }
         }
+    }
+
+    /// PlayVideo : la montre jusqu'au bout, ou jusqu'à ce qu'on la passe. Absente ou abîmée, on s'en passe.
+    /// Faux si la fenêtre se ferme.
+    fn watch(&self, stage: &mut Stage, hands: &mut Hands, desk: &mut Option<sound::Desk>, band: &mut Soundtrack, name: &str, question: &str) -> Result<bool, Box<dyn Error>> {
+        let Some(path) = film_path(&self.options.content, name) else { return Ok(true) };
+        let mut film = match Film::open(&path) {
+            Ok(film) => film,
+            Err(e) => {
+                eprintln!("{} : {e}", path.display());
+                return Ok(true);
+            }
+        };
+        let mixer = desk.as_ref().map(|d| d.mixer());
+        let reel = || mixer.as_ref().map(|m| m.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        // VideoPlayer.Volume.
+        let volume = 0.7 * desk.as_ref().map_or(0.0, |d| d.levels.iter().copied().fold(0.0, f32::max));
+        reel().iter_mut().for_each(|m| m.reel = sound::Reel { volume, ..Default::default() });
+        hands.mouse.show_cursor(false);
+        let (mut shown, mut asking, mut last, mut late) = (None, None, Instant::now(), 0.0_f32);
+        let mut heard = sound::Reel::default();
+        let open = 'film: loop {
+            let size = stage.window.size_in_pixels();
+            let screen = (size.0 as f32, size.1 as f32);
+            let density = screen.0 / stage.window.size().0.max(1) as f32;
+            // Oui ou non ; None : on change d'avis.
+            let mut said: Vec<menu::Press> = vec![];
+            for event in hands.events.poll_iter() {
+                if matches!(event, Event::Quit { .. }) {
+                    break 'film false;
+                }
+                said.extend(menu_press(&event, density));
+            }
+            for tap in hands.taps() {
+                said.extend(match tap {
+                    Tap::Flick(x, y) => Some(menu::Press::Step(x + y)),
+                    Tap::Knob(Knob::Button(Button::DPadUp | Button::DPadLeft)) => Some(menu::Press::Step(-1)),
+                    Tap::Knob(Knob::Button(Button::DPadDown | Button::DPadRight)) => Some(menu::Press::Step(1)),
+                    Tap::Knob(Knob::Button(Button::South)) => Some(menu::Press::Confirm),
+                    Tap::Knob(Knob::Button(Button::East | Button::Start)) => Some(menu::Press::Back),
+                    Tap::Knob(_) => None,
+                });
+            }
+            for press in said {
+                use menu::Press;
+                asking = match (asking, press) {
+                    (None, Press::Back) => Some(true),
+                    (None, _) | (Some(_), Press::Back) => None,
+                    (Some(yes), Press::Step(_) | Press::Side(_)) => Some(!yes),
+                    (Some(yes), Press::Point(x, y)) => Some(self.art.answer(screen, (x, y)).unwrap_or(yes)),
+                    (Some(yes), Press::Click(x, y)) => match self.art.answer(screen, (x, y)) {
+                        Some(true) => break 'film true,
+                        Some(false) => None,
+                        None => Some(yes),
+                    },
+                    (Some(true), Press::Confirm) => break 'film true,
+                    (Some(false), Press::Confirm) => None,
+                };
+                hands.mouse.show_cursor(asking.is_some());
+            }
+            let dt = last.elapsed().as_secs_f32().min(0.5);
+            last = Instant::now();
+            late = (late + dt).min(0.25);
+            while late >= STEP {
+                late -= STEP;
+                if let Some(desk) = desk {
+                    band.home(desk, "Silence");
+                    desk.step(noise::drain(), (0.0, 0.0), false, 1.0);
+                }
+            }
+            match film.advance(f64::from(dt), &mut heard) {
+                Ok(Some(image)) => {
+                    shown = Some((image.width, image.height));
+                    stage.gpu.set_film(&image);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    eprintln!("{} : {e}", path.display());
+                    break true;
+                }
+            }
+            reel().iter_mut().for_each(|m| m.reel.samples.append(&mut heard.samples));
+            heard.samples.clear();
+            if film.over() {
+                break true;
+            }
+            if size.0 == 0 || size.1 == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(16));
+                continue;
+            }
+            let Some(frame) = stage.frame(size)? else { continue };
+            let mut quads = shown.map_or_else(Vec::new, |image| self.art.film(image, screen));
+            quads.extend(asking.into_iter().flat_map(|yes| self.art.ask(screen, question, yes, &menu::ENGLISH)));
+            stage.gpu.draw(&frame.texture.create_view(&Default::default()), &quads);
+            stage.gpu.queue.present(frame);
+        };
+        reel().iter_mut().for_each(|m| m.reel = sound::Reel::default());
+        hands.mouse.show_cursor(true);
+        Ok(open)
     }
 
     fn begin(&self, act: Act) -> Result<Begun, Box<dyn Error>> {
@@ -2620,28 +2860,46 @@ impl Hall<'_> {
     }
 
     /// Le menu, jusqu'au choix d'une partie.
-    fn wait(&self, stage: &mut Stage, events: &mut sdl3::EventPump, desk: &mut Option<sound::Desk>, band: &mut Soundtrack, settings: &mut Settings) -> Result<Option<Act>, Box<dyn Error>> {
+    fn wait(&self, stage: &mut Stage, hands: &mut Hands, desk: &mut Option<sound::Desk>, band: &mut Soundtrack, settings: &mut Settings) -> Result<Option<Act>, Box<dyn Error>> {
         let shelf = self.options.shelf.as_ref();
-        let mut menu = Menu::new(shelf.cloned(), 1, false, self.names.clone(), *settings);
+        let mut menu = Menu::new(shelf.cloned(), 1, false, self.names.clone(), settings.clone());
+        (menu.sizes, menu.reel) = (self.sizes.clone(), film_path(&self.options.content, OUTRO).is_some());
         let (mut last, mut late) = (Instant::now(), 0.0_f32);
         loop {
             let size = stage.window.size_in_pixels();
             let screen = (size.0 as f32, size.1 as f32);
             let density = screen.0 / stage.window.size().0.max(1) as f32;
-            for event in events.poll_iter() {
+            let mut asked = vec![];
+            for event in hands.events.poll_iter().collect::<Vec<_>>() {
                 if matches!(event, Event::Quit { .. }) {
                     return Ok(None);
                 }
-                match menu_press(&event, density).and_then(|p| menu.press(p, self.art, screen)) {
-                    Some(Act::Quit) => return Ok(None),
-                    Some(act @ (Act::New(_) | Act::Open(..))) => return Ok(Some(act)),
-                    _ => {}
-                }
+                hands.touched(&event);
+                menu.grasp(hands.pad);
+                asked.extend(menu_event(&mut menu, &event, density, self.art, screen));
+            }
+            for tap in hands.taps() {
+                menu.grasp(hands.pad);
+                asked.extend(menu_tap(&mut menu, tap, self.art, screen));
             }
             if menu.settings != *settings {
-                *settings = menu.settings;
-                apply(settings, stage, desk);
+                settings.clone_from(&menu.settings);
+                apply(settings, desk);
                 keep_settings(shelf, settings);
+            }
+            for act in asked {
+                match act {
+                    Act::Quit => return Ok(None),
+                    Act::New(_) | Act::Open(..) => return Ok(Some(act)),
+                    Act::Apply => fit(settings, stage),
+                    Act::Credits => {
+                        if !self.watch(stage, hands, desk, band, OUTRO, menu::ENGLISH.skip_credits)? {
+                            return Ok(None);
+                        }
+                        last = Instant::now();
+                    }
+                    _ => {}
+                }
             }
             late = (late + last.elapsed().as_secs_f32()).min(0.25);
             last = Instant::now();
@@ -2703,7 +2961,7 @@ fn capture_home(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let mut gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8Unorm, &[], wgpu::AddressMode::Repeat)?;
     gpu.set_menu(&art.textures);
-    let hall = Hall { options, art: &art, names: &names };
+    let hall = Hall { options, art: &art, names: &names, sizes: vec![] };
     write_png(path, &gpu.read_back(CAPTURE, |target| hall.paint(&menu, &gpu, target, CAPTURE)))
 }
 
@@ -2734,7 +2992,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     let format = formats.iter().copied().find(|f| !f.has_srgb_suffix()).ok_or("pas de format non sRGB")?;
     let gpu = Gpu::new(&adapter, format, &[], wgpu::AddressMode::Repeat)?;
     let mut stage = Stage { surface, window, adapter, gpu, format, config: None };
-    let mut events = sdl.event_pump()?;
+    let pads = sdl.gamepad().map_err(|e| eprintln!("manettes : {e}")).ok().map(Pads::new);
+    let mut hands = Hands { events: sdl.event_pump()?, mouse: sdl.mouse(), pads, pad: false };
+    let sizes = window_sizes(content, &stage.window);
     let (mut collisions, mut follow) = (options.collisions, options.at_player);
     let mut lights = options.lights;
     let mut band = Soundtrack::default();
@@ -2748,9 +3008,6 @@ fn run() -> Result<(), Box<dyn Error>> {
     if let Some(Err(e)) = speaker.as_ref().map(|s| s.resume()) {
         eprintln!("son : {e}");
     }
-    // À droite de Tab : « Q » ou « A » selon le clavier.
-    let shield_key = Keycode::from_scancode(Scancode::Q, Mod::empty(), false).map_or_else(|| "Q".to_string(), |k| k.name().to_uppercase());
-
     // Les images du menu : sans elles, on joue quand même un niveau demandé, et Échap quitte.
     let art = Art::load(content).map_err(|e| eprintln!("menu : {e}")).ok();
     if let Some(art) = &art {
@@ -2758,14 +3015,15 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     let names = place_names(content);
     let mut settings = options.shelf.as_ref().and_then(|s| s.note(SETTINGS)).map_or_else(Settings::default, |t| Settings::read(&t));
-    apply(&settings, &mut stage, &mut desk);
+    apply(&settings, &mut desk);
+    fit(&settings, &mut stage);
     let mut slot = 1;
-    let mut hall = art.as_ref().map(|art| Hall { options: &options, art, names: &names });
+    let mut hall = art.as_ref().map(|art| Hall { options: &options, art, names: &names, sizes: sizes.clone() });
     let (mut scene, mut keep, mut crouched, mut last_save);
     if options.name.is_empty() {
         let hall = hall.as_mut().ok_or("images du menu absentes : donner un niveau")?;
         sdl.mouse().show_cursor(true);
-        let Some(begun) = hall.welcome(&mut stage, &mut events, &mut desk, &mut band, &mut settings)? else { return Ok(()) };
+        let Some(begun) = hall.welcome(&mut stage, &mut hands, &mut desk, &mut band, &mut settings)? else { return Ok(()) };
         Begun { scene, keep, crouched, last_save, slot } = begun;
     } else {
         scene = first(&options, seed())?;
@@ -2783,7 +3041,6 @@ fn run() -> Result<(), Box<dyn Error>> {
         desk.iter_mut().for_each(sound::Desk::clear);
         scene.show(&mut stage.gpu);
         stage.gpu.set_textures(&scene.level.textures);
-        scene.shield_key.clone_from(&shield_key);
         let size = body_size(&scene);
         // Le joueur est sorti de la scène : ramasser un objet la modifie.
         let hero = scene.hero.take();
@@ -2798,26 +3055,34 @@ fn run() -> Result<(), Box<dyn Error>> {
         let mut zoomed = 1.0;
         let (mut accumulator, mut jump, mut action, mut attack, mut throw) = (0.0_f32, false, false, false, false);
         let (mut switch, mut thirsty, mut craft, mut wardrobe, mut journal) = (None, false, false, false, false);
-        let (mut quick, mut reprise) = (false, false);
+        let (mut quick, mut reprise, mut halt) = (false, false, false);
         let mut presses: Vec<Press> = Vec::new();
         // Souris : position (pixels), mouvement à venir, et qui commande, d'elle ou du clavier.
         let (mut pointer, mut moved, mut swipe, mut mouse) = ((0.0_f32, 0.0_f32), (0.0_f32, 0.0_f32), 0.0_f32, false);
         let (mut click, mut wheel) = (false, 0);
+        // Souris directionnelle : le regard, en unités autour du joueur ; et visée de la manette, pour un temps.
+        let (mut gaze, mut aimed) = ((if play.as_ref().is_some_and(Play::facing_left) { -5.0 } else { 5.0 }, 0.0), ((0.0_f32, 0.0_f32), 0.0_f32));
         let mut last = Instant::now();
         // Le menu ouvert par-dessus la partie, et le temps qu'il a à rattraper.
         let (mut pause, mut idle): (Option<Menu>, f32) = (None, 0.0);
         let next = 'frames: loop {
             let density = stage.window.size_in_pixels().0 as f32 / stage.window.size().0.max(1) as f32;
             let mut asked = None;
-            for event in events.poll_iter() {
+            let mut verbs: Vec<Verb> = vec![];
+            for event in hands.events.poll_iter().collect::<Vec<_>>() {
+                hands.touched(&event);
                 if let (Some(menu), Some(art), false) = (&mut pause, &art, matches!(event, Event::Quit { .. })) {
                     if let Event::MouseMotion { x, y, .. } = event {
                         pointer = (x * density, y * density);
                     }
                     let (w, h) = stage.window.size_in_pixels();
-                    asked = menu_press(&event, density).and_then(|p| menu.press(p, art, (w as f32, h as f32))).or(asked);
+                    menu.grasp(hands.pad);
+                    asked = menu_event(menu, &event, density, art, (w as f32, h as f32)).or(asked);
                     continue;
                 }
+                // Dans une liste ou un dialogue, les touches ont un autre sens ; clics et molette y servent plus bas.
+                let free = scene.panel.is_none() && !scene.listening() && scene.tide.chart.is_none();
+                let verb = gripped(&event).and_then(|g| settings.keys.verb(g));
                 match event {
                     Event::MouseMotion { x, y, xrel, yrel, .. } => {
                         pointer = (x * density, y * density);
@@ -2825,25 +3090,28 @@ fn run() -> Result<(), Box<dyn Error>> {
                         // Un simple frôlement ne prend pas la main sur le clavier.
                         mouse |= xrel.abs() + yrel.abs() > 3.0;
                     }
+                    Event::MouseWheel { .. } if free => verbs.extend(verb),
                     Event::MouseWheel { y, .. } => wheel += if y > 0.0 { 1 } else { -1 },
                     Event::MouseButtonDown { mouse_btn: MouseButton::Right, .. } if scene.panel.is_some() => presses.push(Press::Close),
                     Event::MouseButtonDown { mouse_btn, x, y, .. } => {
                         (pointer, mouse) = ((x * density, y * density), true);
                         click |= mouse_btn == MouseButton::Left;
-                        let free = scene.panel.is_none() && !scene.listening();
-                        attack |= mouse_btn == MouseButton::Left && free;
-                        throw |= mouse_btn == MouseButton::Middle && free;
+                        verbs.extend(verb.filter(|_| free));
                     }
                     Event::KeyDown { scancode: Some(key), .. } if scene.panel.is_some() => match key {
                         Scancode::Up | Scancode::W => presses.push(Press::Step(-1)),
                         Scancode::Down | Scancode::S => presses.push(Press::Step(1)),
-                        Scancode::Return | Scancode::KpEnter | Scancode::E => presses.push(Press::Confirm),
+                        Scancode::Return | Scancode::KpEnter => presses.push(Press::Confirm),
                         Scancode::Tab => presses.push(Press::Swap),
-                        Scancode::Escape | CRAFT | Scancode::V | Scancode::N => presses.push(Press::Close),
-                        _ => {}
+                        Scancode::Escape => presses.push(Press::Close),
+                        _ => presses.extend(match verb {
+                            Some(Verb::Interact) => Some(Press::Confirm),
+                            Some(Verb::Craft | Verb::Armor | Verb::Journal) => Some(Press::Close),
+                            _ => None,
+                        }),
                     },
                     Event::KeyDown { scancode: Some(key), repeat: false, .. } if scene.listening() => match key {
-                        Scancode::E | Scancode::Return | Scancode::KpEnter | Scancode::Space => reply(&mut scene, Reply::Next),
+                        Scancode::Return | Scancode::KpEnter | Scancode::Space => reply(&mut scene, Reply::Next),
                         Scancode::Up | Scancode::W => reply(&mut scene, Reply::Step(-1)),
                         Scancode::Down | Scancode::S => reply(&mut scene, Reply::Step(1)),
                         Scancode::_1 => reply(&mut scene, Reply::Pick(0)),
@@ -2851,26 +3119,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                         Scancode::_3 => reply(&mut scene, Reply::Pick(2)),
                         Scancode::_4 => reply(&mut scene, Reply::Pick(3)),
                         Scancode::Escape => reply(&mut scene, Reply::Skip),
+                        _ if verb == Some(Verb::Interact) => reply(&mut scene, Reply::Next),
                         _ => {}
                     },
-                    Event::KeyDown { scancode: Some(Scancode::F5), repeat: false, .. } => quick = true,
-                    Event::KeyDown { scancode: Some(Scancode::F9), repeat: false, .. } => reprise = true,
-                    Event::KeyDown { scancode: Some(CRAFT), repeat: false, .. } => craft = true,
-                    Event::KeyDown { scancode: Some(Scancode::V), repeat: false, .. } => wardrobe = true,
-                    Event::KeyDown { scancode: Some(Scancode::N), repeat: false, .. } => journal = true,
-                    Event::KeyDown { scancode: Some(Scancode::Space), repeat: false, .. } => jump = true,
-                    Event::KeyDown { scancode: Some(Scancode::E), repeat: false, .. } => action = true,
-                    Event::KeyDown { scancode: Some(Scancode::J), repeat: false, .. } => (attack, mouse) = (true, false),
-                    Event::KeyDown { scancode: Some(Scancode::I), repeat: false, .. } => (throw, mouse) = (true, false),
-                    Event::KeyDown { scancode: Some(Scancode::_1), repeat: false, .. } => switch = Some(Tab::Weapon),
-                    Event::KeyDown { scancode: Some(Scancode::_2), repeat: false, .. } => switch = Some(Tab::Arrows),
-                    Event::KeyDown { scancode: Some(Scancode::_3), repeat: false, .. } => switch = Some(Tab::Bombs),
-                    Event::KeyDown { scancode: Some(Scancode::_4), repeat: false, .. } => switch = Some(Tab::Item),
-                    Event::KeyDown { scancode: Some(Scancode::Q), repeat: false, .. } => switch = Some(Tab::Shield),
-                    Event::KeyDown { scancode: Some(Scancode::F), repeat: false, .. } => thirsty = true,
-                    Event::KeyDown { scancode: Some(Scancode::Escape), .. } if play.is_some() && art.is_some() => {
-                        pause = Some(Menu::new(options.shelf.clone(), slot, true, names.clone(), settings));
-                        noise::flat("UI_Menu_Click");
+                    Event::KeyDown { scancode: Some(Scancode::Escape), .. } if play.is_some() && art.is_some() => halt = true,
+                    Event::KeyDown { scancode: Some(key), .. } if verb.is_some() => {
+                        // J et I, sans la souris : on vise avec les flèches.
+                        mouse &= !(matches!(key, Scancode::J | Scancode::I) && matches!(verb, Some(Verb::Attack | Verb::Throw)));
+                        verbs.extend(verb);
                     }
                     Event::Quit { .. } | Event::KeyDown { scancode: Some(Scancode::Escape), .. } => break 'level,
                     Event::KeyDown { scancode: Some(Scancode::Home), .. } => (camera, follow) = (None, false),
@@ -2880,13 +3136,77 @@ fn run() -> Result<(), Box<dyn Error>> {
                     _ => {}
                 }
             }
+            for tap in hands.taps() {
+                let (w, h) = stage.window.size_in_pixels();
+                let direction = match tap {
+                    Tap::Flick(_, y) => y,
+                    Tap::Knob(Knob::Button(Button::DPadUp)) => -1,
+                    Tap::Knob(Knob::Button(Button::DPadDown)) => 1,
+                    Tap::Knob(_) => 0,
+                };
+                let button = if let Tap::Knob(Knob::Button(button)) = tap { Some(button) } else { None };
+                let verb = if let Tap::Knob(knob) = tap { settings.keys.verb(Grip::Pad(knob)) } else { None };
+                if let (Some(menu), Some(art)) = (&mut pause, &art) {
+                    menu.grasp(true);
+                    asked = menu_tap(menu, tap, art, (w as f32, h as f32)).or(asked);
+                } else if button == Some(Button::Start) {
+                    halt |= play.is_some();
+                } else if scene.panel.is_some() {
+                    presses.extend(match button {
+                        _ if direction != 0 => Some(Press::Step(direction)),
+                        Some(Button::South | Button::West) => Some(Press::Confirm),
+                        Some(Button::East | Button::Back) => Some(Press::Close),
+                        Some(Button::LeftShoulder | Button::RightShoulder) => Some(Press::Swap),
+                        _ => None,
+                    });
+                } else if scene.listening() || scene.tide.chart.is_some() {
+                    match button {
+                        _ if direction != 0 => reply(&mut scene, Reply::Step(direction)),
+                        Some(Button::South | Button::West) => reply(&mut scene, Reply::Next),
+                        Some(Button::East) => reply(&mut scene, Reply::Skip),
+                        _ => {}
+                    }
+                } else {
+                    verbs.extend(verb);
+                }
+            }
+            if std::mem::take(&mut halt) && art.is_some() && pause.is_none() {
+                let mut menu = Menu::new(options.shelf.clone(), slot, true, names.clone(), settings.clone());
+                menu.sizes.clone_from(&sizes);
+                menu.grasp(hands.pad);
+                pause = Some(menu);
+                noise::flat("UI_Menu_Click");
+            }
+            for verb in verbs {
+                match verb {
+                    Verb::Attack => attack = true,
+                    Verb::Throw => throw = true,
+                    Verb::Jump => jump = true,
+                    Verb::Interact => action = true,
+                    Verb::Craft => craft = true,
+                    Verb::Armor => wardrobe = true,
+                    Verb::Journal => journal = true,
+                    Verb::QuickSave => quick = true,
+                    Verb::QuickLoad => reprise = true,
+                    Verb::Nectar => thirsty = true,
+                    Verb::Melee => switch = Some((Tab::Weapon, false)),
+                    Verb::Missile => switch = Some((Tab::Arrows, false)),
+                    Verb::Bomb => switch = Some((Tab::Bombs, false)),
+                    Verb::Item => switch = Some((Tab::Item, false)),
+                    Verb::Offhand => switch = Some((Tab::Shield, false)),
+                    Verb::NextItem | Verb::PrevItem => switch = Some((keep.bag.current(), verb == Verb::PrevItem)),
+                    Verb::NextKind | Verb::PrevKind => switch = keep.bag.beside(verb == Verb::PrevKind).map(|t| (t, false)).or(switch),
+                    // Ceux que l'on tient.
+                    Verb::Shield | Verb::Look | Verb::Walk | Verb::Up | Verb::Down | Verb::Left | Verb::Right => {}
+                }
+            }
             let now = Instant::now();
             let real = now.duration_since(last).as_secs_f32();
             last = now;
 
             if let Some(menu) = pause.as_ref().filter(|m| m.settings != settings) {
-                settings = menu.settings;
-                apply(&settings, &mut stage, &mut desk);
+                settings.clone_from(&menu.settings);
+                apply(&settings, &mut desk);
                 keep_settings(options.shelf.as_ref(), &settings);
                 crowd.iter_mut().for_each(|c| c.captions = options.subtitles || settings.subtitles);
             }
@@ -2904,7 +3224,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                         last_save = save;
                     }
                 }
-                Some(Act::Resume | Act::New(_)) => pause = None,
+                Some(Act::Apply) => fit(&settings, &mut stage),
+                Some(Act::Resume | Act::New(_) | Act::Credits) => pause = None,
             }
 
             let (width, height) = stage.window.size_in_pixels();
@@ -2926,9 +3247,20 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             zoomed = if camera.is_none() { 1.0 } else { zoomed };
             let view = camera.get_or_insert_with(|| start(&scene.level, hero.as_ref(), screen, follow));
-            let keys = events.keyboard_state();
-            let buttons = events.mouse_state();
+            let keys = hands.events.keyboard_state();
+            let buttons = hands.events.mouse_state();
             let held = |k| keys.is_scancode_pressed(k);
+            // Dans un menu ou une liste, tenir une touche n'agit pas sur le joueur.
+            let holds = |verb| settings.keys.held(verb, |grip| match grip {
+                Grip::Key(key) => held(key),
+                Grip::Mouse(button) => buttons.is_mouse_button_pressed(button),
+                Grip::Wheel(_) => false,
+                Grip::Pad(_) => hands.pads.as_ref().is_some_and(|p| p.holds(grip)),
+            });
+            let label = |verb| settings.keys.of(verb, hands.pad).map_or_else(|| "?".to_string(), |g| g.label().to_uppercase());
+            scene.pad = hands.pad;
+            // La languette d'une case n'a la place que d'une lettre.
+            scene.tags = [Verb::Melee, Verb::Missile, Verb::Bomb, Verb::Item, Verb::Offhand].map(|v| Some(label(v)).filter(|l| l.chars().count() == 1 && l != "?").unwrap_or_default());
             let mut dynamic = Vec::new();
             if let Some(play) = &mut play {
                 if std::mem::take(&mut craft) && play.fighter.alive() {
@@ -2986,14 +3318,54 @@ fn run() -> Result<(), Box<dyn Error>> {
                     if click && (row.is_some() || now.chat.state == State::Speaking) {
                         reply(&mut scene, Reply::Next);
                     }
-                } else if wheel != 0 {
-                    switch = switch.or(Some(keep.bag.current()));
                 }
                 click = false;
+                let busy = scene.panel.is_some() || scene.listening() || scene.tide.chart.is_some() || pause.is_some();
+                let looking = holds(Verb::Look) && !busy;
+                let middle = (screen.0 / 2.0 - scene.lead.0 * view.zoom, screen.1 / 2.0 - scene.lead.1 * view.zoom);
+                // MouseControl.Directional : la souris, tenue par la fenêtre, fait tourner le regard à vingt unités du joueur.
+                let circling = settings.circling && mouse && !busy && !looking && !hands.pad;
+                if circling != sdl.mouse().relative_mouse_mode(&stage.window) {
+                    sdl.mouse().set_relative_mouse_mode(&stage.window, circling);
+                    if !circling {
+                        // La flèche reparaît là où l'on visait.
+                        sdl.mouse().warp_mouse_in_window(&stage.window, pointer.0 / density, pointer.1 / density);
+                    }
+                }
+                if circling {
+                    let unit = view.zoom * level::UNIT / density;
+                    gaze = (gaze.0 + moved.0 / unit, gaze.1 + moved.1 / unit);
+                    let far = f32::hypot(gaze.0, gaze.1);
+                    if far > CIRCLE {
+                        gaze = (gaze.0 / far * CIRCLE, gaze.1 / far * CIRCLE);
+                    }
+                    let reach = CIRCLE * level::UNIT * view.zoom / far.clamp(0.1, CIRCLE);
+                    pointer = (middle.0 + gaze.0 * reach, middle.1 + gaze.1 * reach);
+                } else if mouse && !busy {
+                    gaze = ((pointer.0 - middle.0) / view.zoom / level::UNIT, (pointer.1 - middle.1) / view.zoom / level::UNIT);
+                }
+                let (stick, other) = hands.pads.as_ref().map_or(((0.0, 0.0), (0.0, 0.0)), |p| (p.left(), p.right()));
+                scene.look = looking.then(|| if hands.pad { (other.0 * 900.0, other.1 * 900.0) } else { look_around(pointer, screen) });
+                // À la manette : le stick de droite, qu'on lâche sans perdre sa visée d'une seconde, sinon l'adversaire d'en face.
+                aimed.1 -= dt;
+                if other.0.hypot(other.1) > 0.85 && !looking {
+                    aimed = (other, 1.0);
+                }
+                let way = if play.on_wall() { 0.8 } else { 0.1 };
+                let steer = |lean: f32, least: f32| hands.pad && lean > least;
+                let gripping = play.on_wall() || play.under_water();
+                let sighted = if aimed.1 > 0.0 {
+                    let far = aimed.0 .0.hypot(aimed.0 .1).max(0.1);
+                    Some((play.body.position.0 + aimed.0 .0 / far * 30.0, play.body.position.1 + aimed.0 .1 / far * 30.0))
+                } else {
+                    // Partir de l'autre côté fait lâcher l'adversaire des yeux.
+                    let away = stick.0.abs() > 0.1 && (stick.0 < 0.0) != play.facing_left();
+                    crowd.as_ref().filter(|_| hands.pad && !away).and_then(|c| c.focus(play, &scene.level.solids))
+                };
                 // Le joueur est au centre de l'écran.
                 let here = (play.body.position.0 + scene.lead.0 / level::UNIT, play.body.position.1 + scene.lead.1 / level::UNIT);
                 let toward = ((pointer.0 - screen.0 / 2.0) / view.zoom / level::UNIT, (pointer.1 - screen.1 / 2.0) / view.zoom / level::UNIT);
-                let target: Option<Vec2> = mouse.then_some((here.0 + toward.0, here.1 + toward.1));
+                let target: Option<Vec2> = if hands.pad { sighted } else { mouse.then_some((here.0 + toward.0, here.1 + toward.1)) };
                 let length = toward.0.hypot(toward.1).max(0.1);
                 // Part du mouvement perpendiculaire au regard : positive vers le bas.
                 let mut across = (toward.0 * moved.1 - toward.1 * moved.0) / length * toward.0.signum();
@@ -3004,22 +3376,22 @@ fn run() -> Result<(), Box<dyn Error>> {
                 while accumulator >= STEP {
                     accumulator -= STEP;
                     swipe = swipe * 0.5 + std::mem::take(&mut across);
-                    let either = |a, b| held(a) || held(b);
                     let input = Input {
-                        left: either(Scancode::Left, Scancode::A),
-                        right: either(Scancode::Right, Scancode::D),
-                        up: either(Scancode::Up, Scancode::W),
-                        down: either(Scancode::Down, Scancode::S),
+                        left: holds(Verb::Left) || steer(-stick.0, way),
+                        right: holds(Verb::Right) || steer(stick.0, way),
+                        up: holds(Verb::Up) || steer(-stick.1, if gripping { 0.2 } else { 0.5 }),
+                        down: holds(Verb::Down) || steer(stick.1, if gripping { 0.2 } else { 0.3 }),
                         target,
-                        swipe,
-                        walk: held(Scancode::LShift) || held(Scancode::RShift),
+                        // MeleeUp et MeleeDown : le stick de gauche, à la manette.
+                        swipe: if hands.pad { stick.1 * 4.0 } else { swipe },
+                        walk: holds(Verb::Walk) || (hands.pad && stick.0.abs() < 0.5),
                         jump: std::mem::take(&mut jump),
-                        jump_held: held(Scancode::Space),
-                        shield: held(Scancode::K) || buttons.is_mouse_button_pressed(MouseButton::Right),
+                        jump_held: holds(Verb::Jump),
+                        shield: holds(Verb::Shield),
                         // Un appui bref entre deux pas compte aussi.
                         attack: std::mem::take(&mut attack),
                         throw: std::mem::take(&mut throw),
-                        hold: either(Scancode::J, Scancode::I) || buttons.left() || buttons.middle(),
+                        hold: holds(Verb::Attack) || holds(Verb::Throw),
                     };
                     reload |= advance(content, &mut scene, play, crowd.as_mut(), &mut keep, &mut fades, input);
                     listen(&mut desk, &mut band, &mut scene, play, crowd.as_ref(), &keep);
@@ -3027,8 +3399,8 @@ fn run() -> Result<(), Box<dyn Error>> {
                 for geste in presses.drain(..) {
                     reload |= press(content, &mut scene, play, &mut keep, &mut fades, geste);
                 }
-                if let Some(tab) = switch.take() {
-                    reload |= cycle(content, &mut scene, play, &mut keep, &mut fades, tab);
+                if let Some((tab, back)) = switch.take() {
+                    reload |= cycle(content, &mut scene, play, &mut keep, &mut fades, tab, back);
                 }
                 if std::mem::take(&mut thirsty) {
                     drink(play, &mut keep.bag);
@@ -3050,6 +3422,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 if let Some((to, door)) = scene.exit.take() {
                     break 'frames Next::Travel { to, door };
+                }
+                if scene.ended() && hall.is_some() && film_path(content, OUTRO).is_some() {
+                    break 'frames Next::Credits;
                 }
                 if play.fighter.death.as_ref().is_some_and(|d| play.fighter.time > d.at + RETRY_DELAY) {
                     break 'frames Next::Resume(last_save.clone());
@@ -3099,13 +3474,21 @@ fn run() -> Result<(), Box<dyn Error>> {
             if let Some(play) = &play {
                 let hint = hint(&scene, crowd.as_ref(), play, size, &keep).filter(|_| play.fighter.alive() && scene.panel.is_none() && play.steed().is_none());
                 add_speech(&mut top, &scene, crowd.as_ref(), view, screen);
+                // « E » laisse la place à la touche choisie.
+                let hint = hint.map(|(text, at)| (text.strip_prefix("E  ").map(|t| format!("{}  {t}", label(Verb::Interact))).unwrap_or(text), at));
                 add_bubble(&mut top, &scene, hint, play.position().1 - size.1 / 2.0 * level::UNIT, view, screen);
                 top.extend(scene.interface(play, crowd.as_ref(), &keep, fades, view, screen));
                 if let (Some(menu), Some(art)) = (&pause, &art) {
                     let [r, g, b, _] = scene.level.color;
                     top.extend(menu.draw(art, screen, [r, g, b]));
                 }
-                if let Some(hud) = scene.hud.as_ref().filter(|_| mouse || scene.panel.is_some() || pause.is_some()) {
+                let sight = (aimed.1 > 0.0 && hands.pad && pause.is_none()).then(|| {
+                    let (p, far) = (play.position(), aimed.0 .0.hypot(aimed.0 .1).max(0.1));
+                    let place = |p: f32, lean: f32, center: f32, screen: f32| (p + lean / far * 13.0 * level::UNIT - center) * view.zoom + screen / 2.0;
+                    (place(p.0, aimed.0 .0, view.center.0, screen.0), place(p.1, aimed.0 .1, view.center.1, screen.1))
+                });
+                let pointer = sight.unwrap_or(pointer);
+                if let Some(hud) = scene.hud.as_ref().filter(|_| sight.is_some() || (!hands.pad && (mouse || scene.panel.is_some() || pause.is_some()))) {
                     let ranged = play.gear.arms.ranged || play.fighter.aiming().is_some();
                     let kind = if scene.panel.is_some() || pause.is_some() { Pointer::Menu } else if ranged { Pointer::Ranged } else { Pointer::Melee };
                     top.extend(hud.pointer(kind, pointer, screen));
@@ -3115,16 +3498,20 @@ fn run() -> Result<(), Box<dyn Error>> {
             stage.gpu.draw_lit(&frame.texture.create_view(&Default::default()), (width, height), &quads, light.as_ref(), &top);
             stage.gpu.queue.present(frame);
         };
-        if let (Next::Home, Some(hall)) = (&next, &mut hall) {
+        sdl.mouse().set_relative_mouse_mode(&stage.window, false);
+        if let (Next::Home | Next::Credits, Some(hall)) = (&next, &mut hall) {
+            if matches!(next, Next::Credits) && !hall.watch(&mut stage, &mut hands, &mut desk, &mut band, OUTRO, menu::ENGLISH.skip_credits)? {
+                break 'level;
+            }
             desk.iter_mut().for_each(sound::Desk::clear);
             sdl.mouse().show_cursor(true);
-            let Some(begun) = hall.welcome(&mut stage, &mut events, &mut desk, &mut band, &mut settings)? else { break 'level };
+            let Some(begun) = hall.welcome(&mut stage, &mut hands, &mut desk, &mut band, &mut settings)? else { break 'level };
             drop((play, crowd));
             Begun { scene, keep, crouched, last_save, slot } = begun;
             continue;
         }
         let (loaded, wanted) = match &next {
-            Next::Home => break 'level,
+            Next::Home | Next::Credits => break 'level,
             Next::Travel { to, door } => {
                 scene.conclude(crowd.as_mut(), &mut keep);
                 keep.levels.extend([scene.remember(crowd.as_ref(), false)]);

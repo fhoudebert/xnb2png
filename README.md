@@ -33,8 +33,8 @@ cyan : objets, blanc : personnages). Options : --collisions, --player.
 Avec `--play`, le joueur tombe et se déplace. À la souris, comme dans le jeu : le personnage
 regarde le viseur, clic gauche pour frapper ou tirer, droit pour le bouclier, milieu pour lancer l’arme tenue, molette
 pour changer d’objet ; un mouvement du viseur vers le haut ou le bas oriente le coup. Le clavier seul marche aussi :
-appuyer sur J ou I lui rend la visée. Flèches ou WASD (ZQSD sur un clavier français) pour courir, Maj pour marcher,
-Espace pour sauter, Bas pour s’accroupir, Haut et Bas pour escalader, Bas + Espace pour
+appuyer sur J ou I lui rend la visée. Flèches ou WASD (ZQSD sur un clavier français) pour courir, Z pour marcher (W sur un clavier français),
+Maj pour regarder au loin avec la souris, Espace pour sauter, Bas pour s’accroupir, Haut et Bas pour escalader, Bas + Espace pour
 descendre d’une plateforme, E pour ouvrir une porte, changer de niveau ou ramasser un objet, J pour frapper
 (le coup part dès qu’il est chargé ; Haut ou Bas l’orientent), K pour lever le bouclier, 1 pour changer d’arme,
 Q de bouclier, F pour boire un nectar (ou réparer l’armure, sans nectar ou en pleine santé). 2 prend les flèches et javelots, 3 les bombes : tenir J pour viser (Haut et Bas
@@ -128,7 +128,7 @@ corps à corps ne s’en prennent pas à elle ; elle ne glisse ni ne tombe quand
 src/beasts.rs reprend Dog.cs, Bird.cs, Vermin.cs, Ungulate.cs, Fish.cs et Hippocamp.cs : chiens et loups, oiseaux, lapins, rats et écureuils,
 cerfs et chevaux, poissons et hippocampes. src/waypoints.rs lit les points de passage des niveaux et y cherche les chemins.
 Les proies n’ont pas d’yeux mais des oreilles : courir, sauter, frapper ou faire exploser quelque chose les met en fuite ;
-en marchant (Maj) ou accroupi, on les approche. Chiens de garde et loups attaquent à vue, mordent en passant, reculent
+en marchant (Z) ou accroupi, on les approche. Chiens de garde et loups attaquent à vue, mordent en passant, reculent
 parfois devant une arme et cherchent treize secondes celui qu’ils ont perdu. Le chien de l’Agora ne fuit que si on le frappe.
 Oiseaux et petites bêtes éclatent, chiens et cerfs s’effondrent ; tous lâchent le butin de leur fiche.
 Écarts : un animal bloqué change de but, et un chien se retourne même au pas. Cerfs et chevaux s’affaissent sans corps
@@ -171,7 +171,7 @@ leçons du début, Héra, dieux peints qui paraissent pendant qu’elle parle, m
 de l’Olympe et le village. Ouvrir le carnet (N) tient lieu de carte pour la leçon qui le demande. Un symbole de dieu
 emporte aussi le joueur vers l’Agora ou l’Acropole, comme dans le jeu.
 Écarts : Zeus ne foudroie pas vraiment le joueur, l’écran s’assombrit et l’on se retrouve au village ; la chute du ciel
-qui suit n’est pas jouée. Absents : leçons de la roulade et du regard.
+qui suit n’est pas jouée. Absente : la leçon de la roulade.
 
 ## Combats entre personnages, frayeurs et apparitions
 src/feuds.rs reprend les CharacterAction des fiches : qui s’en prend à qui, à quelle distance, avec quelle force, et qui
@@ -269,7 +269,7 @@ d’en bas ; la difficulté ne change pas les dégâts, seuls la tête et le tor
 une seconde sans commandes. Zeus garde son bouclier levé trois secondes après chaque attaque : il faut le prendre quand il arme son coup.
 Une partie est enregistrée avant le duel. À l’épilogue, marcher vers l’ouest jusqu’à l’argile, puis E.
 Le ralenti (World.SlowMo) passe par `Scene::slow` ; dans un `--script`, les durées restent en temps réel.
-Écarts : la fin se clôt sur « The End » au lieu de la vidéo du générique ; les deux géants s’écartent doucement au lieu de buter l’un
+Écarts : sans la vidéo du générique, la fin se clôt sur « The End » ; les deux géants s’écartent doucement au lieu de buter l’un
 contre l’autre ; l’interface montre le sac de l’homme et non les armes du géant.
 À essayer : `level <Content> village-zeus --play --at 650,-318`, `village-end --play`.
 
@@ -372,9 +372,27 @@ src/menu.rs reprend MenuScreen.cs avec les images de `Content/UI/Menu` ; src/rel
 souris ou la ligne choisie, coins sombres, halo). Une partie commence à village-act1. Trois emplacements ne se mélangent pas : le premier est le dossier des
 parties, les autres `emplacement2` et `emplacement3`. Les réglages sont dans `reglages.conf`, à côté.
 Tous les mots du menu tiennent dans la table `ENGLISH` : une autre langue sera une table de plus.
-Écarts : ni Online ni Local ; les vidéos d’introduction et du générique ne sont pas jouées ; les confirmations s’affichent dans le bandeau ; derrière le menu de
-pause, le jeu est assombri au lieu d’être flou. Absents : Set Controls, manette, résolution, difficulté, vignettes des parties.
+Écarts : ni Online ni Local ; les confirmations s’affichent dans le bandeau ; derrière le menu de
+pause, le jeu est assombri au lieu d’être flou. Absents : difficulté, vignettes des parties.
 `--menu down,ok,60`, avec `--capture`, rejoue des gestes (down, up, left, right, ok, back, ou un nombre de pas à attendre).
+
+## Vidéos
+Une nouvelle partie s’ouvre sur `Content/Videos/opening_720p.ogv`. Échap, B ou un clic droit propose de la passer. Si `credits_720p.ogv` est là aussi, Credits et la
+fin de l’histoire la montrent ; sinon une page de texte en tient lieu. Sans le dossier `Videos`, on entre directement au village.
+src/film.rs lit le fichier Ogg : images Theora (theora-rs) et son Vorbis (lewton), décodés au fil de l’eau par des bibliothèques écrites en Rust, sans rien
+à installer. Les couleurs suivent le shader YUVToRGBA de FNA (BT.709). En retard, on saute des images, jamais du son. Écart : l’image garde ses proportions.
+
+## Touches et manette
+Options > Set Controls : choisir une ligne, valider, puis presser la touche, le bouton de souris ou le cran de molette voulu ; Échap renonce. Une touche déjà
+prise est échangée avec l’ancienne. Reset All rend celles d’origine. Flèches, J, K et I restent des touches de rechange tant qu’on ne leur donne pas d’autre rôle.
+Mouse Control : « Positional » désigne un point de l’écran ; « Directional », réglage d’origine du jeu, fait tourner le viseur autour du joueur.
+src/keys.rs reprend Keybind.cs et DefaultKeys, src/pad.rs lit les manettes, qu’on peut brancher en cours de partie. Il n’y a rien à activer : l’affichage et
+les réglages suivent ce que l’on vient de toucher, clavier ou manette.
+À la manette : stick gauche pour aller, A sauter, RT frapper, LT bouclier, RB lancer, X agir, Y nectar, LB changer de bouclier, croix haut et bas changer d’objet,
+croix droite changer de case, croix gauche carnet, Back fabrication, stick gauche enfoncé armure, stick droit enfoncé regarder au loin, Start pause. Le stick droit
+vise ; lâché, le joueur vise de lui-même l’adversaire le plus proche devant lui (ControlsFunc.SetFocus).
+Écarts : Walk, Armor et Journal sont propres au portage, et leurs boutons sont ceux que le jeu donne à ses cartes et à Prev Inventory ; pas de vibrations.
+Resolution et FullScreen ne changent la fenêtre qu’avec Apply. En plein écran, l’image a toujours la taille du bureau.
 
 ## Parties enregistrées
 F5 enregistre, F9 reprend la partie la plus récente, `level <Content> --continue` aussi dès le lancement.
