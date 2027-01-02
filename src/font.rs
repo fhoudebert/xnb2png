@@ -183,6 +183,21 @@ pub fn bubble(
     quads
 }
 
+/// Répliques au-dessus de celui qui parle, sans cacher son visage. Seule la dernière est encore en train de s'écrire.
+pub fn speech(font: &Font, lines: &[String], anchor: (f32, f32), screen: (f32, f32), scale: f32, image: usize, white: usize) -> Vec<(usize, [Vertex; 6])> {
+    let Some(widest) = lines.iter().map(|l| font.width(l)).reduce(f32::max).filter(|w| *w > 0.0) else { return vec![] };
+    let line = font.line * scale;
+    let (w, h) = ((widest + 12.0) * scale, line * lines.len() as f32 + 6.0 * scale);
+    let left = (anchor.0 - w / 2.0).clamp(0.0, (screen.0 - w).max(0.0)).round();
+    let top = (anchor.1 - h - 14.0 * scale).clamp(0.0, (screen.1 - h).max(0.0)).round();
+    let mut quads = vec![quad(white, [left, top, w, h], [0.5, 0.5, 0.0, 0.0], screen, [0.0, 0.0, 0.0, 0.7], Mode::Plain)];
+    for (i, text) in lines.iter().enumerate() {
+        let at = (left + 6.0 * scale, top + 3.0 * scale + line * i as f32);
+        quads.extend(font.write(text, at, screen, scale, image, [1.0; 4], Mode::Hud));
+    }
+    quads
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

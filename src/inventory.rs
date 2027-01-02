@@ -125,7 +125,7 @@ pub struct Ware {
     pub lesson: Option<Lesson>,
     /// KeyTag : le sceau qu'elle lève.
     pub key: Option<String>,
-    /// Billet ou lettre : ce qu'on y lit.
+    /// Billet, lettre ou symbole : ce qu'en dit le carnet.
     pub note: Option<String>,
     /// RemoveFromInventoryOnTrigger : il quitte le sac à ce déclencheur.
     pub forfeit: Option<String>,
@@ -140,9 +140,9 @@ pub fn path(classfile: &str) -> String {
 pub fn collectable(class: &Class) -> bool {
     match class.kind() {
         "KEY" => class.text("KeyTag").is_some() && class.text("HudTextureName").is_some(),
-        "SYMBOL" => Lesson::read(class).is_some() && class.text("HudTextureName").is_some(),
         "BUNDLE" => class.text("AmmoClassfile").is_some(),
-        "NOTE" => class.text("HudTextureName").is_some(),
+        // Les symboles des dieux se gardent ; leurs pouvoirs ne sont pas portés.
+        "NOTE" | "SYMBOL" => class.text("HudTextureName").is_some(),
         "WEAPON" | "SHIELD" | "PICKUPITEM" | "LOCKPICK" => tab(class).is_some() && class.text("HudTextureName").is_some() && !class.flag("UseOnPickup"),
         _ => false,
     }
@@ -158,7 +158,7 @@ fn tab(class: &Class) -> Option<Tab> {
         "BOMBS" => Some(Tab::Bombs),
         "ITEM" => Some(Tab::Item),
         "MISC" => Some(Tab::Misc),
-        "SYMBOL" => Lesson::read(class).map(|_| Tab::Skill),
+        "SYMBOL" => Some(Lesson::read(class).map_or(Tab::Misc, |_| Tab::Skill)),
         "ARMOR" => Plate::read(class).map(|_| Tab::Armor),
         _ => None,
     }
@@ -197,7 +197,7 @@ impl Ware {
             plate: Plate::read(&class),
             lesson: Lesson::read(&class),
             key: class.text("KeyTag").map(str::to_string),
-            note: class.text("ItemInfo").filter(|_| class.kind() == "NOTE").map(str::to_string),
+            note: class.text("ItemInfo").filter(|_| class.kind() == "NOTE" || (class.kind() == "SYMBOL" && Lesson::read(&class).is_none())).map(str::to_string),
             forfeit: class.text("RemoveFromInventoryOnTrigger").map(str::to_string),
             classfile,
         };

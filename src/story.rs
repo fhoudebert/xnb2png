@@ -143,11 +143,13 @@ pub enum Deed {
     Alone(i32),
     /// RemoveFromInventoryOnTrigger : ces objets quittent le sac.
     Forfeit(String),
+    /// Cet objet aussi.
+    Yield(&'static str),
     Say(String),
     Save,
 }
 
-/// DialogType à événement. Les textes des dialogues ne sont pas dans Content : on n'en garde que les effets.
+/// DialogType : quand un personnage parle au joueur, et ce que cela entraîne. Les répliques sont dans Dialog.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Talk {
     pub gate: Gate,
@@ -162,6 +164,23 @@ pub struct Talk {
     pub in_combat: bool,
     /// Parts de santé entre lesquelles il a lieu.
     pub health: (f32, f32),
+    /// Conversation (relative au dossier Dialog), sa première branche, ou une au hasard (RandomBranch).
+    pub file: String,
+    pub start: Option<String>,
+    pub random: bool,
+    /// CutScene : le joueur écoute sans bouger, et ses ennemis attendent, sauf AllowOtherMovement.
+    pub scene: bool,
+    pub others_move: bool,
+    /// OtherCharacterIDs : étiquettes de ceux qui prennent aussi la parole.
+    pub others: Vec<String>,
+    /// NoFocus : il ne se tourne pas vers le joueur ; FocusCameraOnSpeaker : la caméra ne montre que lui.
+    pub aloof: bool,
+    pub close_up: bool,
+    /// HasBuyItems : il lui faut quelque chose à vendre ou à offrir ; NeededItems : ses cadeaux ne se refusent pas.
+    pub sells: bool,
+    pub needed: bool,
+    /// EndDelay.
+    pub pause: f32,
     before: Event,
     after: Event,
 }
@@ -172,7 +191,9 @@ impl Talk {
         let event = |name| child(node, name).map(Event::read).unwrap_or_default();
         let (before, after) = (event("BeforeDialogEvent"), event("AfterDialogEvent"));
         let others = text(node, "AIType").is_some_and(|t| !t.split_whitespace().any(|w| w == "PLAYER"));
-        if (before.is_idle() && after.is_idle()) || others || flag(node, "GuardStop") {
+        let file = text(node, "Dialog").unwrap_or_default().replace("\\\\", "/").replace('\\', "/");
+        // GuardStop et HasCoins : les amendes des gardes ne sont pas portées.
+        if (before.is_idle() && after.is_idle() && file.is_empty()) || others || flag(node, "GuardStop") || child(node, "HasCoins").is_some() {
             return None;
         }
         Some(Talk {
@@ -183,9 +204,25 @@ impl Talk {
             moods: text(node, "AIState").map_or_else(Vec::new, |t| t.split_whitespace().map(str::to_string).collect()),
             in_combat: flag(node, "PlayerCombat"),
             health: (number(node, "MinHealthPercent").unwrap_or(0.0) / 100.0, number(node, "MaxHealthPercent").unwrap_or(f32::MAX) / 100.0),
+            file,
+            start: text(node, "StartingBranch"),
+            random: flag(node, "RandomBranch"),
+            scene: flag(node, "CutScene"),
+            others_move: flag(node, "AllowOtherMovement"),
+            others: strings(node, "OtherCharacterIDs"),
+            aloof: flag(node, "NoFocus"),
+            close_up: flag(node, "FocusCameraOnSpeaker"),
+            sells: flag(node, "HasBuyItems"),
+            needed: flag(node, "NeededItems"),
+            pause: number(node, "EndDelay").unwrap_or(0.0),
             before,
             after,
         })
+    }
+
+    /// Sans ses répliques, il ne change rien.
+    pub fn is_idle(&self) -> bool {
+        self.before.is_idle() && self.after.is_idle()
     }
 }
 
@@ -481,9 +518,12 @@ impl Story {
         self.depth -= 1;
     }
 
-    /// Un dialogue, sans ses répliques : ce qu'il entraîne avant, puis après.
-    pub fn talk(&mut self, saga: &mut Saga, talk: &Talk, who: i32) {
+    /// Ce qu'entraîne un dialogue avant la première réplique, et après la dernière.
+    pub fn open_talk(&mut self, saga: &mut Saga, talk: &Talk, who: i32) {
         self.run(saga, &talk.before, Some(who));
+    }
+
+    pub fn close_talk(&mut self, saga: &mut Saga, talk: &Talk, who: i32) {
         self.run(saga, &talk.after, Some(who));
     }
 
@@ -514,6 +554,9 @@ impl Story {
     fn special(&mut self, word: &str) {
         if word.contains("remove-") {
             self.deeds.push(Deed::Forfeit(word.to_string()));
+        }
+        if word == "DemetersSheaf" {
+            self.deeds.push(Deed::Yield("Symbols/persephone_warmth"));
         }
         // TriggerObjectives : deux conseils écrits en dur, avec la touche du portage.
         let advice = match word {
@@ -665,6 +708,8 @@ mod tests {
         let talk = read("<D><ForceConversation>true</ForceConversation><MaxHealthPercent>90</MaxHealthPercent><AfterDialogEvent><AddTrigger>x</AddTrigger></AfterDialogEvent></D>").unwrap();
         assert_eq!((talk.forced, talk.health), (Some(20.0), (0.0, 0.9)));
         assert!(read("<D><AfterDialogEvent><TriggeredMusic>x</TriggeredMusic></AfterDialogEvent></D>").is_none());
+        let idle = read("<D><Dialog>conversations\\\\a\\b</Dialog><CutScene>true</CutScene></D>").unwrap();
+        assert!(idle.is_idle() && idle.scene && idle.file == "conversations/a/b");
         assert!(read("<D><AIType>NPC</AIType><AfterDialogEvent><AddTrigger>x</AddTrigger></AfterDialogEvent></D>").is_none());
     }
 }

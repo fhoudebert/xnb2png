@@ -29,7 +29,7 @@ fn alpha(a: f32) -> [f32; 4] {
 
 /// Coupe un texte aux mots. Ses retours à la ligne, faits pour une autre largeur, ne comptent que
 /// devant une ligne de liste (« -Grants... »).
-fn wrap(text: &str, width: f32, font: &Font) -> Vec<String> {
+pub fn wrap(text: &str, width: f32, font: &Font) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut paragraphs: Vec<String> = Vec::new();
     for line in text.lines().map(str::trim) {
@@ -389,6 +389,32 @@ impl Hud {
             p.label(line, ((screen.0 - width) / 2.0).round(), screen.1 - 150.0 - font.line * i as f32, width, opacity);
         }
         p.quads
+    }
+
+    /// Haut et pas des réponses proposées pendant un dialogue.
+    fn answers(&self, count: usize, screen: (f32, f32)) -> (f32, f32) {
+        let step = self.medium.as_ref().map_or(20.0, |(f, _)| f.line) + 10.0;
+        (screen.1 - 200.0 - step * count as f32, step)
+    }
+
+    /// Réponses entre lesquelles choisir.
+    pub fn choices(&self, list: &[(String, String)], chosen: usize, screen: (f32, f32)) -> Vec<Quad> {
+        let mut p = Painter { hud: self, screen, quads: vec![] };
+        let Some((font, _)) = &self.medium else { return vec![] };
+        let (top, step) = self.answers(list.len(), screen);
+        for (i, (_, text)) in list.iter().enumerate() {
+            let text = format!("{}. {text}", i + 1);
+            let width = font.width(&text);
+            p.label(&text, ((screen.0 - width) / 2.0).round(), top + step * i as f32, width, if i == chosen { 1.0 } else { 0.55 });
+        }
+        p.quads
+    }
+
+    /// Réponse que désigne la souris.
+    pub fn choice_at(&self, count: usize, pointer: (f32, f32), screen: (f32, f32)) -> Option<usize> {
+        let (top, step) = self.answers(count, screen);
+        let row = ((pointer.1 - top) / step).floor();
+        ((pointer.0 - screen.0 / 2.0).abs() < 400.0 && row >= 0.0 && row < count as f32).then_some(row as usize)
     }
 
     /// Objectifs en cours, en haut à gauche.

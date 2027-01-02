@@ -125,6 +125,8 @@ pub struct Character {
     pub choices: Vec<Vec<String>>,
     /// ItemBuys d'un marchand ; vide si ce n'en est pas un, ou s'il offre (FreeItemBuy : cadeaux de l'histoire).
     pub sells: Vec<Offer>,
+    /// Ce qu'il offre au cours d'un dialogue (ItemBuys avec FreeItemBuy).
+    pub gifts: Vec<Offer>,
     /// ArmorUpgradeBuy ou WeaponUpgradeBuy, et le niveau le plus haut vendu (...UpgradeMaxLevel).
     pub teaches: Option<(Line, u32)>,
     /// ResetOnReEnter : il reprend sa place et ses marchandises à chaque visite.
@@ -347,6 +349,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         spread: spread.unwrap_or(0.0),
         items: items.unwrap_or_default().into_iter().filter(|n| !n.is_empty()).collect(),
         hands: field("BaseHands").map(str::to_string),
+        gifts: sells.clone().filter(|_| free == Some(true)).unwrap_or_default(),
         sells: sells.filter(|_| free != Some(true)).unwrap_or_default(),
         teaches,
         resets: resets == Some(true),
@@ -383,7 +386,7 @@ mod tests {
         fs::write(dir.join("fils.xml"), "<C><!-- <Skinfile>non</Skinfile> --><BaseFile>zone\\Base</BaseFile><CharacterColor>Blue</CharacterColor></C>").unwrap();
         let c = load(&dir, "fils").unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(c, Character { traits: Traits::default(), part: Part::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, spread: 0.0, items: vec![], hands: None, choices: vec![], sells: vec![], teaches: None, resets: false, name: "fils".into(), habit: None });
+        assert_eq!(c, Character { traits: Traits::default(), part: Part::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, spread: 0.0, items: vec![], hands: None, choices: vec![], sells: vec![], gifts: vec![], teaches: None, resets: false, name: "fils".into(), habit: None });
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! pour ramasser, J pour frapper (Haut ou Bas orientent le coup), K pour lever le bouclier,
 //! tenir J avec un arc, un javelot ou une bombe pour viser (Haut, Bas) et relâcher pour tirer,
 //! I pour lancer l'arme en main, 1 armes, 2 flèches, 3 bombes, 4 fioles, C pour fabriquer, V pour choisir l'armure visible, N pour le carnet (billets et objectifs), Q pour changer de bouclier, F pour boire un nectar. L : éclairage.
+//! Pendant un dialogue : E, Entrée, Espace ou clic pour la suite, Haut et Bas pour choisir, Échap pour passer les répliques.
 //! Un piège ou une mine en main : J ou clic gauche le pose, I ou clic du milieu le lance.
 //! F5 : enregistrer la partie, F9 : reprendre la dernière ; --continue la reprend dès le lancement.
 #[path = "../gpu.rs"]
@@ -24,6 +25,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 use xnb2png::actors::{self, Fixed, Hero, Npc};
 use xnb2png::crowd::Crowd;
+use xnb2png::dialogue::{self, Chat, State};
 use xnb2png::doors::{self, Leads, Lock};
 use xnb2png::equipment::Equipment;
 use xnb2png::character::{find, player_color, without_comments};
@@ -62,6 +64,28 @@ struct Shop {
     name: String,
     sells: Vec<Offer>,
     teaches: Option<(Line, u32)>,
+    /// Ce qu'il offre au cours d'un dialogue.
+    gifts: Vec<Offer>,
+}
+
+/// Un dialogue en cours.
+struct Talking {
+    who: i32,
+    talk: Talk,
+    chat: Chat,
+    /// Celui qui fait le dernier geste.
+    speaker: i32,
+    /// La boutique ou les cadeaux sont sous nos yeux.
+    trading: bool,
+    /// EndDelay restant.
+    pause: f32,
+}
+
+impl Talking {
+    /// Le joueur écoute : il ne bouge plus.
+    fn holds(&self) -> bool {
+        self.talk.scene || self.chat.state != State::Speaking
+    }
 }
 
 /// Un niveau chargé, avec son joueur à part pour pouvoir modifier les portes.
@@ -102,6 +126,11 @@ struct Scene {
     /// Messages qui attendent leur tour.
     notes: VecDeque<String>,
     story: Story,
+    talking: Option<Talking>,
+    /// Dossier Dialog, s'il est là.
+    dialogs: Option<PathBuf>,
+    /// Où regarde la caméra pendant un dialogue (pixels), et combien elle s'y attarde, de 0 à 1.
+    gaze: ((f32, f32), f32),
     /// Le joueur est entré : les événements du niveau ont commencé.
     entered: bool,
     /// Story::turn la dernière fois que le niveau et ses habitants en ont tenu compte.
@@ -155,6 +184,13 @@ impl Scene {
         let known = |c: &str| story.holds(&keep.saga, None, c);
         level.lift(known);
         level.veil(known);
+        let dialogs = dialogue::folder(content);
+        if dialogs.is_none() {
+            // Sans répliques, seuls comptent les dialogues qui changent quelque chose.
+            for npc in &mut level.npcs {
+                npc.part.talks.retain(|t| !t.is_idle());
+            }
+        }
         let particles = Particles::load(content, &mut level.textures, seed);
         let left = memory.map_or(&[][..], |m| &m.left);
         let spills: Vec<Spill> = level.spills().cloned().chain(level.npcs.iter().map(Npc::spill)).chain([Spill { always: left.iter().map(|l| l.classfile.clone()).collect(), ..Spill::default() }]).collect();
@@ -164,11 +200,11 @@ impl Scene {
         // Pièges du niveau, puis ceux que le joueur y a laissés.
         let mut traps: Vec<_> = level.snares.drain(..).map(|s| (s.classfile, s.position, s.rotation, Some(s.id), None)).collect();
         traps.extend(left.iter().filter(|l| l.armed).map(|l| (l.classfile.clone(), l.position, l.rotation, None, l.strength)));
-        let shops: Vec<Shop> = level.npcs.iter().map(|n| Shop { id: n.spawn.id, name: n.look.name.clone(), sells: n.look.sells.clone(), teaches: n.look.teaches }).collect();
-        let kept = memory.filter(|m| m.staying).map(|m| &m.stocks);
+        let shops: Vec<Shop> = level.npcs.iter().map(|n| Shop { id: n.spawn.id, name: n.look.name.clone(), sells: n.look.sells.clone(), teaches: n.look.teaches, gifts: n.look.gifts.clone() }).collect();
+        let kept = memory.map(|m| &m.stocks);
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], autosave: false, shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), autosave: false, shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -212,9 +248,9 @@ impl Scene {
     /// Engine.SaveLevel : l'état du niveau, au moment d'en sortir ou, `staying`, d'enregistrer la partie.
     fn remember(&self, crowd: Option<&Crowd>, staying: bool) -> (String, Memory) {
         let mut memory = Memory { staying, triggers: self.story.local.clone(), ..self.level.remember() };
-        if staying {
-            memory.stocks = self.stocks.iter().filter_map(|(i, offers)| Some((self.shops.get(*i)?.id, offers.clone()))).collect();
-        }
+        // Un cadeau pris l'est pour de bon ; les étals, eux, se regarnissent quand on part.
+        let kept = self.stocks.iter().filter_map(|(i, offers)| Some((self.shops.get(*i)?, offers))).filter(|(s, _)| staying || !s.gifts.is_empty());
+        memory.stocks = kept.map(|(s, offers)| (s.id, offers.clone())).collect();
         memory.left.extend(self.loot.left().chain(self.shots.left()));
         if let Some(crowd) = crowd {
             crowd.remember(&mut memory);
@@ -299,12 +335,13 @@ impl Scene {
             }
             let met = {
                 let (story, saga) = (&self.story, &keep.saga);
-                play.fighter.alive().then(|| crowd.hails(here, &self.level.solids, |who, c| story.holds(saga, Some(who), c))).flatten()
+                (play.fighter.alive() && self.talking.is_none() && self.panel.is_none()).then(|| crowd.hails(here, &self.level.solids, |who, c| story.holds(saga, Some(who), c))).flatten()
             };
             if let Some((who, name, talk)) = met {
                 self.hear(&mut keep.saga, who, name, talk);
             }
         }
+        self.converse(play, crowd.as_deref_mut(), keep);
         self.fulfil(crowd, keep);
         if self.note.1 <= 0.0 {
             if let Some(next) = self.notes.pop_front() {
@@ -313,10 +350,75 @@ impl Scene {
         }
     }
 
-    /// Un personnage parle au joueur. Le texte des dialogues n'est pas dans Content.
+    /// Un personnage prend la parole. Sans le dossier Dialog, seuls les effets ont lieu, aussitôt.
     fn hear(&mut self, saga: &mut Saga, who: i32, name: &str, talk: &Talk) {
-        self.announce(format!("{name} vous parle (texte absent)"));
-        self.story.talk(saga, talk, who);
+        self.story.open_talk(saga, talk, who);
+        let Some(text) = self.dialogs.as_ref().and_then(|d| dialogue::load(d, &talk.file)) else {
+            self.announce(format!("{name} vous parle (texte absent)"));
+            return self.story.close_talk(saga, talk, who);
+        };
+        let chat = Chat::new(text, talk.start.as_deref(), talk.random.then(|| seed() as usize >> 8));
+        self.talking = Some(Talking { who, talk: talk.clone(), chat, speaker: who, trading: false, pause: talk.pause });
+    }
+
+    /// Un pas de dialogue (AIDialog.DialogueUpdate).
+    fn converse(&mut self, play: &Play, mut crowd: Option<&mut Crowd>, keep: &mut Keep) {
+        let Some(mut now) = self.talking.take() else {
+            self.gaze.1 = (self.gaze.1 - 1.5 * STEP).max(0.0);
+            crowd.iter_mut().for_each(|c| c.truce = false);
+            return;
+        };
+        let Some(crowd) = crowd.as_deref_mut() else { return };
+        // Mort ou parti, il se tait, et la suite n'aura pas lieu.
+        if crowd.face(now.who).is_none() || !play.fighter.alive() {
+            crowd.gesture(now.speaker, None, None);
+            return;
+        }
+        now.chat.step(STEP);
+        for word in now.chat.words.drain(..) {
+            self.story.add(&mut keep.saga, &word);
+        }
+        if now.trading && self.panel.is_none() {
+            now.trading = false;
+            now.chat.resume();
+        }
+        // CharacterID : 0 pour lui, 2 et plus pour ses compagnons.
+        let tag = now.chat.line().filter(|l| l.who > 1).and_then(|l| now.talk.others.get(l.who - 2));
+        let speaker = tag.and_then(|t| crowd.called(t)).filter(|id| crowd.face(*id).is_some()).unwrap_or(now.who);
+        if speaker != now.speaker {
+            crowd.gesture(now.speaker, None, None);
+            now.speaker = speaker;
+        }
+        let gesture = now.chat.gesture(|name| crowd.length(speaker, name)).map(str::to_string);
+        crowd.gesture(speaker, gesture.as_deref(), Some(play.body.position).filter(|_| !now.talk.aloof));
+        crowd.truce = now.talk.scene && !now.talk.others_move;
+        if now.talk.scene {
+            if let Some((_, at, _)) = crowd.face(now.speaker) {
+                let hero = play.body.position;
+                let at = if now.talk.close_up { at } else { ((at.0 + hero.0) / 2.0, (at.1 + hero.1) / 2.0) };
+                let (x, y) = (at.0 * level::UNIT, (at.1 - 1.5) * level::UNIT);
+                let (gx, gy) = if self.gaze.1 > 0.0 { self.gaze.0 } else { (x, y) };
+                self.gaze = ((gx + (x - gx) * 0.08, gy + (y - gy) * 0.08), (self.gaze.1 + 1.5 * STEP).min(1.0));
+            }
+        } else {
+            self.gaze.1 = (self.gaze.1 - 1.5 * STEP).max(0.0);
+        }
+        if now.chat.state == State::Over {
+            now.pause -= STEP;
+            if now.pause <= 0.0 {
+                crowd.gesture(now.speaker, None, None);
+                crowd.truce = false;
+                return self.story.close_talk(&mut keep.saga, &now.talk, now.who);
+            }
+        }
+        self.talking = Some(now);
+    }
+
+    /// Centre de la caméra, qui suit le joueur ou le dialogue.
+    fn center(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let ((gx, gy), u) = self.gaze;
+        let u = u * u * (3.0 - 2.0 * u);
+        (x + (gx - x) * u, y + (gy - y) * u)
     }
 
     /// Applique les effets en attente, puis ce qu'ils changent aux conditions de chacun.
@@ -341,6 +443,7 @@ impl Scene {
                         keep.bag.remove(&classfile, n);
                     }
                 }
+                Deed::Yield(classfile) => keep.bag.remove(classfile, 1),
                 Deed::Say(text) => self.announce(text),
                 Deed::Save => self.autosave = true,
             }
@@ -356,6 +459,9 @@ impl Scene {
 
     /// Avant de quitter le niveau : rien ne doit rester en suspens.
     fn conclude(&mut self, crowd: Option<&mut Crowd>, keep: &mut Keep) {
+        if let Some(now) = self.talking.take() {
+            self.story.close_talk(&mut keep.saga, &now.talk, now.who);
+        }
         self.story.wait(&mut keep.saga, f32::INFINITY);
         self.fulfil(crowd, keep);
     }
@@ -367,10 +473,18 @@ impl Scene {
         Save { level: self.name.clone(), position: play.body.position, facing_left: play.facing_left(), crouched: play.body.crouched, keep }
     }
 
+    /// Le joueur écoute-t-il quelqu'un ?
+    fn listening(&self) -> bool {
+        self.talking.as_ref().is_some_and(Talking::holds)
+    }
+
     /// ApotheonGame.SaveGame : pourquoi on ne peut pas enregistrer maintenant.
     fn refuses(&self, play: &Play, crowd: Option<&Crowd>) -> Option<&'static str> {
         if crowd.is_some_and(|c| !c.calm(play.body.position) || c.watched()) {
             return Some("Cannot save when in combat");
+        }
+        if self.talking.is_some() {
+            return Some("Cannot save during a dialog");
         }
         self.no_saving.then_some("Cannot save here")
     }
@@ -444,6 +558,7 @@ impl Scene {
                 Desk::Sell => (shop, "Haut, Bas : choisir   Entrée : vendre   Tab : acheter   Échap : fermer"),
                 Desk::Craft => ("Fabrication", "Haut, Bas : choisir   Entrée : fabriquer   Échap : fermer"),
                 Desk::Wear => ("Armures", "Haut, Bas : choisir   Entrée : montrer cette pièce   Échap : fermer"),
+                Desk::Gift => (shop, "Haut, Bas : choisir   Entrée : accepter   Échap : fermer"),
                 Desk::Journal => ("Carnet", "Haut, Bas : choisir   Échap : fermer"),
                 Desk::Chest => ("Coffre", "Haut, Bas : choisir   Entrée : prendre   Échap : fermer"),
             };
@@ -451,6 +566,9 @@ impl Scene {
                 quads.extend(hud.objectives(&self.story.objectives(&keep.saga), screen));
             }
             quads.extend(hud.panel(panel, title, help, &self.catalog, &keep.bag, &keep.purse, screen));
+        }
+        if let Some(now) = self.talking.as_ref().filter(|t| t.chat.state == State::Choosing) {
+            quads.extend(hud.choices(&now.chat.choices, now.chat.chosen, screen));
         }
         if self.note.1 > 0.0 && self.panel.as_ref().is_none_or(|p| p.desk != Desk::Journal) {
             quads.extend(hud.note(&self.note.0, self.note.1.min(1.0), screen));
@@ -526,6 +644,9 @@ fn barred(lock: &Lock, bag: &Inventory) -> Option<String> {
 /// Ce que ferait la touche d'action ici : texte de l'info-bulle et point désigné (pixels).
 fn hint(scene: &Scene, crowd: Option<&Crowd>, position: (f32, f32), size: (f32, f32), keep: &Keep) -> Option<(String, (f32, f32))> {
     let (level, bag) = (&scene.level, &keep.bag);
+    if scene.listening() {
+        return None;
+    }
     if let Some((i, at)) = level.door_at(position, size) {
         return Some((barred(&level.doors[i].lock, bag).unwrap_or_else(|| "E  Open".to_string()), at));
     }
@@ -551,8 +672,9 @@ fn hint(scene: &Scene, crowd: Option<&Crowd>, position: (f32, f32), size: (f32, 
         return Some((text.to_string(), (lever.position.0, lever.position.1 - lever.size.1 / 2.0 * level::UNIT)));
     }
     let holds = |who, c: &str| scene.story.holds(&keep.saga, Some(who), c);
-    if let Some((_, above)) = crowd.and_then(|c| c.talker(units(position), holds)) {
-        return Some(("E  Talk".to_string(), above));
+    if let Some((i, above)) = crowd.filter(|_| scene.talking.is_none()).and_then(|c| c.talker(units(position), holds)) {
+        let text = if crowd.is_some_and(|c| c.sells(i)) { "E  Trade" } else { "E  Talk" };
+        return Some((text.to_string(), above));
     }
     if let Some((_, above)) = crowd.and_then(|c| c.merchant(units(position))) {
         return Some(("E  Trade".to_string(), above));
@@ -582,6 +704,17 @@ fn over(scene: &Scene, camera: &Camera, screen: (f32, f32)) -> Vec<(usize, [Vert
     quads.extend(scene.particles.draw(camera, screen));
     quads.extend(scene.overlay.map(vignette));
     quads
+}
+
+/// Ajoute les répliques du dialogue en cours au-dessus de celui qui parle.
+fn add_speech(quads: &mut Vec<(usize, [Vertex; 6])>, scene: &Scene, crowd: Option<&Crowd>, camera: &Camera, screen: (f32, f32)) {
+    let (Some((font, image)), Some(now)) = (&scene.font, &scene.talking) else { return };
+    let Some((_, at, top)) = crowd.and_then(|c| c.face(now.speaker)) else { return };
+    let at = (at.0 * level::UNIT, top * level::UNIT);
+    let anchor = ((at.0 - camera.center.0) * camera.zoom + screen.0 / 2.0, (at.1 - camera.center.1) * camera.zoom + screen.1 / 2.0);
+    let scale = (screen.1 / 1080.0).max(1.0);
+    let lines: Vec<String> = now.chat.spoken().into_iter().flat_map(|l| hud::wrap(l, (screen.0 / scale - 40.0).min(900.0), font)).collect();
+    quads.extend(font::speech(font, &lines, anchor, screen, scale, *image, scene.level.white));
 }
 
 /// Ajoute l'info-bulle aux triangles de la scène.
@@ -718,6 +851,30 @@ fn open_shop(content: &Path, scene: &mut Scene, keep: &Keep, who: usize, desk: D
     }
 }
 
+/// Montre ce qu'offre le personnage de rang `who` ; faux s'il n'a plus rien.
+fn open_gifts(content: &Path, scene: &mut Scene, who: usize) -> bool {
+    let Some(shop) = scene.shops.get(who) else { return false };
+    let offers = scene.stocks.get(&who).unwrap_or(&shop.gifts).clone();
+    // Amount : combien il en donne ; un seul à défaut.
+    let offers: Vec<Offer> = offers.into_iter().map(|o| Offer { amount: o.amount.or(Some(1)), ..o }).filter(|o| scene.catalog.learn(content, &o.classfile)).collect();
+    let any = !offers.is_empty();
+    scene.panel = any.then(|| Panel::new(Desk::Gift, offers, who));
+    any
+}
+
+/// Le dialogue arrive à la boutique, ou aux cadeaux.
+fn barter(content: &Path, scene: &mut Scene, crowd: Option<&Crowd>, keep: &Keep) {
+    let Some(now) = scene.talking.as_mut().filter(|t| !t.trading && matches!(t.chat.state, State::Trading | State::Selling)) else { return };
+    now.trading = true;
+    let desk = if now.chat.state == State::Selling { Desk::Sell } else { Desk::Buy };
+    let Some((who, ..)) = crowd.and_then(|c| c.face(now.who)) else { return };
+    if scene.shops.get(who).is_some_and(|s| !s.gifts.is_empty()) {
+        open_gifts(content, scene, who);
+    } else {
+        open_shop(content, scene, keep, who, desk);
+    }
+}
+
 fn open_craft(content: &Path, scene: &mut Scene, keep: &Keep) {
     for recipe in &keep.purse.recipes {
         scene.catalog.learn(content, recipe);
@@ -836,7 +993,18 @@ fn press(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fa
                 }
             }
         }
-        Press::Close => return false,
+        Press::Close => {
+            // NeededItems : ces cadeaux ne se refusent pas.
+            let needed = panel.desk == Desk::Gift && scene.talking.as_ref().is_some_and(|t| t.talk.needed);
+            while needed && !panel.offers.is_empty() {
+                let chosen = panel.offers[panel.at].classfile.clone();
+                if !panel.choose(&scene.catalog, &mut keep.bag, &mut keep.purse).is_some_and(|d| d.done) {
+                    break;
+                }
+                accept(content, scene, keep, &panel, chosen);
+            }
+            return needed && dress(content, scene, play, &keep.bag);
+        }
         Press::Confirm => {
             let chosen = panel.offers.get(panel.at).map(|o| o.classfile.clone());
             if let Some(deal) = panel.choose(&scene.catalog, &mut keep.bag, &mut keep.purse) {
@@ -855,6 +1023,11 @@ fn press(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fa
                             scene.picked.extend(chosen.map(|c| (None, c)));
                             scene.follow(content, keep);
                         }
+                        (Desk::Gift, _) => {
+                            if let Some(chosen) = chosen {
+                                accept(content, scene, keep, &panel, chosen);
+                            }
+                        }
                         _ => {}
                     }
                     reload = dress(content, scene, play, &keep.bag);
@@ -872,6 +1045,37 @@ fn press(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fa
     reload
 }
 
+/// Un cadeau vient d'être pris : il ne reste que les autres, et l'histoire l'apprend.
+fn accept(content: &Path, scene: &mut Scene, keep: &mut Keep, panel: &Panel, chosen: String) {
+    scene.stocks.insert(panel.owner, panel.offers.clone());
+    scene.picked.push((None, chosen));
+    scene.follow(content, keep);
+}
+
+/// Un geste pendant qu'un personnage parle au joueur.
+#[derive(Clone, Copy, PartialEq)]
+enum Reply {
+    Next,
+    Step(i32),
+    /// Réponse de ce rang.
+    Pick(usize),
+    Skip,
+}
+
+fn reply(scene: &mut Scene, reply: Reply) {
+    let Some(now) = scene.talking.as_mut().filter(|t| t.holds()) else { return };
+    match reply {
+        Reply::Next => now.chat.press(),
+        Reply::Step(by) => now.chat.select(by),
+        Reply::Pick(row) if now.chat.state == State::Choosing && row < now.chat.choices.len() => {
+            now.chat.chosen = row;
+            now.chat.press();
+        }
+        Reply::Pick(_) => {}
+        Reply::Skip => now.chat.skip(),
+    }
+}
+
 /// Un pas de jeu : le joueur, les autres, les portes, et l'usure. Vrai si les textures ont changé.
 fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd: Option<&mut Crowd<'a>>, keep: &mut Keep, fades: &mut Fades, mut input: Input) -> bool {
     scene.note.1 = (scene.note.1 - STEP).max(0.0);
@@ -885,9 +1089,13 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
             return false;
         }
         input = Input::default();
-        if !play.fighter.alive() || crowd.as_ref().is_some_and(|c| !c.calm(play.body.position)) {
+        if !play.fighter.alive() || (!scene.listening() && crowd.as_ref().is_some_and(|c| !c.calm(play.body.position))) {
             scene.panel = None;
         }
+    }
+    barter(content, scene, crowd.as_deref(), keep);
+    if scene.listening() {
+        input = Input::default();
     }
     // ControlsFunc : quatre compagnons au plus.
     if (input.attack || input.throw) && play.gear.missile.as_ref().is_some_and(|(a, _)| a.trap == Some(Trap::Kit)) {
@@ -983,6 +1191,10 @@ fn drink(play: &mut Play, bag: &mut Inventory) {
 }
 
 fn interact(content: &Path, scene: &mut Scene, play: &mut Play, mut crowd: Option<&mut Crowd>, size: (f32, f32), keep: &mut Keep) -> Action {
+    if scene.listening() {
+        reply(scene, Reply::Next);
+        return Action::None;
+    }
     let position = play.position();
     if let Some((i, _)) = scene.level.door_at(position, size) {
         let (id, lock) = (scene.level.doors[i].id, scene.level.doors[i].lock.clone());
@@ -1005,7 +1217,7 @@ fn interact(content: &Path, scene: &mut Scene, play: &mut Play, mut crowd: Optio
         scene.level.pull(i);
         return Action::None;
     }
-    if let Some(crowd) = crowd.as_deref_mut() {
+    if let Some(crowd) = crowd.as_deref_mut().filter(|_| scene.talking.is_none()) {
         let here = units(position);
         let (story, saga) = (&scene.story, &keep.saga);
         let holds = |who, c: &str| story.holds(saga, Some(who), c);
@@ -1213,12 +1425,13 @@ struct Shot {
     center: Option<(f32, f32)>,
     interface: Vec<Quad>,
     hint: Option<(String, (f32, f32))>,
+    speech: Vec<(usize, [Vertex; 6])>,
 }
 
 /// Rejoue « action:durée,... » (left, right, up, down, walk, jump, use, shield, attack, throw, hold,
 /// weapon, arrows, bombs, guard, drink, wait). « throw » tient la touche de lancer, « attack+hold »
 /// celle d'attaque. « @dx;dy » vise à la souris, en unités depuis le joueur. Listes : craft, wear, journal, next,
-/// prev, ok, tab, close. « revisit » sort du niveau et y revient ; « save » et « load » (avec --saves)
+/// prev, ok, tab, close. Dialogue : say (suite), skip, next, prev. « revisit » sort du niveau et y revient ; « save » et « load » (avec --saves)
 /// enregistrent et reprennent la partie.
 fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error>> {
     let script = options.script.as_deref().unwrap_or("wait:1");
@@ -1234,7 +1447,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
         let Some(mut play) = hero.as_ref().filter(|h| h.placed).and_then(|h| enter(h, &scene, &keep)) else {
             let drawn = hero.as_ref().map_or_else(Vec::new, |h| Crowd::new(h, &npcs, false, scene.level.paths.clone()).draw());
             scene.hero = hero;
-            return Ok(Shot { scene, drawn, center: None, interface: vec![], hint: None });
+            return Ok(Shot { scene, drawn, center: None, interface: vec![], hint: None, speech: vec![] });
         };
         if std::mem::take(&mut crouched) {
             play.crouch();
@@ -1272,6 +1485,9 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                         "load" => loading = Some(options.shelf.as_ref().ok_or("load demande --saves")?.latest(content)?),
                         "wear" => open_wardrobe(content, &mut scene, &keep),
                         "journal" => open_journal(content, &mut scene, &keep),
+                        "say" => reply(&mut scene, Reply::Next),
+                        "skip" => reply(&mut scene, Reply::Skip),
+                        "next" | "prev" if scene.panel.is_none() => reply(&mut scene, Reply::Step(if action == "next" { 1 } else { -1 })),
                         "next" | "prev" | "ok" | "tab" | "close" => {
                             let geste = match action {
                                 "next" => Press::Step(1),
@@ -1337,19 +1553,21 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
             drawn.extend(play.outline(scene.level.white));
         }
         let screen = (CAPTURE.0 as f32, CAPTURE.1 as f32);
-        let camera = Camera { center: play.position(), zoom: screen.1 / 1080.0 };
+        let camera = Camera { center: scene.center(play.position()), zoom: screen.1 / 1080.0 };
         let interface = scene.interface(&play, crowd.as_ref(), &keep, fades, &camera, screen);
-        let center = Some(play.position());
+        let center = Some(camera.center);
+        let mut speech = Vec::new();
+        add_speech(&mut speech, &scene, crowd.as_ref(), &camera, screen);
         let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep).filter(|_| scene.panel.is_none());
         drop((play, crowd));
         scene.hero = hero;
-        return Ok(Shot { scene, drawn, center, interface, hint });
+        return Ok(Shot { scene, drawn, center, interface, hint, speech });
     }
 }
 
 fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
     let scene = first(options, SCRIPT_SEED)?;
-    let Shot { scene, drawn, center, interface, hint } = if options.playing {
+    let Shot { scene, drawn, center, interface, hint, speech } = if options.playing {
         run_script(options, scene)?
     } else {
         let mut drawn = Vec::new();
@@ -1359,7 +1577,7 @@ fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
                 drawn.extend(hero.standing(&scene.gear));
             }
         }
-        Shot { scene, drawn, center: None, interface: vec![], hint: None }
+        Shot { scene, drawn, center: None, interface: vec![], hint: None, speech: vec![] }
     };
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
@@ -1375,6 +1593,7 @@ fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
     if let Some(center) = center {
         add_bubble(&mut top, &scene, hint, center.1 - body_size(&scene).1 / 2.0 * level::UNIT, &camera, screen);
     }
+    top.extend(speech);
     top.extend(interface);
     let light = options.lights.then(|| scene.level.lighting(&camera, screen));
     println!("{} éléments dessinés", quads.len());
@@ -1456,8 +1675,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                     Event::MouseButtonDown { mouse_btn, x, y, .. } => {
                         (pointer, mouse) = ((x * density, y * density), true);
                         click |= mouse_btn == MouseButton::Left;
-                        attack |= mouse_btn == MouseButton::Left && scene.panel.is_none();
-                        throw |= mouse_btn == MouseButton::Middle && scene.panel.is_none();
+                        let free = scene.panel.is_none() && !scene.listening();
+                        attack |= mouse_btn == MouseButton::Left && free;
+                        throw |= mouse_btn == MouseButton::Middle && free;
                     }
                     Event::KeyDown { scancode: Some(key), .. } if scene.panel.is_some() => match key {
                         Scancode::Up | Scancode::W => presses.push(Press::Step(-1)),
@@ -1465,6 +1685,17 @@ fn run() -> Result<(), Box<dyn Error>> {
                         Scancode::Return | Scancode::KpEnter | Scancode::E => presses.push(Press::Confirm),
                         Scancode::Tab => presses.push(Press::Swap),
                         Scancode::Escape | CRAFT | Scancode::V | Scancode::N => presses.push(Press::Close),
+                        _ => {}
+                    },
+                    Event::KeyDown { scancode: Some(key), repeat: false, .. } if scene.listening() => match key {
+                        Scancode::E | Scancode::Return | Scancode::KpEnter | Scancode::Space => reply(&mut scene, Reply::Next),
+                        Scancode::Up | Scancode::W => reply(&mut scene, Reply::Step(-1)),
+                        Scancode::Down | Scancode::S => reply(&mut scene, Reply::Step(1)),
+                        Scancode::_1 => reply(&mut scene, Reply::Pick(0)),
+                        Scancode::_2 => reply(&mut scene, Reply::Pick(1)),
+                        Scancode::_3 => reply(&mut scene, Reply::Pick(2)),
+                        Scancode::_4 => reply(&mut scene, Reply::Pick(3)),
+                        Scancode::Escape => reply(&mut scene, Reply::Skip),
                         _ => {}
                     },
                     Event::KeyDown { scancode: Some(Scancode::F5), repeat: false, .. } => quick = true,
@@ -1545,6 +1776,16 @@ fn run() -> Result<(), Box<dyn Error>> {
                     presses.extend(row.map(Press::Point));
                     presses.extend(row.filter(|_| click).map(|_| Press::Confirm));
                     presses.extend((wheel != 0).then_some(Press::Step(-wheel)));
+                } else if let Some(now) = scene.talking.as_mut().filter(|t| t.holds()) {
+                    // Un clic passe à la suite, ou choisit la réponse qu'il désigne.
+                    let count = now.chat.choices.len();
+                    let row = scene.hud.as_ref().filter(|_| now.chat.state == State::Choosing).and_then(|h| h.choice_at(count, pointer, screen));
+                    if let Some(row) = row.filter(|_| click || moved != (0.0, 0.0)) {
+                        now.chat.chosen = row;
+                    }
+                    if click && (row.is_some() || now.chat.state == State::Speaking) {
+                        reply(&mut scene, Reply::Next);
+                    }
                 } else if wheel != 0 {
                     switch = switch.or(Some(keep.bag.current()));
                 }
@@ -1612,7 +1853,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 if reload {
                     gpu.set_textures(&scene.level.textures);
                 }
-                view.center = play.position();
+                view.center = scene.center(play.position());
                 dynamic = scene.loot.draw();
                 dynamic.extend(play.draw());
                 dynamic.extend(scene.shots.draw());
@@ -1664,6 +1905,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             let mut top = over(&scene, view, screen);
             if let Some(play) = &play {
                 let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep).filter(|_| play.fighter.alive() && scene.panel.is_none());
+                add_speech(&mut top, &scene, crowd.as_ref(), view, screen);
                 add_bubble(&mut top, &scene, hint, play.position().1 - size.1 / 2.0 * level::UNIT, view, screen);
                 top.extend(scene.interface(play, crowd.as_ref(), &keep, fades, view, screen));
                 if let Some(hud) = scene.hud.as_ref().filter(|_| mouse || scene.panel.is_some()) {

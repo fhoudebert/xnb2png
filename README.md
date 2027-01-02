@@ -145,11 +145,22 @@ portes, vases brisés, mort d’un personnage ou de toute sa troupe, et dialogue
 Les objectifs de Settings/Objectives.xml s’affichent quand on les reçoit ou les accomplit ; le carnet (N) les garde, avec
 les billets ramassés. Exemple : le billet de Forest-hunterhouse fait paraître les trois bêtes légendaires dans Forest ;
 la nymphe de Forest y appelle le loup géant.
-Le texte des dialogues n’est pas dans Content : un message le signale et leurs effets ont lieu aussitôt.
 Absents : scénarios écrits en C# pour un niveau (Village.cs, Agora.cs, Ares.cs...) et donc la suite de quêtes qui en
 dépendent, personnages qui marchent vers un but (GoToObjectID), combats entre personnages, monte-charge, plateformes et
 roues que commandent certains leviers, apparitions en série (Spawner), zones de caméra et de musique. Un garde qu’une
 zone d’alarme fait réagir est aussitôt hostile. On tire un levier sans attendre.
+
+## Dialogues
+src/dialogue.rs lit les conversations du dossier `Dialog` du jeu (les .xnb de `Dialog/conversations`), à placer à côté de
+Content, ou dedans. Sans lui, un message signale qui parle et les effets du dialogue ont lieu aussitôt.
+Un personnage parle de lui-même à l’approche du joueur, ou avec E. Les répliques s’écrivent au-dessus de lui, avec ses
+gestes ; pendant une scène, le joueur écoute sans bouger, ses ennemis attendent et la caméra se place entre eux.
+E, Entrée, Espace ou un clic passent à la suite, Haut, Bas, 1 à 4 ou la souris choisissent une réponse, Échap passe les
+répliques jusqu’au prochain choix. Les marchands saluent avant d’ouvrir leur étal ; Helios, Dionysos, Déméter et d’autres
+offrent leurs cadeaux. Les symboles des dieux vont au carnet (N), sans leurs pouvoirs.
+Écarts : DialoguePlayer (DLL absente) est réécrit, l’allure du texte est donc un choix ; un geste reprend toujours à sa
+première image. Absents : voix, amendes des gardes, conversations entre personnages, boussole de bateau,
+et ce que seuls les scénarios déclenchent (Zeus, Héra au village...).
 
 ## Mémoire des niveaux
 src/memory.rs reprend Engine.SaveLevel : portes ouvertes, serrures crochetées, coffres, murs et caisses brisés, objets

@@ -227,6 +227,8 @@ pub enum Desk {
     Chest,
     /// Pièces d'armure possédées : on choisit celles qui se voient.
     Wear,
+    /// Cadeaux d'un personnage.
+    Gift,
     /// Billets ramassés : on les relit.
     Journal,
 }
@@ -307,7 +309,7 @@ impl Panel {
             Desk::Buy if offer.recipe => Some(article.recipe_price),
             Desk::Buy => Some(article.price),
             Desk::Sell => article.resale,
-            Desk::Craft | Desk::Chest | Desk::Wear | Desk::Journal => None,
+            Desk::Craft | Desk::Chest | Desk::Gift | Desk::Wear | Desk::Journal => None,
         }
     }
 
@@ -317,7 +319,7 @@ impl Panel {
         match self.desk {
             Desk::Buy => !article.unported && self.price(offer, catalog).is_some_and(|p| p <= purse.coins),
             Desk::Craft => !article.unported && article.needs.iter().all(|(name, n)| bag.count(name) >= *n),
-            Desk::Sell | Desk::Chest | Desk::Journal => true,
+            Desk::Sell | Desk::Chest | Desk::Gift | Desk::Journal => true,
             Desk::Wear => bag.worn().any(|w| w == offer.classfile),
         }
     }
@@ -327,7 +329,7 @@ impl Panel {
         let offer = self.offers.get(self.at)?.clone();
         let article = catalog.get(&offer.classfile)?;
         let price = self.price(&offer, catalog).unwrap_or(0);
-        if article.unported && self.desk != Desk::Sell {
+        if article.unported && !matches!(self.desk, Desk::Sell | Desk::Gift) {
             return Some(refused(format!("{} : effet pas encore porté", article.name)));
         }
         if self.desk == Desk::Journal {
@@ -361,10 +363,12 @@ impl Panel {
                 let recipe = if offer.recipe { " Recipe" } else { "" };
                 return Some(refused(format!("{price} coins needed to buy {}{recipe}", article.name)));
             }
-            Desk::Buy | Desk::Chest => {
+            Desk::Buy | Desk::Chest | Desk::Gift => {
                 purse.coins -= price;
                 if offer.recipe {
-                    purse.recipes.push(offer.classfile.clone());
+                    if !purse.knows(&offer.classfile) {
+                        purse.recipes.push(offer.classfile.clone());
+                    }
                     format!("New Recipe - {}", article.name)
                 } else {
                     bag.add(article.ware.clone(), article.count);

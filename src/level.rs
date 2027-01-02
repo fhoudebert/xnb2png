@@ -632,7 +632,8 @@ impl Parser<'_> {
         let wall_kind = if class.flag("TopOnly") { Kind::TopOnly } else { Kind::Plain };
         let toughness = class.number("BodyTotalStength").filter(|_| class.kind() != "DESTROYABLE");
         // Objet lumineux (feu, lampe) : la couleur nommée l'emporte sur celle de la classe.
-        let glows = text(e, "On") == Some("true") || class.flag("StartOn");
+        // On_EditorSet : éteinte à dessein, jusqu'à ce qu'un événement l'allume.
+        let glows = text(e, "On") == Some("true") || (class.flag("StartOn") && text(e, "On_EditorSet") != Some("true"));
         let id: i32 = text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0);
         // Éteint, il n'est gardé que si un événement peut l'allumer.
         let light = class.text("LightInfo.TextureName").filter(|_| glows || text(e, "Tag").is_some()).map(|texture| {
