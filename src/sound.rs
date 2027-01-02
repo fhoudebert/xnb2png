@@ -355,6 +355,11 @@ impl Desk {
         self.throats.get(&throat).is_some_and(|(live, words)| *words && self.playing(*live))
     }
 
+    /// Toutes celles qui en prononcent.
+    pub fn speakers(&self) -> Vec<u32> {
+        self.throats.iter().filter(|(_, (live, words))| *words && self.playing(*live)).map(|(id, _)| *id).collect()
+    }
+
     /// Un pas du jeu : les sons demandés, puis les réglages de tous. `ear` : où l'on écoute, `wet` : la tête sous l'eau,
     /// `loud` : volume du jeu, nul quand il est suspendu.
     pub fn step(&mut self, noises: Vec<Noise>, ear: Vec2, wet: bool, loud: f32) {

@@ -226,7 +226,7 @@ fn look(content: &Path, assets: &Human, kits: &Kits, actor: &Placed, colors_xml:
                 let all = skin::parse(&xml).into_iter().flat_map(|(n, t)| [(format!("{n}-b"), format!("{t}-b")), (n, t)]);
                 all.filter(|(_, t)| kit.assets.dict.entries.contains_key(t)).collect()
             }
-            None => skin::human(&skin::parse(&xml), &assets.straight, &assets.dict),
+            None => skin::human(&skin::parse(&xml), &assets.straight, &assets.dict, sheet.traits.feathered),
         })
         .unwrap_or_default();
     let [r, g, b] = player_color(colors_xml, &sheet.color).map_or(ART_GREEN, |c| c.map(|v| f32::from(v) / 255.0));
@@ -270,7 +270,7 @@ pub fn armor_skins(content: &Path, assets: &Human) -> HashMap<String, skin::Skin
     let skin = |name: &str| {
         let file = objects::load_class(content, name)?.text("ArmorSkin")?.to_string();
         let xml = fs::read_to_string(find(content, &format!("Skins/Armor/{file}.xml"))?).ok()?;
-        Some(skin::human(&skin::parse(&xml), &assets.straight, &assets.dict))
+        Some(skin::human(&skin::parse(&xml), &assets.straight, &assets.dict, false))
     };
     trade::classes(content, "Armor").into_iter().filter_map(|name| Some((name.clone(), skin(&name)?))).collect()
 }
@@ -280,11 +280,15 @@ pub fn draw(assets: &Human, look: &Look, gear: &Equipment, stance: &Stance, posi
     let (atlas_w, atlas_h) = assets.atlas_size;
     let mirror = if facing_left { -1.0 } else { 1.0 };
     let mut out = Vec::new();
+    // En vol, ses ailes sont des os : le torse les montre déjà repliées, il ne les porte plus.
+    let spread = look.traits.feathered && stance.main.anim.keyframes[0].bones.iter().any(|b| b.name.starts_with("wing"));
     for (texture, bone, pose) in scene::compose(&stance.main, stance.blend.as_ref()) {
         let name = gear.skin.get(texture).or_else(|| look.replacements.get(texture)).map_or(texture, String::as_str);
         if matches!(name, "skirt-top" | "skirt-bottom") {
             continue;
         }
+        let bare = Some(name.replace(skin::FOLDED, "")).filter(|_| spread && name.contains(skin::FOLDED));
+        let name = bare.as_deref().unwrap_or(name);
         // Sans arme ou sans bouclier, l'os correspondant n'est pas dessiné.
         let held = if bone.name.contains("weapon") {
             match gear.weapon {
@@ -395,7 +399,7 @@ const ANIMATIONS: &[&str] = &[
     "torso-meleedown-charge", "torso-meleedown-release", "torso-meleedown-charge-hands", "torso-meleedown-release-hands",
     "divine_rise", "divine_inair", "prone-front-kneel", "prone-front-recover-b", "thetis_rise",
     "swimming-idle", "swimming-forward", "swimming-back",
-    "flying-idle", "flying-forward", "flying-backward", "riding", "riding-mount", "riding-dismount", "special-groundpound", "special-lunge", "special-airlunge", "torso-carry-pot", "divine_goddeath",
+    "flying-idle", "flying-forward", "flying-backward", "flying-wings-idle", "riding", "riding-mount", "riding-dismount", "special-groundpound", "special-lunge", "special-airlunge", "torso-carry-pot", "divine_goddeath",
     "prone-back-inair", "prone-back-recover", "idle-daphne", "daphne-awake", "item-lyre", "gesture-weaponfidgit",
     "divine_rise_end", "onground_stand", "onground_idle",
     "statue_pose01", "statue_pose02", "statue_pose03", "statue_pose04", "statue_pose05", "statue_pose06", "statue_pose07", "statue_pose08", "statue_pose09",
@@ -579,12 +583,13 @@ impl Hero {
     }
 }
 
-/// Gestes des dialogues de ce niveau qui ne sont pas déjà chargés.
+/// Gestes des dialogues et des paroles de ce niveau qui ne sont pas déjà chargés.
 fn gestures(content: &Path, npcs: &[Npc]) -> Vec<&'static str> {
-    let Some(folder) = dialogue::folder(content) else { return vec![] };
     let files: HashSet<&str> = npcs.iter().filter(|n| n.look.kind == Kind::Human).flat_map(|n| &n.part.talks).map(|t| t.file.as_str()).filter(|f| !f.is_empty()).collect();
-    let mut wanted: HashSet<String> = files.into_iter().filter_map(|f| dialogue::load(&folder, f)).flat_map(|d| d.gestures().map(str::to_string).collect::<Vec<_>>()).collect();
+    let folder = dialogue::folder(content);
+    let mut wanted: HashSet<String> = files.into_iter().filter_map(|f| dialogue::load(folder.as_deref()?, f)).flat_map(|d| d.gestures().map(str::to_string).collect::<Vec<_>>()).collect();
     wanted.insert("torso-talk-neutral".to_string());
+    wanted.extend(npcs.iter().filter(|n| n.look.kind == Kind::Human).flat_map(|n| &n.part.lines).filter_map(|l| l.animation.clone()));
     wanted.into_iter().filter(|w| !ANIMATIONS.contains(&w.as_str())).map(intern).collect()
 }
 

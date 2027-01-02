@@ -171,7 +171,7 @@ leçons du début, Héra, dieux peints qui paraissent pendant qu’elle parle, m
 de l’Olympe et le village. Ouvrir le carnet (N) tient lieu de carte pour la leçon qui le demande. Un symbole de dieu
 emporte aussi le joueur vers l’Agora ou l’Acropole, comme dans le jeu.
 Écarts : Zeus ne foudroie pas vraiment le joueur, l’écran s’assombrit et l’on se retrouve au village ; la chute du ciel
-qui suit n’est pas jouée. Absents : paroles lancées au passage (Gestures), leçons de la roulade et du regard.
+qui suit n’est pas jouée. Absents : leçons de la roulade et du regard.
 
 ## Combats entre personnages, frayeurs et apparitions
 src/feuds.rs reprend les CharacterAction des fiches : qui s’en prend à qui, à quelle distance, avec quelle force, et qui
@@ -256,9 +256,10 @@ laisse alors un bouclier miroir, qui la renvoie vers le viseur et s’y brise. Z
 mène aux portes de l’Olympe. Son symbole donne le foudre, qui se lance sans s’épuiser.
 Écarts : le veilleur vient au joueur au lieu d’être montré par une flèche ; ce qu’il porte tombe à terre au lieu de flotter.
 Absents : Héra qui recule devant le combat, le grappin et la plume que donnent deux autres symboles.
+Zeus vole sans ailes : sa fiche n’en a pas.
 À essayer : `level <Content> Zeus-hub --play --at 367,-113`, `Zeus-palace --play --at 300,-106 --item Weapons/xiphos-champion`.
 
-Avec lui viennent, pour tous les niveaux : le vol des gardes ailés (ActivePotions = FLY), sans leurs ailes ; les boucliers miroirs ;
+Avec lui viennent, pour tous les niveaux : le vol des gardes ailés (ActivePotions = FLY), ailes repliées à terre et battantes en vol (on peut alors les toucher), comme celles d’Éros ; les boucliers miroirs ;
 les traits sans pesanteur ; ForceThrow (attaquer, c’est lancer) ; les zones de chute ; la santé des chefs en haut de l’écran.
 
 ## Retour au village et fin de l’histoire
@@ -312,9 +313,18 @@ Les sons se demandent de partout par src/noise.rs, une file que la boucle du jeu
 `--mute` joue sans son. Avec `--script`, `--sound fichier.wav` enregistre ce qu’on aurait entendu et liste les repères joués ;
 un « ? » marque un repère que le jeu demande aussi sans l’avoir.
 Écarts : volume général divisé par deux, pour ne pas saturer dans les mêlées ; les cris de blessé (Injured) restent muets, comme dans le jeu,
-qui les cherche sous un autre nom. Absents : paroles et petits bruits lancés au passage (Gestures),
-respirations, effets continus des fioles.
+qui les cherche sous un autre nom. Absents : respirations, effets continus des fioles.
 À essayer : `level <Content> Agora --play`, `village-zeus --play --at 650,-318`, `Zeus-hub --play --at 367,-113`.
+
+## Paroles au passage
+src/chatter.rs lit les GestureType et ce qui attire le regard (CharacterAction à Focus). Selon son humeur et celui qu’il regarde, chacun tire un geste
+ou une phrase : le passant arrêté devant le joueur, le garde qui le voit brandir une arme ou entrer dans une zone surveillée, l’homme qui
+fuit, le soldat qui charge, la bête qui grogne. Une seule phrase à la fois, toutes les trois secondes au plus, et la même ne revient pas de sitôt.
+Chacun garde sa voix ; on se tait pendant les dialogues. Comme dans le jeu, le texte ne s’écrit qu’avec les sous-titres : `--subtitles`.
+Écarts : un garde qui a perdu le joueur le cherche sans finir par renoncer, ses phrases de dépit ne viennent donc pas ; ce qui a été dit s’oublie
+quand on quitte le niveau. Absent : HOSTILEZONE, où les gardes attaquent l’intrus.
+À essayer : `level <Content> Agora-sewers --play --subtitles --at 314,-457`, `Agora --play --subtitles --at 497,-326 --weapon Weapons/xiphos`,
+`Acropolis --play --at 560,-231`.
 
 ## Musique
 src/music.rs reprend Soundtrack.cs, avec les banques de `Content/Music`. Chaque lieu a son morceau (Singleplayer.xml) ; les événements,
@@ -358,7 +368,7 @@ Les événements qui demandent une sauvegarde l’obtiennent, une fois le combat
 Absents : menu des parties, vignettes.
 
 ## Reste à faire
-Reste de l’IA de combat, éclats des objets cassés, cordes, autres scénarios de niveau, brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Reste de l’IA de combat, éclats des objets cassés, cordes, autres scénarios de niveau, brosses polygonales, couleur du niveau, fissures, échelle des
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,

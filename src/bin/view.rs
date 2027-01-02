@@ -150,7 +150,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         for file in files {
             let pairs = skin::parse(&fs::read_to_string(&file)?);
             let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            skins.push((name, skin::human(&pairs, &straight, &dict)));
+            skins.push((name, skin::human(&pairs, &straight, &dict, false)));
         }
         if skins.is_empty() {
             return Err("aucune fiche XML".into());

@@ -125,6 +125,14 @@ pub fn compose<'a>(main: &Frame<'a>, blend: Option<&Frame<'a>>) -> Vec<Item<'a>>
     let bones = &main.anim.keyframes[main.k].bones;
     let over = blend.map(|b| (b, &b.anim.keyframes[b.k].bones));
     let mut items = Vec::new();
+    // Les ailes tiennent au torse : quand un geste le remplace, elles le suivent.
+    let torso = |f: &Frame| f.anim.keyframes[f.k].bones.iter().position(|b| b.name == "torso").map(|i| f.poses[i]);
+    let moved = blend.and_then(|b| Some((torso(main)?, torso(b)?)));
+    let follow = |pose: Pose| moved.map_or(pose, |(from, to)| {
+        let turn = to.rotation - from.rotation;
+        let ((s, c), (x, y)) = (turn.sin_cos(), (pose.x - from.x, pose.y - from.y));
+        Pose { x: to.x + x * c - y * s, y: to.y + x * s + y * c, rotation: pose.rotation + turn }
+    });
     for (i, bone) in bones.iter().enumerate() {
         if bone.hidden {
             continue;
@@ -134,6 +142,7 @@ pub fn compose<'a>(main: &Frame<'a>, blend: Option<&Frame<'a>>) -> Vec<Item<'a>>
             .and_then(|(b, list)| list.iter().position(|o| o.name == bone.name).map(|j| (b, j)));
         match replacement {
             Some((b, j)) => items.extend(item(b, j)),
+            None if bone.name.starts_with("wing") => items.extend(item(main, i).map(|(name, bone, pose)| (name, bone, follow(pose)))),
             None => items.extend(item(main, i)),
         }
     }
