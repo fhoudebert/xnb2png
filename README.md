@@ -146,7 +146,7 @@ Les objectifs de Settings/Objectives.xml s’affichent quand on les reçoit ou l
 les billets ramassés. Exemple : le billet de Forest-hunterhouse fait paraître les trois bêtes légendaires dans Forest ;
 la nymphe de Forest y appelle le loup géant.
 Absents : la plupart des scénarios écrits en C# pour un niveau (Agora.cs, Hades.cs...) et donc la suite de quêtes qui en
-dépendent, combats entre personnages, apparitions en série (Spawner), zones de caméra et de musique. Un garde qu’une
+dépendent, zones de caméra et de musique. Un garde qu’une
 zone d’alarme fait réagir est aussitôt hostile. On tire un levier sans attendre.
 
 ## Personnages en marche et scénarios du village
@@ -158,8 +158,24 @@ leçons du début, Héra, dieux peints qui paraissent pendant qu’elle parle, m
 de l’Olympe et le village. Ouvrir le carnet (N) tient lieu de carte pour la leçon qui le demande. Un symbole de dieu
 emporte aussi le joueur vers l’Agora ou l’Acropole, comme dans le jeu.
 Écarts : Zeus ne foudroie pas vraiment le joueur, l’écran s’assombrit et l’on se retrouve au village ; la chute du ciel
-qui suit n’est pas jouée. Absents : village-end et village-zeus, paroles lancées au passage (Gestures), fuite des
-personnages effrayés, leçons de la roulade et du regard.
+qui suit n’est pas jouée. Absents : village-end et village-zeus, paroles lancées au passage (Gestures), leçons de la roulade et du regard.
+
+## Combats entre personnages, frayeurs et apparitions
+src/feuds.rs reprend les CharacterAction des fiches : qui s’en prend à qui, à quelle distance, avec quelle force, et qui
+a peur de qui. La milice combat les pillards, une bête chasse son gibier, les civils s’enfuient devant un combat ou un
+coup puis rentrent chez eux. Un ennemi séparé de sa cible par un étage ou un trou fait le tour par les points de passage.
+src/spawners.rs reprend les lieux d’apparition (Spawner) : des personnages arrivent hors de vue et disparaissent une fois
+loin ; ils peuplent l’Agora et l’Acropole, la forêt, Arès, le village en guerre. Ils sortent d’une réserve chargée avec le
+niveau, trois au plus de chaque sorte.
+Écarts : pas de champ de vision (on est vu de dos) ; chacun revoit sa cible cinq fois par seconde. Absents : apparition
+d’objets (plantes, vases), appels à l’aide, menaces avant le combat, recul et sauts en combat.
+
+## Scénario de l’Agora
+`stage_agora` (src/bin/level.rs) reprend Agora.cs : statues qui tombent quand un dieu est vaincu (aussi dans Acropolis),
+retour à genoux sous les pierres, colère d’Aphrodite une fois ses trois statues brisées, fête de Dionysos, barque de Charon
+jusqu’aux Enfers. Chez Dionysos, chaque coupe se boit aussitôt et dure six secondes : il faut en trouver une autre avant
+la fin, sinon on se réveille sur l’Agora. Écarts : la barque suit une trajectoire fixe, sans flotter ; l’ivresse ne trouble
+pas l’écran ; les secousses manquent. Les autres bateaux ne sont pas portés.
 
 ## Monte-charge, plateformes et roues
 src/movers.rs reprend les mobiles des niveaux : E monte ou descend un monte-charge (Ares), qui rejoint de lui-même
@@ -170,7 +186,7 @@ Des scénarios C#, seul ce qui touche aux mobiles est repris : les quatre levier
 d’Ares scellés après la mort de Diomède, et dans Athena-deception les sentinelles à abattre et le retour au dernier point
 sûr après une chute. À essayer : `level <Content> Ares --play --at 287,-166`, `Athena --play --at 351,-330`,
 `Athena-deception --play --at 344,-370`.
-Absents : bateaux, sol montant d’Ares-Eris, marée de Sea-Temple et de Sea-Quake, feu de Hades-phlegethon, sons. Les
+Absents : bateaux (sauf le bac de Charon), sol montant d’Ares-Eris, marée de Sea-Temple et de Sea-Quake, feu de Hades-phlegethon, sons. Les
 personnages autres que les sentinelles ne sont emmenés que par le sol qui les porte, et ne se servent pas des monte-charge.
 
 ## Dialogues

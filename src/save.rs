@@ -31,6 +31,8 @@ pub struct Keep {
     pub levels: HashMap<String, Memory>,
     /// L'histoire : déclencheurs et objectifs.
     pub saga: Saga,
+    /// Les dieux viennent de l'emporter jusqu'ici (WasDivineRiseMap). Ne s'enregistre pas.
+    pub risen: bool,
 }
 
 /// Une partie, à l'instant où elle est enregistrée.

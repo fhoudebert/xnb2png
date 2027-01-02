@@ -5,6 +5,7 @@
 //! ne connaît ni le décor ni les personnages : il rend des effets (`Deed`) que le jeu applique.
 use crate::character::find;
 use crate::errands::{Errand, Follow};
+use crate::feuds::Feud;
 use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -274,6 +275,9 @@ pub struct Part {
     /// Où il va, et quand il accompagne le joueur.
     pub errands: Vec<Errand>,
     pub follows: Vec<Follow>,
+    /// Ennemis et frayeurs, et NoTargetUnlessTriggered : quand on peut s'en prendre à lui.
+    pub feuds: Vec<Feud>,
+    pub spared: Option<String>,
 }
 
 impl Part {
@@ -284,10 +288,16 @@ impl Part {
         self.presence.unless = self.presence.unless.take().or(presence.unless);
         self.untouchable = self.untouchable.take().or_else(|| text(root, "IngoreHitsUnlessTriggered"));
         self.no_death = self.no_death.take().or_else(|| text(root, "NoDeathUnlessTriggered"));
+        self.spared = self.spared.take().or_else(|| text(root, "NoTargetUnlessTriggered"));
         self.hidden = self.hidden.take().or_else(|| text(root, "InvisibleUnlessTriggered"));
         let event = |name| child(root, name).map(Event::read).filter(|e| !e.is_idle());
         self.last_death = self.last_death.take().or_else(|| event("EventOnDeath"));
         self.death = self.death.take().or_else(|| event("EventOnSelfDeath"));
+        self.borrow(root);
+    }
+
+    /// Buts et dialogues d'une autre fiche, si celle-ci n'en a pas.
+    pub fn borrow(&mut self, root: Node) {
         if self.errands.is_empty() {
             self.errands = Errand::list(root);
         }
@@ -434,6 +444,11 @@ impl Story {
 
     pub fn holds(&self, saga: &Saga, who: Option<i32>, condition: &str) -> bool {
         holds(condition, &|word| self.knows(saga, who, word))
+    }
+
+    /// SelfTriggered : des mots que seul ce personnage connaît.
+    pub fn brief(&mut self, who: i32, words: &str) {
+        self.own.entry(who).or_default().extend(words.split_whitespace().map(str::to_string));
     }
 
     /// Ce qui est arrivé depuis la dernière lecture.

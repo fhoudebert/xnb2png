@@ -34,7 +34,7 @@ use xnb2png::game::{Input, Play};
 use xnb2png::hud::{self, Fades, Hud, Pointer, Quad};
 use xnb2png::inventory::{Inventory, Potion, Tab, Ware};
 use xnb2png::level::{self, Camera, Level, Signal};
-use xnb2png::loot::{Gain, Loot, Spill};
+use xnb2png::loot::{Dice, Gain, Loot, Spill};
 use xnb2png::memory::Memory;
 use xnb2png::movers::Motion;
 use xnb2png::particles::Particles;
@@ -150,6 +150,17 @@ struct Scene {
     exit: Option<(String, String)>,
     /// Obscurité de l'écran, de 0 à 1.
     shade: f32,
+    /// On arrive d'une montée divine : à genoux, sous une pluie de pierres.
+    risen: bool,
+    /// Les dieux l'emportent hors d'ici.
+    sent: bool,
+    /// Un scénario tient le joueur immobile.
+    frozen: bool,
+    /// Durée du voyage en barque ; coupes bues chez Dionysos depuis le dernier pas, et si l'on a commencé.
+    voyage: f32,
+    sips: u32,
+    tipsy: bool,
+    dice: Dice,
     /// Depuis quand on est entré dans le niveau, et d'où l'on vient.
     since: f32,
     last: String,
@@ -158,6 +169,9 @@ struct Scene {
     outfits: HashMap<String, Equipment>,
     colors: HashMap<&'static str, [f32; 3]>,
 }
+
+/// PotionTime du vin de Dionysos, en secondes.
+const WINE: f32 = 6.0;
 
 impl Scene {
     /// `from` : niveau quitté et identifiant de la porte empruntée.
@@ -199,7 +213,13 @@ impl Scene {
         if let Some(memory) = memory {
             level.recall(memory);
         }
-        let story = Story::load(content, name, memory.map_or_else(Default::default, |m| m.triggers.clone()));
+        let mut story = Story::load(content, name, memory.map_or_else(Default::default, |m| m.triggers.clone()));
+        for npc in level.npcs.iter().filter(|n| !n.spawn.own.is_empty()) {
+            story.brief(npc.spawn.id, &npc.spawn.own);
+        }
+        if name.eq_ignore_ascii_case("agora-dionysus") {
+            level.reserve("DionysusWine", "dionysus-start");
+        }
         let known = |c: &str| story.holds(&keep.saga, None, c);
         level.lift(known);
         level.veil(known);
@@ -223,7 +243,7 @@ impl Scene {
         let kept = memory.map(|m| &m.stocks);
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -308,6 +328,11 @@ impl Scene {
             if let Some(event) = cue.taken {
                 self.story.run(&mut keep.saga, &event, None);
             }
+            // ForceSwitchToAndUseOnPickup : ce vin se boit aussitôt.
+            if classfile.ends_with("DionysusWine") {
+                keep.bag.remove(&classfile, 1);
+                self.sips += 1;
+            }
             if let Some((map, tag)) = cue.rise {
                 self.rise = Some((map, tag, 2.0));
             }
@@ -350,6 +375,12 @@ impl Scene {
         for event in std::mem::take(&mut self.level.omens) {
             self.story.run(&mut keep.saga, &event, None);
         }
+        if let Some(crowd) = crowd.as_deref_mut().filter(|_| play.fighter.alive()) {
+            let (story, saga) = (&self.story, &keep.saga);
+            if crowd.populate(&mut self.level.spawners, here, self.since < 1.0, &mut self.dice, |c| story.holds(saga, None, c)) {
+                self.heeded = self.story.turn.wrapping_sub(1);
+            }
+        }
         // Avant les rencontres : qui est là, et qui a déjà quitté la scène ?
         self.fulfil(crowd.as_deref_mut(), keep);
         if let Some(crowd) = crowd.as_deref_mut() {
@@ -385,6 +416,8 @@ impl Scene {
         if name.starts_with("village-") || name == "agora-gate" {
             self.stage_village(&name, play, keep, input);
         }
+        let mut crowd = crowd;
+        self.stage_agora(&name, play, crowd.as_deref_mut(), keep);
         self.ascend(play);
         if let Some((left, at)) = self.burst.take() {
             if left > 0.0 {
@@ -550,6 +583,105 @@ impl Scene {
         }
     }
 
+    /// Agora.cs, et les statues d'Acropolis.cs.
+    fn stage_agora(&mut self, name: &str, play: &mut Play, crowd: Option<&mut Crowd>, keep: &mut Keep) {
+        let knows = |scene: &Scene, keep: &Keep, word: &str| scene.story.holds(&keep.saga, None, word);
+        // Les statues des dieux vaincus tombent en ruine.
+        let statues: &[(&str, &str)] = match name {
+            "agora" => &[("s-art", "Artemis-Dead"), ("s-dem", "DemetersSheaf"), ("s-apo", "ApolloLyre")],
+            "acropolis" => &[("s-are", "Ares-Dead"), ("s-ath", "athena-end"), ("s-pos", "PoseidonDead")],
+            _ => &[],
+        };
+        // Au retour d'une montée divine, la ruine se fait sous les yeux du joueur.
+        if self.risen && self.since < 3.0 && !statues.is_empty() {
+            play.strike_pose("prone-front-kneel");
+            if (self.since * 20.0).floor() != ((self.since - STEP) * 20.0).floor() {
+                let at = play.body.position;
+                let (x, y) = (at.0 + self.dice.roll() * 16.0 - 8.0, at.1 + 6.0 - self.dice.roll() * 15.0);
+                self.particles.trigger("background-statue-fall", (x, y), None);
+            }
+        } else if std::mem::take(&mut self.risen) {
+            play.strike_pose("prone-front-recover-b");
+            keep.risen = false;
+        }
+        for (tag, word) in statues {
+            let fallen = knows(self, keep, word);
+            self.level.paint(&format!("{tag}1"), !fallen, true);
+            self.level.paint(&format!("{tag}2"), fallen, true);
+        }
+        match name {
+            "agora-aphrodite" => {
+                let broken = ["statue1", "statue2", "statue3"].iter().all(|s| self.level.lost(s));
+                if broken && !knows(self, keep, "aphrodite-attack") {
+                    self.story.add_world(&mut keep.saga, "aphrodite-attack");
+                }
+            }
+            "agora-dionysus" => {
+                for _ in 0..std::mem::take(&mut self.sips) {
+                    play.fighter.enchant(Potion::Power, WINE);
+                    self.tipsy = true;
+                }
+                if !knows(self, keep, "dionysus-start") {
+                    self.tipsy = false;
+                    return;
+                }
+                let left = self.level.items.iter().filter(|i| i.classfile.contains("DionysusWine")).count();
+                let Some(crowd) = crowd else { return };
+                // Les convives s'écroulent à mesure que les coupes se vident.
+                match left {
+                    0..2 => crowd.slay("1"),
+                    2..5 => crowd.slay("2"),
+                    5..7 => crowd.slay("3"),
+                    _ => {}
+                }
+                if left < 11 {
+                    crowd.slay("4");
+                }
+                let finished = knows(self, keep, "dionysus-finished");
+                if left == 0 && !finished && !knows(self, keep, "dionysus-done") {
+                    for guests in ["partygoer", "partygoer-fem", "partygoer-satyr"] {
+                        crowd.slay(guests);
+                    }
+                    self.story.add(&mut keep.saga, "dionysus-done");
+                }
+                if finished {
+                    play.fighter.sober();
+                    self.tipsy = false;
+                } else if self.tipsy && !play.fighter.under(Potion::Power) && play.fighter.alive() && left > 0 {
+                    // Dégrisé avant la fin : il s'endort, et se réveille sur l'Agora.
+                    play.strike_pose("prone-front-kneel");
+                    self.frozen = true;
+                    self.shade = (self.shade + STEP / 1.5).min(1.0);
+                    if self.shade >= 1.0 && self.exit.is_none() {
+                        self.leave("Agora", "");
+                    }
+                }
+            }
+            "agora-sewers" if self.level.place("boat").is_some() => {
+                let sails = knows(self, keep, "MoveBoat") && !knows(self, keep, "RescuedPersephone");
+                self.voyage += if sails { STEP } else { 0.0 };
+                self.frozen = sails;
+                // Au bout de trois secondes, il quitte la rive.
+                let t = (self.voyage - 3.0).max(0.0);
+                let ahead = if t < 0.25 { 6.0 * t * t } else { 0.375 + 3.0 * (t - 0.25) };
+                if let Some(boat) = self.level.rig_mut("boat") {
+                    boat.shift((ahead.min(82.0), 0.0));
+                    let at = boat.at;
+                    if let Some(crowd) = crowd.filter(|_| self.since < 1.0) {
+                        crowd.settle(at, (30.0, 14.0));
+                    }
+                }
+                if knows(self, keep, "SwitchToHades") && self.exit.is_none() {
+                    self.shade = (self.shade + STEP).min(1.0);
+                    if self.shade >= 1.0 {
+                        self.leave("Hades", "start");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Switchmap.
     fn leave(&mut self, map: &str, tag: &str) {
         self.exit = Some((map.to_string(), tag.to_string()));
@@ -558,7 +690,7 @@ impl Scene {
     /// DivineRise : le joueur monte, l'écran s'assombrit, et il arrive ailleurs.
     fn ascend(&mut self, play: &mut Play) {
         let Some((map, tag, wait)) = self.rise.clone().filter(|_| self.exit.is_none() && play.fighter.alive()) else {
-            if self.exit.is_none() && play.rising.is_none() && !(self.shade > 0.0 && self.talking.is_some()) {
+            if self.exit.is_none() && play.rising.is_none() && !self.frozen {
                 self.shade = (self.shade - STEP / 0.5).max(0.0);
             }
             return;
@@ -568,6 +700,7 @@ impl Scene {
         self.particles.trigger("divine-glow", play.body.position, Some(time));
         self.shade = ((time - wait + 1.0) / 1.0).clamp(0.0, 1.0);
         if time > wait {
+            self.sent = true;
             self.leave(&map, &tag);
         }
     }
@@ -682,6 +815,7 @@ impl Scene {
 
     /// Avant de quitter le niveau : rien ne doit rester en suspens.
     fn conclude(&mut self, crowd: Option<&mut Crowd>, keep: &mut Keep) {
+        keep.risen = self.sent;
         if let Some(now) = self.talking.take() {
             self.story.close_talk(&mut keep.saga, &now.talk, now.who);
         }
@@ -1329,7 +1463,7 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         }
     }
     barter(content, scene, crowd.as_deref(), keep);
-    if scene.listening() {
+    if scene.listening() || scene.frozen {
         input = Input::default();
     }
     // ControlsFunc : quatre compagnons au plus.

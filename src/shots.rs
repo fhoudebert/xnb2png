@@ -472,7 +472,7 @@ impl Shot {
                     // Le camp adverse vise le joueur, puis ses sentinelles.
                     let friend = crowd.as_ref().is_some_and(|c| c.friendly(owner));
                     let hit = play.filter(|_| !friend).and_then(|p| p.shot(from, to, limit, harm, &ammo)).map(|(t, o)| (usize::MAX, t, o, (0.0, 0.0)));
-                    hit.or_else(|| crowd?.shot(from, to, limit, harm, &ammo, friend))
+                    hit.or_else(|| crowd?.shot(from, to, limit, harm, &ammo, owner))
                 }
             };
             if let Some((who, t, outcome, center)) = struck {

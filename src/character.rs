@@ -1,6 +1,7 @@
 //! Fiches Content/Characters et couleurs Content/Settings/Colors.xml.
 use crate::inventory::path;
 use crate::errands::Follow;
+use crate::feuds::Feud;
 use crate::story::{Fight, Part};
 use crate::trade::{Line, Offer};
 use roxmltree::Document;
@@ -275,12 +276,23 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         }
         // Les actions de BaseActions s'ajoutent à celles de la fiche.
         let base = element(&xml, "BaseActions").and_then(|b| find(characters, &format!("{b}.xml"))).and_then(|p| fs::read_to_string(p).ok());
-        for xml in [Some(xml.as_str()), base.as_deref()].into_iter().flatten() {
+        let mut own = Vec::new();
+        for xml in [base.as_deref(), Some(xml.as_str())].into_iter().flatten() {
             if let Ok(doc) = Document::parse(xml.trim_start_matches('\u{feff}')) {
                 part.fights.extend(Fight::list(doc.root_element()));
                 part.follows.extend(Follow::list(doc.root_element()));
+                own.extend(Feud::list(doc.root_element()));
             }
         }
+        // BaseDialog et BaseBehavoir : dialogues et buts pris à une autre fiche.
+        for base in ["BaseDialog", "BaseBehavoir"].iter().filter_map(|b| element(&xml, b)) {
+            let lent = find(characters, &format!("{base}.xml")).and_then(|p| fs::read_to_string(p).ok()).map(|x| without_comments(&x));
+            if let Some(Ok(doc)) = lent.as_deref().map(|x| Document::parse(x.trim_start_matches('\u{feff}'))) {
+                part.borrow(doc.root_element());
+            }
+        }
+        // Celles des parents viennent avant celles de l'enfant.
+        part.feuds.splice(0..0, own);
         if let Ok(doc) = Document::parse(xml.trim_start_matches('\u{feff}')) {
             part.merge(doc.root_element());
         }
