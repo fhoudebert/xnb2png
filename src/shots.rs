@@ -622,7 +622,7 @@ mod tests {
     #[test]
     fn mur_qui_abrite_du_souffle() {
         let blast = Explosion { size: 13.0, damage: 35.0, force: 15.0, fire: false, spares: false, fuse: 2.0 };
-        let wall = Solid { shape: Polygon::rectangle((3.0, 0.0), (1.0, 10.0), 0.0).unwrap(), kind: Kind::Plain, climbable: false };
+        let wall = Solid { shape: Polygon::rectangle((3.0, 0.0), (1.0, 10.0), 0.0).unwrap(), kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false };
         let hurt = |solids: &[Solid]| combat::blown(blast, (0.0, 0.0), (6.5, 0.0), solids, false).map(|(b, _)| b.damage);
         assert!((hurt(&[]).unwrap() - 35.0).abs() < 0.01);
         assert!(hurt(&[wall]).is_none());

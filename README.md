@@ -43,7 +43,7 @@ ouvre les coffres (avec un crochet s’ils sont verrouillés, comme les passages
 `--item Weapons/bomb:3` (répétable) ajoute des objets à l’inventaire,
 `--coins 200` remplit la bourse, `--recipe Weapons/bomb` (répétable) apprend une recette,
 `--at 669,-287` le place ailleurs, `--hostile` rend agressifs tous les personnages armés. La physique (src/physics.rs) reprend la partie de Farseer utile à un
-corps sans rotation sur un décor statique ; pas d’objets mobiles.
+corps sans rotation ; le décor peut bouger sous lui et l’emmener, mais rien ne se pousse.
 Il faut Content/Levels, Content/Settings/Colors.xml, Content/packed_brushes_dict.xnb
 et Content/packed_brushes_dict_texture.xnb.
 Les objets demandent Content/GameObjects (classes XML et textures).
@@ -146,9 +146,20 @@ Les objectifs de Settings/Objectives.xml s’affichent quand on les reçoit ou l
 les billets ramassés. Exemple : le billet de Forest-hunterhouse fait paraître les trois bêtes légendaires dans Forest ;
 la nymphe de Forest y appelle le loup géant.
 Absents : scénarios écrits en C# pour un niveau (Village.cs, Agora.cs, Ares.cs...) et donc la suite de quêtes qui en
-dépendent, personnages qui marchent vers un but (GoToObjectID), combats entre personnages, monte-charge, plateformes et
-roues que commandent certains leviers, apparitions en série (Spawner), zones de caméra et de musique. Un garde qu’une
+dépendent, personnages qui marchent vers un but (GoToObjectID), combats entre personnages, apparitions en série (Spawner), zones de caméra et de musique. Un garde qu’une
 zone d’alarme fait réagir est aussitôt hostile. On tire un levier sans attendre.
+
+## Monte-charge, plateformes et roues
+src/movers.rs reprend les mobiles des niveaux : E monte ou descend un monte-charge (Ares), qui rejoint de lui-même
+l’étage du joueur quand il est hors de vue ; les plateformes vont d’un point d’arrêt à l’autre et les roues tournent, en
+entraînant murs, portes, coffres, objets, lumières, cibles et sentinelles. Qui s’y tient suit le mouvement.
+Leviers et cibles les mettent en marche ou les arrêtent. Le niveau retient leur place, et les parties aussi.
+Des scénarios C#, seul ce qui touche aux mobiles est repris : les quatre leviers d’Acropolis-Lemnos, les monte-charge
+d’Ares scellés après la mort de Diomède, et dans Athena-deception les sentinelles à abattre et le retour au dernier point
+sûr après une chute. À essayer : `level <Content> Ares --play --at 287,-166`, `Athena --play --at 351,-330`,
+`Athena-deception --play --at 344,-370`.
+Absents : bateaux, sol montant d’Ares-Eris, marée de Sea-Temple et de Sea-Quake, feu de Hades-phlegethon, sons. Les
+personnages autres que les sentinelles ne sont emmenés que par le sol qui les porte, et ne se servent pas des monte-charge.
 
 ## Dialogues
 src/dialogue.rs lit les conversations du dossier `Dialog` du jeu (les .xnb de `Dialog/conversations`), à placer à côté de
@@ -182,7 +193,7 @@ Les événements qui demandent une sauvegarde l’obtiennent, une fois le combat
 Absents : menu des parties, vignettes.
 
 ## Reste à faire
-Géants, poissons, chevaux à monter, reste de l’IA (qui pourra suivre les points de passage), éclats des objets cassés, cordes, scénarios propres à chaque niveau, objets mobiles (dont les bateaux et les monte-charge), brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Géants, poissons, chevaux à monter, reste de l’IA (qui pourra suivre les points de passage), éclats des objets cassés, cordes, scénarios propres à chaque niveau, bateaux, brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,

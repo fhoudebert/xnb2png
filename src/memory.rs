@@ -55,6 +55,8 @@ pub struct Memory {
     pub pulled: HashMap<i32, bool>,
     /// Lampes allumées ou éteintes.
     pub lit: HashMap<i32, bool>,
+    /// Mobiles : en marche, position et angle.
+    pub moved: HashMap<i32, (bool, f32, f32, f32)>,
     /// Dialogues tenus : personnage, UseClass et nombre.
     pub said: HashMap<(i32, i32), u32>,
 }

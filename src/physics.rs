@@ -151,6 +151,17 @@ impl Polygon {
         (enter <= leave).then_some((enter, face))
     }
 
+    /// Tourné de `angle` autour de `from`, qui vient en `to`.
+    pub fn moved(&self, from: Vec2, to: Vec2, angle: f32) -> Polygon {
+        let (s, c) = angle.sin_cos();
+        let turn = |v: Vec2| (v.0 * c - v.1 * s, v.0 * s + v.1 * c);
+        Polygon {
+            vertices: self.vertices.iter().map(|&v| add(to, turn(sub(v, from)))).collect(),
+            normals: self.normals.iter().map(|&n| turn(n)).collect(),
+            center: add(to, turn(sub(self.center, from))),
+        }
+    }
+
     pub fn translated(&self, by: Vec2) -> Polygon {
         Polygon {
             vertices: self.vertices.iter().map(|&v| add(v, by)).collect(),
@@ -244,6 +255,10 @@ pub struct Solid {
     pub kind: Kind,
     /// Mur que l'on peut escalader.
     pub climbable: bool,
+    /// Déplacement de ce pas, s'il est porté par un mobile.
+    pub motion: Vec2,
+    /// Monte-charge : qui s'y tient traverse les plateformes.
+    pub lift: bool,
 }
 
 /// Hauteur du premier sol rencontré en descendant de (x, from) à (x, to), plateformes comprises.
@@ -287,6 +302,9 @@ pub struct Body {
     impulses: Vec<(usize, f32, f32)>,
     /// Plateformes traversées : ignorées tant que le corps les recouvre.
     dropped: Vec<usize>,
+    /// Solide sur lequel il se tient, et mur qu'il touche.
+    ground: Option<usize>,
+    wall: Option<usize>,
 }
 
 /// Contact vu après un pas : normale (vers le corps), premier point et solide.
@@ -316,6 +334,8 @@ impl Body {
             crouching,
             impulses: vec![],
             dropped: vec![],
+            ground: None,
+            wall: None,
         })
     }
 
@@ -360,7 +380,11 @@ impl Body {
         let standing = self.standing.translated(self.position);
         self.dropped.retain(|&i| solids.get(i).is_some_and(|s| collide(&s.shape, &standing).is_some()));
         let mut found = Vec::new();
+        let lifted = self.ground.is_some_and(|g| solids.get(g).is_some_and(|s| s.lift));
         for (i, s) in solids.iter().enumerate() {
+            if lifted && s.kind == Kind::TopOnly {
+                continue;
+            }
             let Some(m) = collide(&s.shape, &body) else { continue };
             // Bas + saut rompt les contacts des plateformes et des échelles.
             let passable = matches!(s.kind, Kind::TopOnly | Kind::Ladder | Kind::VLadder { .. });
@@ -445,6 +469,12 @@ impl Body {
 
     /// World.Step. Le calcul continu (TOI) de Farseer est remplacé par des sous-pas.
     pub fn step(&mut self, solids: &[Solid], dt: f32) -> Vec<Touch> {
+        // LastGroundEntityLastPosition : le sol emmène ce qu'il porte, et le mur ce qui s'y accroche.
+        let motion = |i: Option<usize>| i.and_then(|i| solids.get(i)).map_or((0.0, 0.0), |s| s.motion);
+        let by = if self.ground.is_some() { motion(self.ground) } else if self.intent.holding_wall { motion(self.wall) } else { (0.0, 0.0) };
+        if by.0.hypot(by.1) < 1.0 {
+            self.position = add(self.position, by);
+        }
         let speed = self.velocity.0.hypot(self.velocity.1) + GRAVITY * dt;
         let parts = ((speed * dt / 0.4).ceil() as usize).clamp(1, 8);
         let mut touches = Vec::new();
@@ -452,6 +482,8 @@ impl Body {
             touches = self.solve(solids, dt / parts as f32);
         }
         self.force = (0.0, 0.0);
+        self.ground = touches.iter().filter(|t| t.normal.1 < -0.3).min_by(|a, b| a.normal.1.total_cmp(&b.normal.1)).map(|t| t.solid);
+        self.wall = touches.iter().find(|t| t.normal.0.abs() > 0.7).map(|t| t.solid);
         touches
     }
 }
@@ -462,7 +494,7 @@ mod tests {
 
     fn block(x: f32, y: f32, w: f32, h: f32) -> Solid {
         let v = rounded_rectangle(w, h, 0.2, 0.2, 2).into_iter().map(|v| add(v, (x, y))).collect();
-        Solid { shape: Polygon::new(v).unwrap(), kind: Kind::Plain, climbable: false }
+        Solid { shape: Polygon::new(v).unwrap(), kind: Kind::Plain, climbable: false, motion: (0.0, 0.0), lift: false }
     }
 
     fn run(body: &mut Body, solids: &[Solid], steps: usize) -> Vec<Touch> {
@@ -500,6 +532,21 @@ mod tests {
         }
         // Le mur va de 9,5 à 10,5.
         assert!((body.position.0 - 7.75).abs() < 0.3, "{:?}", body.position);
+    }
+
+    #[test]
+    fn un_sol_mobile_emmene_le_corps() {
+        let mut floor = [block(0.0, 10.0, 20.0, 1.0)];
+        let mut body = Body::character((0.0, 5.8), 3.5, 7.25, 0.25).unwrap();
+        run(&mut body, &floor, 30);
+        let start = body.position;
+        for _ in 0..60 {
+            let by = (0.2, -0.3);
+            (floor[0].shape, floor[0].motion) = (floor[0].shape.translated(by), by);
+            body.step(&floor, STEP);
+        }
+        let moved = sub(body.position, start);
+        assert!((moved.0 - 12.0).abs() < 0.3 && (moved.1 + 18.0).abs() < 0.3, "{moved:?}");
     }
 
     #[test]
