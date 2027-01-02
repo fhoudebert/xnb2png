@@ -312,9 +312,19 @@ Les sons se demandent de partout par src/noise.rs, une file que la boucle du jeu
 `--mute` joue sans son. Avec `--script`, `--sound fichier.wav` enregistre ce qu’on aurait entendu et liste les repères joués ;
 un « ? » marque un repère que le jeu demande aussi sans l’avoir.
 Écarts : volume général divisé par deux, pour ne pas saturer dans les mêlées ; les cris de blessé (Injured) restent muets, comme dans le jeu,
-qui les cherche sous un autre nom. Absents : musique (il manque Content/Music), paroles et petits bruits lancés au passage (Gestures),
+qui les cherche sous un autre nom. Absents : paroles et petits bruits lancés au passage (Gestures),
 respirations, effets continus des fioles.
 À essayer : `level <Content> Agora --play`, `village-zeus --play --at 650,-318`, `Zeus-hub --play --at 367,-113`.
+
+## Musique
+src/music.rs reprend Soundtrack.cs, avec les banques de `Content/Music`. Chaque lieu a son morceau (Singleplayer.xml) ; les événements,
+les zones et les scénarios en imposent un autre : tyran, Apollon, Arès, Artémis, Zeus, victoire. Les morceaux se fondent l’un dans l’autre.
+Le combat s’y entend de deux façons, comme dans le jeu : un morceau de combat couvre celui du lieu (Agora, Acropole, garde d’Apollon), ou des pistes
+s’ajoutent peu à peu à celles qui jouent déjà (village, forêt, Enfers). « GazeOfAres » se compose ainsi de treize pistes, dont les phrases
+sont tirées au sort à chaque reprise. Aux portes de la mort, la musique se tait et l’on n’entend plus que le cœur ; puis vient « Defeat ».
+Une partie enregistrée garde le morceau imposé. À la fin de l’histoire joue celui du générique.
+Écart : on lit chaque onde en entier avant de la jouer, d’où un bref temps d’arrêt possible à l’entrée d’un lieu.
+À essayer : `level <Content> Agora --play --hostile`, `village-act1 --play`, `Hades-phlegethon --play`.
 
 ## Dialogues
 src/dialogue.rs lit les conversations du dossier `Dialog` du jeu (les .xnb de `Dialog/conversations`), à placer à côté de

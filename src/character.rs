@@ -162,6 +162,8 @@ pub struct Traits {
     /// ActivePotions = FLY : ses ailes, s'il les a toujours ouvertes et s'il marche dès qu'il touche terre.
     pub winged: Option<Wings>,
     pub timbre: Timbre,
+    /// NoCombatAreaMusic : ses combats ont leur propre musique.
+    pub hushed: bool,
     pub wild: Wild,
 }
 
@@ -208,6 +210,7 @@ impl Default for Traits {
             drops: vec![],
             nimble: false,
             timbre: Timbre::default(),
+            hushed: false,
             wild: Wild::default(),
         }
     }
@@ -257,8 +260,8 @@ fn invalid(message: String) -> io::Error {
 }
 
 /// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
-const TRAITS: [&str; 68] = [
-    "SoundClass", "DialogSoundClass", "NextPainSound", "HitType", "NoHitDrums",
+const TRAITS: [&str; 69] = [
+    "NoCombatAreaMusic",    "SoundClass", "DialogSoundClass", "NextPainSound", "HitType", "NoHitDrums",
     "EndGiant",    "ActivePotions_AIState", "Fly_GroundWalk",    "ActionsFromOwner",
     "Ridable", "Maxspeed_Sprinting", "ForceMultiply_Running", "ForceMultiply_Sprinting", "ForceMultiply_Jump",
     "Maxspeed_Water", "ForceMultiply_Water", "WaterLinearDrag", "WaterOnly", "IgnoreBoatCollision", "DeathAnimation",
@@ -507,6 +510,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         rooted: field("ActivePotions").is_some_and(|p| p.contains("STATIC")),
         grain: number("BoneTextureScale").unwrap_or(1.0),
         nimble: flag("IgnoreTraps"),
+        hushed: flag("NoCombatAreaMusic"),
         timbre: Timbre {
             classes: voices.filter(|v: &Vec<String>| v.iter().any(|n| !n.is_empty())).unwrap_or_else(|| field("SoundClass").map(str::to_string).into_iter().collect()).into_iter().filter(|n| !n.is_empty()).collect(),
             dialog: field("DialogSoundClass").unwrap_or("").to_string(),

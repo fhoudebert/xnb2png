@@ -229,6 +229,12 @@ impl Scene {
             self.gaze.1 = 1.0;
         }
         self.shade = ((life - 14.0) / 5.0).clamp(0.0, 1.0);
+        if self.finale.over {
+            // CreditsMusic.
+            self.tune = Some(("Aristesia".to_string(), false));
+        } else if life > 14.0 {
+            self.tune = Some(("Silence".to_string(), false));
+        }
         if life > 19.0 && !std::mem::replace(&mut self.finale.over, true) {
             self.announce("The End".to_string());
         }

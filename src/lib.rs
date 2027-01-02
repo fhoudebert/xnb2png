@@ -26,6 +26,7 @@ pub mod scene;
 pub mod loot;
 pub mod memory;
 pub mod movers;
+pub mod music;
 pub mod noise;
 pub mod sentry;
 pub mod shots;

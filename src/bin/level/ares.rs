@@ -4,6 +4,7 @@ use xnb2png::crowd::Crowd;
 use xnb2png::game::Play;
 use xnb2png::level::GLADIATOR;
 use xnb2png::loot::Spill;
+use xnb2png::noise;
 use xnb2png::physics::{Vec2, STEP};
 use xnb2png::waypoints::distance;
 
@@ -48,6 +49,10 @@ impl Scene {
                 }
                 if knows(self, keep, "DiomedesDead") && !std::mem::replace(&mut self.war.still, true) {
                     self.level.disarm();
+                }
+                if !knows(self, keep, "Ares-Dead") {
+                    let music = if knows(self, keep, "ITS_ON") { "Ares" } else { "Silence" };
+                    self.tune = Some((music.to_string(), false));
                 }
                 // Seule la lance de Diomède entame sa protection ; elle s'y brise.
                 let Some(who) = crowd.whose(ARES) else { return };
@@ -142,6 +147,8 @@ impl Scene {
         }
         if height < SUMMIT {
             self.story.add(&mut keep.saga, "RisingFloorDone");
+            self.tune = None;
+            noise::flat("FX_RisingFloor_End");
             self.level.unseal("FinalDoor");
             self.level.disarm();
             crowd.slay_all("gladitor");

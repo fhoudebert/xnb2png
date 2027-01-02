@@ -1232,6 +1232,21 @@ impl<'a> Crowd<'a> {
         !self.foes.iter().any(|f| f.angry && f.fighter.alive() && (f.position.0 - player.0).hypot(f.position.1 - player.1) < LOST)
     }
 
+    /// CombatAttackers : s'en prend-on au joueur, et l'un d'eux le voit-il ? Puis : se bat-on tout près, avec qui que ce soit ?
+    pub fn battle(&self, player: Vec2, solids: &[Solid]) -> (bool, bool, bool) {
+        let living = || self.foes.iter().zip(self.npcs).filter(|(f, _)| f.fighter.alive() && !f.absent && !f.hidden);
+        let hunters = || living().filter(|(f, _)| f.angry && distance(f.position, player) < LOST);
+        let close = |p: Vec2| (p.0 - player.0).abs() < 35.0 && (p.1 - player.1).abs() < 20.0;
+        let fights = |f: &Foe| f.angry || f.prey.is_some() || f.beast.as_ref().is_some_and(Beast::hunting);
+        let brawl = living().any(|(f, n)| !n.summoned() && !n.traits.hushed && close(f.position) && fights(f));
+        (hunters().next().is_some(), hunters().any(|(f, _)| clear(solids, f.position, player)), brawl)
+    }
+
+    /// Reste-t-il quelqu'un à cette hauteur ?
+    pub fn level_with(&self, y: f32) -> bool {
+        self.foes.iter().any(|f| f.fighter.alive() && !f.absent && (f.position.1 - y).abs() < 20.0)
+    }
+
     /// Une sentinelle ennemie tient-elle le joueur en joue ?
     pub fn watched(&self) -> bool {
         self.foes.iter().zip(self.npcs).any(|(f, n)| !n.summoned() && f.fighter.alive() && f.turret.as_ref().is_some_and(|t| t.target().is_some()))
