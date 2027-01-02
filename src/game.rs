@@ -476,6 +476,11 @@ impl<'a> Play<'a> {
         }
     }
 
+    /// Changé en bête.
+    pub fn beastly(&self) -> bool {
+        self.guise.is_some()
+    }
+
     /// La tête sous l'eau (InWater).
     pub fn under_water(&self) -> bool {
         self.swimming

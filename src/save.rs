@@ -175,6 +175,9 @@ fn write_memory(out: &mut String, name: &str, memory: &Memory) {
         }
     }
     words(out, "declenches", &memory.triggers);
+    if let Some((name, keeps)) = &memory.music {
+        line(out, "musique", &[name, keeps]);
+    }
     for (word, set) in [("sceau", &memory.sealed), ("levier", &memory.pulled), ("lampe", &memory.lit)] {
         for id in sorted(set.keys()) {
             line(out, word, &[id, &set[id]]);
@@ -216,6 +219,7 @@ fn read_memory(memory: &mut Memory, word: &str, f: &mut Fields) -> Option<()> {
         "ouvertes" => memory.opened.extend(f.rest::<i32>()?),
         "crochetes" => memory.unlocked.extend(f.rest::<i32>()?),
         "declenches" => memory.triggers.extend(f.rest::<String>()?),
+        "musique" => memory.music = Some((f.text()?, f.next()?)),
         "sceau" => _ = memory.sealed.insert(f.next()?, f.next()?),
         "levier" => _ = memory.pulled.insert(f.next()?, f.next()?),
         "lampe" => _ = memory.lit.insert(f.next()?, f.next()?),

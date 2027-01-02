@@ -3,7 +3,7 @@ use crate::level::UNIT;
 use crate::loot::Dice;
 use crate::noise::{Bank, Noise, Throat, DEPTH};
 use crate::physics::{Vec2, STEP};
-use crate::xact::{self, Clip, Knob, Settings, Sound, SoundBank, Wave, WaveBank};
+use crate::xact::{self, Clip, Cue, Knob, Order, Settings, SoundBank, Wave, WaveBank};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
@@ -21,6 +21,11 @@ const FAINT: f32 = 3e-4;
 struct Voice {
     id: u64,
     clip: Option<Clip>,
+    /// Sa longueur, en échantillons.
+    length: f64,
+    /// Elle change d'onde à chaque reprise : la suivante, déjà prête.
+    renews: bool,
+    next: Option<Clip>,
     /// Échantillons à attendre avant le départ.
     delay: f32,
     /// Position dans l'onde, et bloc décodé.
@@ -40,6 +45,11 @@ struct Voice {
 }
 
 impl Voice {
+    fn load(&mut self, clip: Clip) {
+        self.length = (clip.blocks() * clip.span()).max(1) as f64;
+        self.clip = Some(clip);
+    }
+
     /// Échantillon `i` de l'onde, voies gauche et droite.
     fn sample(&mut self, i: usize) -> (f32, f32) {
         let Some(clip) = &self.clip else { return (0.0, 0.0) };
@@ -55,8 +65,9 @@ impl Voice {
 
     /// Ajoute sa part ; faux quand elle est finie.
     fn mix(&mut self, out: &mut [f32]) -> bool {
-        let Some(clip) = &self.clip else { return !self.dying };
-        let length = (clip.blocks() * clip.span()) as f64;
+        if self.clip.is_none() {
+            return !self.dying;
+        }
         let frames = out.len() / 2;
         let skip = (self.delay as usize).min(frames);
         self.delay -= skip as f32;
@@ -66,18 +77,18 @@ impl Voice {
             // Trop loin : le temps passe, rien ne se décode.
             self.at += self.step * left as f64;
             self.gain = self.goal;
-            return !self.dying && self.turn(length);
+            return !self.dying && self.turn();
         }
         let slide = ((self.goal.0 - self.gain.0) / left.max(1) as f32, (self.goal.1 - self.gain.1) / left.max(1) as f32);
         // Filtre passe-bas à deux pôles de XAudio2.
         let f = (2.0 * (std::f32::consts::PI * self.cutoff.min(7350.0) / RATE as f32).sin()).min(1.0);
         let muffled = self.cutoff < 7000.0;
         for frame in out[skip * 2..].as_chunks_mut::<2>().0 {
-            if !self.turn(length) {
+            if !self.turn() {
                 return false;
             }
             let (i, u) = (self.at as usize, self.at.fract() as f32);
-            let (a, b) = (self.sample(i), self.sample(if i + 1 < length as usize { i + 1 } else { i }));
+            let (a, b) = (self.sample(i), self.sample(if i + 1 < self.length as usize { i + 1 } else { i }));
             let mut s = [a.0 + (b.0 - a.0) * u, a.1 + (b.1 - a.1) * u];
             if muffled {
                 for (s, (low, band)) in s.iter_mut().zip(&mut self.filter) {
@@ -95,14 +106,17 @@ impl Voice {
     }
 
     /// Passé la fin, elle reprend s'il lui reste des tours.
-    fn turn(&mut self, length: f64) -> bool {
-        while self.at >= length {
-            self.at -= length;
+    fn turn(&mut self) -> bool {
+        while self.at >= self.length {
+            self.at -= self.length;
             self.block = usize::MAX;
             match &mut self.loops {
                 None => {}
                 Some(0) => return false,
                 Some(n) => *n -= 1,
+            }
+            if let Some(next) = self.next.take() {
+                self.load(next);
             }
         }
         true
@@ -142,8 +156,21 @@ struct Live {
     /// Bref : trop loin quand il part, on ne l'entendra jamais.
     brief: bool,
     category: usize,
-    /// Par onde : volume et hauteur propres, courbes qui s'y appliquent.
-    parts: Vec<(u64, f32, f32, Vec<u32>, Wave)>,
+    /// Fondu : où il en est, de 0 à 1, et de combien il avance par pas.
+    fade: f32,
+    fading: f32,
+    parts: Vec<Part>,
+}
+
+/// Une onde d'un repère : sa voix, son volume et sa hauteur propres, les courbes qui s'y appliquent.
+struct Part {
+    voice: u64,
+    volume: f32,
+    pitch: f32,
+    curves: Vec<u32>,
+    wave: Wave,
+    /// Ce qui peut lui succéder, et sous quel nom on s'en souvient.
+    others: (String, Vec<Wave>, Order),
 }
 
 /// Un son qui dure : son repère, son volume du moment.
@@ -170,12 +197,17 @@ impl Engine {
 pub struct Desk {
     effects: Option<Engine>,
     voices: Option<Engine>,
+    score: Option<Engine>,
+    /// Volumes des catégories Music et Music_Combat.
+    pub music: (f32, f32),
     mixer: Arc<Mutex<Mixer>>,
     live: Vec<Live>,
     held: HashMap<u64, Held>,
     /// Ce que dit chaque gorge, et si ce sont des paroles.
     throats: HashMap<u32, (u64, bool)>,
     last: HashMap<String, Wave>,
+    /// Dernier son joué d'un repère qui en a plusieurs.
+    turns: HashMap<String, usize>,
     dice: Dice,
     next: u64,
     /// InWaterSound.
@@ -189,20 +221,24 @@ fn grip(mixer: &Mutex<Mixer>) -> MutexGuard<'_, Mixer> {
 }
 
 impl Desk {
-    /// Content/AudioCompiled, et VoiceCompiled du dossier Dialog. Ce qui manque reste muet.
+    /// Content/AudioCompiled et Content/Music, et VoiceCompiled du dossier Dialog. Ce qui manque reste muet.
     pub fn load(content: &Path, dialogs: Option<&Path>, seed: u64) -> Desk {
         let folder = |root: Option<&Path>, name: &str| root.and_then(|r| crate::character::find(r, name)).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("dossier {name} introuvable")));
         let tell = |what: &str, r: io::Result<Engine>| r.map_err(|e| eprintln!("{what} : {e}")).ok();
         let effects = folder(Some(content), "AudioCompiled").and_then(|f| Engine::load(&f, "Sound.xgs", &["Sound Bank.xsb", "Vocals_Action.xsb", "Ambient.xsb"], &["Wave Bank.xwb", "Vocals_Action.xwb", "Ambient.xwb"]));
         let voices = folder(dialogs, "VoiceCompiled").and_then(|f| Engine::load(&f, "voice.xgs", &["Voices.xsb"], &["Voices.xwb"]));
+        let score = folder(Some(content), "Music").and_then(|f| Engine::load(&f, "MusicSettings.xgs", &["Music.xsb"], &["Music.xwb"]));
         Desk {
             effects: tell("sons", effects),
             voices: tell("voix", voices),
+            score: tell("musique", score),
+            music: (1.0, 1.0),
             mixer: Arc::default(),
             live: vec![],
             held: HashMap::new(),
             throats: HashMap::new(),
             last: HashMap::new(),
+            turns: HashMap::new(),
             dice: Dice::new(seed),
             next: 0,
             water: 0.0,
@@ -214,12 +250,13 @@ impl Desk {
         self.mixer.clone()
     }
 
-    fn sound(&self, bank: Bank, name: &str) -> Option<&Sound> {
+    fn sound(&self, bank: Bank, name: &str) -> Option<&Cue> {
         let (engine, i) = match bank {
             Bank::Effects => (&self.effects, 0),
             Bank::Vocals => (&self.effects, 1),
             Bank::Ambient => (&self.effects, 2),
             Bank::Voices => (&self.voices, 0),
+            Bank::Music => (&self.score, 0),
         };
         engine.as_ref()?.sounds.get(i)?.cues.get(name)
     }
@@ -231,38 +268,78 @@ impl Desk {
 
     /// Joue ce repère ; None s'il n'existe pas.
     fn play(&mut self, bank: Bank, name: &str, at: Option<Vec2>, depth: f32, volume: f32) -> Option<u64> {
-        let sound = self.sound(bank, name)?.clone();
+        let cue = self.sound(bank, name)?;
+        let (many, order, count) = (cue.sounds.len() > 1, cue.order, cue.sounds.len());
+        let which = if many {
+            let random = self.dice.below(count);
+            let after = self.turns.get(name).map(|i| (i + 1) % count);
+            let chosen = match order {
+                Order::Ordered => after.unwrap_or(0),
+                Order::FromRandom => after.unwrap_or(random),
+                Order::Random => random,
+                Order::NoRepeat if self.turns.get(name) == Some(&random) => (random + 1) % count,
+                Order::NoRepeat => random,
+            };
+            self.turns.insert(name.to_string(), chosen);
+            chosen
+        } else {
+            0
+        };
+        let sound = self.sound(bank, name)?.sounds.get(which)?.clone();
         self.next += 1;
         let id = self.next;
         let mut parts = vec![];
         for (t, track) in sound.tracks.iter().enumerate() {
             for (e, play) in track.plays.iter().enumerate() {
-                let key = format!("{name} {t} {e}");
-                let Some(wave) = xact::pick(&play.waves, self.last.get(&key).copied(), self.dice.roll()) else { continue };
-                self.last.insert(key, wave);
+                let key = format!("{name} {which} {t} {e}");
+                let Some(wave) = xact::pick(&play.waves, play.order, self.last.get(&key).copied(), self.dice.roll()) else { continue };
+                self.last.insert(key.clone(), wave);
                 let (roll, turn) = (self.dice.roll(), self.dice.roll());
                 let loud = sound.volume + track.volume + play.volume.0 + (play.volume.1 - play.volume.0) * roll;
                 let pitch = f32::from(sound.pitch) + f32::from(play.pitch.0) + f32::from(play.pitch.1 - play.pitch.0) * turn;
                 self.next += 1;
                 let curves = sound.curves.iter().chain(&track.curves).copied().collect();
-                parts.push((self.next, loud, pitch, curves, wave));
+                parts.push(Part { voice: self.next, volume: loud, pitch, curves, wave, others: (key, play.waves.clone(), play.order) });
                 let loops = (play.loops < 255).then_some(u32::from(play.loops));
                 let delay = play.delay as f32 * RATE as f32 / 1000.0;
-                let voice = Voice { id: self.next, clip: None, delay, at: 0.0, block: usize::MAX, samples: vec![], step: 1.0, loops, gain: (-1.0, -1.0), goal: (0.0, 0.0), cutoff: 20000.0, filter: [(0.0, 0.0); 2], dying: false };
+                let voice = Voice { id: self.next, clip: None, length: 1.0, renews: play.renews, next: None, delay, at: 0.0, block: usize::MAX, samples: vec![], step: 1.0, loops, gain: (-1.0, -1.0), goal: (0.0, 0.0), cutoff: 20000.0, filter: [(0.0, 0.0); 2], dying: false };
                 grip(&self.mixer).voices.push(voice);
             }
         }
-        self.live.push(Live { id, bank, at, depth, volume, pitch: 50.0, brief: true, category: sound.category, parts });
+        self.live.push(Live { id, bank, at, depth, volume, pitch: 50.0, brief: true, category: sound.category, fade: 1.0, fading: 0.0, parts });
         if let Some(log) = &mut self.log {
             log.push(name.to_string());
         }
         Some(id)
     }
 
+    /// Un morceau de musique, qui monte en tant de secondes.
+    pub fn tune(&mut self, name: &str, rise: f32) -> Option<u64> {
+        let id = self.play(Bank::Music, name, None, DEPTH, 1.0)?;
+        let live = self.live.iter_mut().find(|l| l.id == id)?;
+        live.brief = false;
+        if rise > 0.0 {
+            (live.fade, live.fading) = (0.0, STEP / rise);
+        }
+        Some(id)
+    }
+
+    /// Il s'efface en tant de secondes.
+    pub fn fade_out(&mut self, id: u64, seconds: f32) {
+        self.live.iter_mut().filter(|l| l.id == id).for_each(|l| l.fading = -STEP / seconds.max(STEP));
+    }
+
+    /// AudioEngine.SetGlobalVariable, pour la musique.
+    pub fn set(&mut self, variable: &str, value: f32) {
+        if let Some(known) = self.score.as_mut().and_then(|s| s.settings.variables.get_mut(variable)) {
+            *known = value;
+        }
+    }
+
     fn stop(&mut self, id: u64) {
         let Some(i) = self.live.iter().position(|l| l.id == id) else { return };
         let gone = self.live.swap_remove(i);
-        for voice in grip(&self.mixer).voices.iter_mut().filter(|v| gone.parts.iter().any(|p| p.0 == v.id)) {
+        for voice in grip(&self.mixer).voices.iter_mut().filter(|v| gone.parts.iter().any(|p| p.voice == v.id)) {
             (voice.dying, voice.goal) = (true, (0.0, 0.0));
         }
     }
@@ -345,30 +422,45 @@ impl Desk {
             self.held.remove(&key);
             self.stop(live);
         }
-        self.tune(ear, loud);
+        for live in &mut self.live {
+            live.fade = (live.fade + live.fading).clamp(0.0, 1.0);
+        }
+        for id in self.live.iter().filter(|l| l.fading < 0.0 && l.fade == 0.0).map(|l| l.id).collect::<Vec<_>>() {
+            self.stop(id);
+        }
+        self.adjust(ear, loud);
     }
 
     /// Variables, courbes, volumes : ce que le mélangeur doit viser.
-    fn tune(&mut self, ear: Vec2, loud: f32) {
+    fn adjust(&mut self, ear: Vec2, loud: f32) {
         let mixer = self.mixer.clone();
         let mut mixer = grip(&mixer);
         let places: HashMap<u64, usize> = mixer.voices.iter().enumerate().map(|(i, v)| (v.id, i)).collect();
         for live in &mut self.live {
-            live.parts.retain(|p| places.contains_key(&p.0));
-            let engine = if live.bank == Bank::Voices { &mut self.voices } else { &mut self.effects };
+            live.parts.retain(|p| places.contains_key(&p.voice));
+            let engine = match live.bank {
+                Bank::Voices => &mut self.voices,
+                Bank::Music => &mut self.score,
+                _ => &mut self.effects,
+            };
             let Some(Engine { settings, sounds, waves }) = engine else { continue };
             let offset = live.at.map(|at| ((at.0 - ear.0) * UNIT, (at.1 - ear.1) * UNIT, live.depth - EAR));
             let distance = offset.map_or(0.0, |(x, y, z)| (x * x + y * y + z * z).sqrt());
             let (category, base) = settings.categories.get(live.category).map_or(("", 0.0), |c| (c.0.as_str(), c.1));
             // L'interface s'entend même quand le jeu est suspendu.
-            let loud = if category == "Default" { loud } else { 1.0 };
-            for (id, volume, pitch, curves, wave) in &live.parts {
-                let voice = &mut mixer.voices[places[id]];
-                let (mut volume, mut pitch, mut cutoff) = (volume + base, *pitch, 20000.0_f32);
-                for curve in curves.iter().filter_map(|c| settings.curves.get(c)) {
+            let loud = match category {
+                "Default" => loud,
+                "Music" => self.music.0,
+                "Music_Combat" => self.music.1,
+                _ => 1.0,
+            } * (live.fade * std::f32::consts::FRAC_PI_2).sin();
+            for part in &mut live.parts {
+                let voice = &mut mixer.voices[places[&part.voice]];
+                let (mut volume, mut pitch, mut cutoff) = (part.volume + base, part.pitch, 20000.0_f32);
+                for curve in part.curves.iter().filter_map(|c| settings.curves.get(c)) {
                     let x = match curve.variable.as_str() {
                         "Distance" => distance,
-                        "InWater" => self.water,
+                        "InWater" if live.bank != Bank::Music => self.water,
                         "Volume_Cue" => live.volume,
                         "Pitch_Cue" => live.pitch,
                         other => settings.variables.get(other).copied().unwrap_or(0.0),
@@ -390,28 +482,34 @@ impl Desk {
                 if voice.gain.0 < 0.0 {
                     voice.gain = voice.goal;
                 }
-                let rate = voice.clip.as_ref().map(|c| c.rate);
+                let names = match live.bank {
+                    Bank::Effects | Bank::Voices | Bank::Music => sounds.first(),
+                    Bank::Vocals => sounds.get(1),
+                    Bank::Ambient => sounds.get(2),
+                };
+                let mut fetch = |wave: Wave| {
+                    let name = names.and_then(|s| s.banks.get(usize::from(wave.bank)))?;
+                    let clip = waves.iter_mut().find(|w| w.name == *name)?.clip(wave.index);
+                    clip.map_err(|e| eprintln!("onde {} : {e}", wave.index)).ok()
+                };
                 let unheard = gain * spread < FAINT;
-                if unheard && voice.clip.is_none() {
+                if voice.clip.is_none() && unheard && live.bank != Bank::Music {
                     voice.dying |= live.brief;
                 } else if voice.clip.is_none() {
-                    let names = match live.bank {
-                        Bank::Effects | Bank::Voices => sounds.first(),
-                        Bank::Vocals => sounds.get(1),
-                        Bank::Ambient => sounds.get(2),
-                    };
-                    let name = names.and_then(|s| s.banks.get(usize::from(wave.bank)));
-                    let clip = name.and_then(|n| waves.iter_mut().find(|w| w.name == *n)).map(|w| w.clip(wave.index));
-                    match clip {
-                        Some(Ok(clip)) => voice.clip = Some(clip),
-                        Some(Err(e)) => {
-                            eprintln!("onde {} : {e}", wave.index);
-                            voice.dying = true;
-                        }
+                    match fetch(part.wave) {
+                        Some(clip) => voice.load(clip),
                         None => voice.dying = true,
                     }
                 }
-                let rate = rate.or(voice.clip.as_ref().map(|c| c.rate)).unwrap_or(RATE as f32);
+                if voice.renews && voice.next.is_none() && voice.clip.is_some() {
+                    let (key, others, order) = &part.others;
+                    if let Some(wave) = xact::pick(others, *order, Some(part.wave), self.dice.roll()) {
+                        self.last.insert(key.clone(), wave);
+                        (part.wave, voice.next) = (wave, fetch(wave));
+                        voice.renews = voice.next.is_some();
+                    }
+                }
+                let rate = voice.clip.as_ref().map_or(RATE as f32, |c| c.rate);
                 voice.step = f64::from(rate / RATE as f32 * 2.0_f32.powf(pitch / 1200.0));
             }
         }
@@ -437,7 +535,7 @@ mod tests {
         let mut block = vec![0u8, 16, 0, 200, 0, 200, 0];
         block.extend([0; 63]);
         let clip = xact::tests::clip([block.clone(), block].concat());
-        Voice { id: 1, clip: Some(clip), delay: 0.0, at: 0.0, block: usize::MAX, samples: vec![], step: 1.0, loops, gain: (1.0, 0.5), goal: (1.0, 0.5), cutoff: 20000.0, filter: [(0.0, 0.0); 2], dying: false }
+        Voice { id: 1, length: 256.0, renews: false, next: None, clip: Some(clip), delay: 0.0, at: 0.0, block: usize::MAX, samples: vec![], step: 1.0, loops, gain: (1.0, 0.5), goal: (1.0, 0.5), cutoff: 20000.0, filter: [(0.0, 0.0); 2], dying: false }
     }
 
     #[test]
@@ -451,6 +549,19 @@ mod tests {
         let mut mixer = Mixer { voices: vec![voice(None)] };
         mixer.render(&mut out);
         assert_eq!((out[2 * 299], mixer.voices.len()), (value, 1));
+    }
+
+    #[test]
+    fn une_phrase_suit_l_autre() {
+        let mut first = voice(None);
+        let mut block = vec![0u8, 16, 0, 100, 0, 100, 0];
+        block.extend([0; 63]);
+        first.next = Some(xact::tests::clip(block));
+        let (mut mixer, mut out) = (Mixer { voices: vec![first] }, vec![0.0; 2 * 400]);
+        mixer.render(&mut out);
+        // 256 échantillons de l'une, puis les 128 de l'autre, qui reprend.
+        assert_eq!([255, 256, 383, 384].map(|i: usize| (out[2 * i] * 32768.0) as i32), [200, 100, 100, 100]);
+        assert_eq!(mixer.voices[0].length, 128.0);
     }
 
     #[test]

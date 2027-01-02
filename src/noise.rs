@@ -11,6 +11,7 @@ pub enum Bank {
     Vocals,
     Ambient,
     Voices,
+    Music,
 }
 
 /// Une gorge ne dit qu'une chose à la fois (CharacterSound et LastGesture).

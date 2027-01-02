@@ -31,6 +31,8 @@ pub struct Person {
 
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Memory {
+    /// TriggeredMusic, si l'on reste ou si elle doit attendre le joueur (TriggeredMusicKeepOnReturn), et ce dernier point.
+    pub music: Option<(String, bool)>,
     /// Pris sans quitter le niveau, par une sauvegarde : les marchands gardent alors leur état.
     pub staying: bool,
     /// RemovedEntities : murs et caisses brisés, objets ramassés, morts.

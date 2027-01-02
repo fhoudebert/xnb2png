@@ -55,7 +55,7 @@ impl Errand {
                 look: child(n, "GoToHitLookDirection").map_or(0.0, |p| value(p, "X")),
                 range,
                 health: (part("MinHealthPercent", 0.0), part("MaxHealthPercent", f32::MAX)),
-                arrive: child(n, "EventOnGoToHit").map(Event::read).filter(|e| !e.is_idle()),
+                arrive: child(n, "EventOnGoToHit").map(Event::read).filter(|e| !e.is_void()),
             })
         };
         root.descendants().filter(|n| n.has_tag_name("StateBehavoir")).filter_map(read).collect()

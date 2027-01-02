@@ -102,6 +102,7 @@ impl Scene {
                     self.particles.trigger("dust-spawn", here, None);
                     noise::cue("spawn", here);
                     play.transform(stag);
+                    self.tune = Some(("Artemis".to_string(), false));
                     self.story.add(&mut keep.saga, "StartWolveSpawn");
                     for at in crowd.swap(DRYAD, None) {
                         self.particles.trigger("dust-spawn", at, None);

@@ -169,6 +169,28 @@ pub struct Wave {
     weight: u8,
 }
 
+/// Ordre des variations.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Order {
+    /// L'une après l'autre, depuis la première, ou depuis une autre tirée au sort.
+    Ordered,
+    FromRandom,
+    Random,
+    /// Au sort, jamais deux fois de suite la même.
+    NoRepeat,
+}
+
+impl Order {
+    fn read(code: u16) -> Order {
+        match code & 7 {
+            0 => Order::Ordered,
+            1 => Order::FromRandom,
+            2 => Order::Random,
+            _ => Order::NoRepeat,
+        }
+    }
+}
+
 /// PlayWave, avec ou sans variations.
 #[derive(Clone, Debug)]
 pub struct Play {
@@ -177,6 +199,9 @@ pub struct Play {
     /// Reprises : 255 pour toujours.
     pub loops: u8,
     pub waves: Vec<Wave>,
+    pub order: Order,
+    /// À chaque reprise, une autre onde : la musique se compose de phrases.
+    pub renews: bool,
     /// Écarts tirés au hasard : centièmes de demi-ton, décibels.
     pub pitch: (i16, i16),
     pub volume: (f32, f32),
@@ -198,10 +223,16 @@ pub struct Sound {
     pub tracks: Vec<Track>,
 }
 
-/// SoundBank : ses repères sont tous simples, un nom pour un son.
+/// Un repère : un son, ou plusieurs qui se relaient d'une fois à l'autre.
+#[derive(Clone, Debug)]
+pub struct Cue {
+    pub order: Order,
+    pub sounds: Vec<Sound>,
+}
+
 pub struct SoundBank {
     pub banks: Vec<String>,
-    pub cues: HashMap<String, Sound>,
+    pub cues: HashMap<String, Cue>,
 }
 
 impl SoundBank {
@@ -222,9 +253,21 @@ impl SoundBank {
             let at = if i < simple { offsets[0] + i * 5 } else { offsets[1] + (i - simple) * 15 };
             let mut r = Bytes::new(data, at);
             let (flags, code) = (r.u8()?, r.offset()?);
-            // Un repère à variations de sons entiers : le jeu n'en a pas.
             if flags & 4 != 0 {
-                cues.insert(name, sound(data, code)?);
+                cues.insert(name, Cue { order: Order::Ordered, sounds: vec![sound(data, code)?] });
+                continue;
+            }
+            let mut r = Bytes::new(data, code);
+            let (n, kind) = (r.u16()?, r.u16()?);
+            r.at += 4;
+            // Variations de sons entiers ; le jeu n'en a pas d'autres.
+            if kind >> 3 & 7 == 1 {
+                let sounds = (0..n).map(|_| {
+                    let code = r.offset()?;
+                    r.at += 2;
+                    sound(data, code)
+                });
+                cues.insert(name, Cue { order: Order::read(kind), sounds: sounds.collect::<io::Result<_>>()? });
             }
         }
         Ok(SoundBank { banks, cues })
@@ -235,7 +278,7 @@ fn sound(data: &[u8], at: usize) -> io::Result<Sound> {
     let mut r = Bytes::new(data, at);
     let (flags, category, volume, pitch) = (r.u8()?, usize::from(r.u16()?), decibels(r.u8()?), r.i16()?);
     r.at += 3;
-    let plain = |waves| Play { delay: 0, loops: 0, waves, pitch: (0, 0), volume: (0.0, 0.0) };
+    let plain = |waves| Play { delay: 0, loops: 0, order: Order::Ordered, renews: false, waves, pitch: (0, 0), volume: (0.0, 0.0) };
     let mut tracks: Vec<Track> = if flags & 1 != 0 {
         vec![Track { volume: 0.0, plays: vec![], curves: vec![] }; usize::from(r.u8()?)]
     } else {
@@ -303,22 +346,28 @@ fn plays(data: &[u8], at: usize) -> io::Result<Vec<Play>> {
                 volume = (soft, loud);
             }
         }
+        let mut order = 0;
         if varies {
             let n = r.u16()?;
-            r.at += 6;
+            order = r.u16()?;
+            r.at += 4;
             for _ in 0..n {
                 let (index, bank, low, high) = (r.u16()?, r.u8()?, r.u8()?, r.u8()?);
                 waves.push(Wave { bank, index, weight: high.saturating_sub(low).max(1) });
             }
         }
-        out.push(Play { delay: info >> 5 & 0xFFFF, loops, waves, pitch, volume });
+        out.push(Play { delay: info >> 5 & 0xFFFF, loops, order: Order::read(order), renews: order & 64 != 0, waves, pitch, volume });
     }
     Ok(out)
 }
 
-/// Choisit une onde selon les poids, sans reprendre la dernière.
-pub fn pick(waves: &[Wave], last: Option<Wave>, roll: f32) -> Option<Wave> {
-    let open = || waves.iter().filter(|w| waves.len() < 2 || Some(**w) != last);
+/// Choisit une onde selon leur ordre et leurs poids.
+pub fn pick(waves: &[Wave], order: Order, last: Option<Wave>, roll: f32) -> Option<Wave> {
+    let after = last.and_then(|l| waves.iter().position(|w| *w == l)).map(|i| (i + 1) % waves.len());
+    if let (Order::Ordered, _) | (Order::FromRandom, Some(_)) = (order, after) {
+        return waves.get(after.unwrap_or(0)).copied();
+    }
+    let open = || waves.iter().filter(|w| order != Order::NoRepeat || waves.len() < 2 || Some(**w) != last);
     let total: f32 = open().map(|w| f32::from(w.weight)).sum();
     let mut left = roll * total;
     open().find(|w| {
@@ -492,9 +541,11 @@ pub mod tests {
     fn tirage_sans_reprise() {
         let w = |index| Wave { bank: 0, index, weight: 255 };
         let waves = [w(1), w(2), w(3)];
-        assert_eq!(pick(&waves, Some(w(1)), 0.0), Some(w(2)));
-        assert_eq!(pick(&waves, Some(w(3)), 0.99), Some(w(2)));
-        assert_eq!(pick(&waves[..1], Some(w(1)), 0.5), Some(w(1)));
+        assert_eq!(pick(&waves, Order::NoRepeat, Some(w(1)), 0.0), Some(w(2)));
+        assert_eq!(pick(&waves, Order::NoRepeat, Some(w(3)), 0.99), Some(w(2)));
+        assert_eq!(pick(&waves[..1], Order::NoRepeat, Some(w(1)), 0.5), Some(w(1)));
+        assert_eq!(pick(&waves, Order::Random, Some(w(1)), 0.0), Some(w(1)));
+        assert_eq!((pick(&waves, Order::Ordered, None, 0.9), pick(&waves, Order::FromRandom, Some(w(3)), 0.9)), (Some(w(1)), Some(w(1))));
     }
 
     #[test]

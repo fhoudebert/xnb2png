@@ -38,6 +38,7 @@ use xnb2png::level::{self, Camera, Level, Signal};
 use xnb2png::loot::{Dice, Gain, Loot, Spill};
 use xnb2png::memory::Memory;
 use xnb2png::movers::Motion;
+use xnb2png::music::{Mood, Score, Soundtrack};
 use xnb2png::noise::{self, Bank, Noise, Throat};
 use xnb2png::particles::Particles;
 use xnb2png::water;
@@ -204,6 +205,13 @@ struct Scene {
     slow: f32,
     /// Camera.TargetZoom.
     zoom: f32,
+    /// La musique du lieu, et celle d'un événement (TriggeredMusic) : attend-elle le joueur quand il part ?
+    score: Score,
+    tune: Option<(String, bool)>,
+    intense: bool,
+    /// Jusqu'à quand sonnent la victoire et le combat (VictoryMusicTime, CombatMusicTime).
+    triumph: f32,
+    battle: f32,
     /// Tirages des bruits du décor, à part : le reste du jeu n'en dépend pas.
     whim: Dice,
     /// Celui à qui l'on parle n'a pas fini sa phrase.
@@ -299,7 +307,7 @@ impl Scene {
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
         let tide = if level.compass.is_some() { sea::charts(content, name, keep, &mut level.textures) } else { Default::default() };
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), slow: 1.0, zoom: 1.0, voiced: false, whim: Dice::new(seed ^ 1), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), slow: 1.0, zoom: 1.0, voiced: false, score: Score::read(&xml, name), tune: memory.and_then(|m| m.music.clone()), intense: false, triumph: 0.0, battle: 0.0, whim: Dice::new(seed ^ 1), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -376,6 +384,7 @@ impl Scene {
     /// Engine.SaveLevel : l'état du niveau, au moment d'en sortir ou, `staying`, d'enregistrer la partie.
     fn remember(&self, crowd: Option<&Crowd>, staying: bool) -> (String, Memory) {
         let mut memory = Memory { staying, triggers: self.story.local.clone(), ..self.level.remember() };
+        memory.music = self.tune.clone().filter(|t| staying || t.1);
         // Un cadeau pris l'est pour de bon ; les étals, eux, se regarnissent quand on part.
         let kept = self.stocks.iter().filter_map(|(i, offers)| Some((self.shops.get(*i)?, offers))).filter(|(s, _)| staying || !s.gifts.is_empty());
         memory.stocks = kept.map(|(s, offers)| (s.id, offers.clone())).collect();
@@ -454,6 +463,7 @@ impl Scene {
                     (Signal::World, _) => self.story.add_world(&mut keep.saga, &words),
                     (Signal::Alarm, Some(crowd)) => crowd.provoke(here, &self.level.solids),
                     (Signal::Alarm, None) => {}
+                    (Signal::Music, _) => self.tune = Some((words, false)),
                 }
             }
         }
@@ -958,6 +968,10 @@ impl Scene {
                 Deed::Yield(classfile) => keep.bag.remove(classfile, 1),
                 Deed::Say(text) => self.announce(text),
                 Deed::Ring(name) => noise::flat(&name),
+                Deed::Tune(tune) => self.tune = tune,
+                Deed::Intense(on) => self.intense = on,
+                Deed::Victory(time) => self.triumph = self.since + time,
+                Deed::Battle(time) => self.battle = self.since + time,
                 Deed::Save => self.autosave = true,
             }
         }
@@ -1807,7 +1821,7 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
 }
 
 /// Ce qui s'entend à la fin de ce pas.
-fn listen(desk: &mut Option<sound::Desk>, scene: &mut Scene, play: &Play) {
+fn listen(desk: &mut Option<sound::Desk>, band: &mut Soundtrack, scene: &mut Scene, play: &Play, crowd: Option<&Crowd>, keep: &Keep) {
     // En dialogue, on écoute depuis la caméra.
     let (x, y) = scene.center(play.position());
     let ear = if scene.listening() { (x / level::UNIT, y / level::UNIT) } else { play.body.position };
@@ -1819,6 +1833,35 @@ fn listen(desk: &mut Option<sound::Desk>, scene: &mut Scene, play: &Play) {
         noises.retain(|n| !matches!(n, Noise::Cue { at: Some(_), bank, .. } if *bank != Bank::Voices));
     }
     let paused = scene.panel.as_ref().is_some_and(|p| matches!(p.desk, trade::Desk::Craft | trade::Desk::Wear | trade::Desk::Journal));
+    let (here, fighter, level) = (play.body.position, &play.fighter, scene.name.to_lowercase());
+    let (hunted, seen, mut brawl) = crowd.map_or((false, false, false), |c| c.battle(here, &scene.level.solids));
+    match level.as_str() {
+        "hades-acheron" => brawl = crowd.is_some_and(|c| c.level_with(here.1)),
+        "village-act1" => brawl &= scene.story.holds(&keep.saga, None, "CombatMusicOn"),
+        _ => {}
+    }
+    let lasting = scene.battle > scene.since;
+    // EscapeDeath : à bout de forces, la musique se tait.
+    let dying = fighter.alive() && fighter.health + fighter.armor < 5.0;
+    if dying {
+        noises.push(Noise::Hold { key: 4 << 40, bank: Bank::Effects, name: "EscapeDeathEffect".into(), at: None, volume: 1.0, pitch: None, depth: noise::DEPTH });
+    }
+    let fire = scene.level.rigs.iter().find(|r| level == "hades-phlegethon" && r.tag.as_deref() == Some("FireMover"));
+    let mood = Mood {
+        dead: !fighter.alive(),
+        rising: play.rising.is_some(),
+        tuned: scene.tune.as_ref().map(|t| t.0.as_str()),
+        victory: scene.triumph > scene.since,
+        hunted: hunted || lasting,
+        seen: seen || lasting,
+        brawl: brawl || lasting,
+        intense: scene.intense || fighter.health < fighter.max_health * 0.3,
+        dying,
+        deer: play.beastly(),
+        lava: fire.map(|r| (r.at.1 - here.1).max(0.0)),
+        level: &level,
+    };
+    band.step(desk, &scene.score, &mood, |w| scene.story.holds(&keep.saga, None, w));
     desk.step(noises, ear, play.under_water(), if paused { 0.0 } else { 1.0 - scene.shade });
     scene.voiced = scene.talking.as_ref().is_some_and(|t| desk.speaks(t.throat));
 }
@@ -2194,6 +2237,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
     let mut desk = options.sound.as_ref().map(|_| sound::Desk::load(content, dialogue::folder(content).as_deref(), SCRIPT_SEED));
     desk.iter_mut().for_each(|d| d.log = Some(vec![]));
     let mut tape: Vec<f32> = vec![];
+    let mut band = Soundtrack::default();
     let mut crouched = options.resume.as_ref().is_some_and(|s| s.crouched);
     loop {
         let size = body_size(&scene);
@@ -2233,7 +2277,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                     hold: action.contains("throw") || action.contains("hold"),
                 };
                 advance(content, &mut scene, &mut play, crowd.as_mut(), &mut keep, &mut fades, input);
-                listen(&mut desk, &mut scene, &play);
+                listen(&mut desk, &mut band, &mut scene, &play, crowd.as_ref(), &keep);
                 tape.extend(desk.iter().flat_map(record));
                 spent += STEP / scene.slow;
                 if i == 0 {
@@ -2409,6 +2453,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut lights = options.lights;
     // Le viseur remplace la flèche du système tant qu'on joue.
     sdl.mouse().show_cursor(!options.playing);
+    let mut band = Soundtrack::default();
     // Sans carte son, le jeu reste muet, et se joue quand même.
     let mut desk = (options.playing && !options.mute).then(|| sound::Desk::load(content, dialogue::folder(content).as_deref(), seed()));
     let spec = AudioSpec { freq: Some(sound::RATE as i32), channels: Some(2), format: Some(AudioFormat::f32_sys()) };
@@ -2616,7 +2661,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                         hold: either(Scancode::J, Scancode::I) || buttons.left() || buttons.middle(),
                     };
                     reload |= advance(content, &mut scene, play, crowd.as_mut(), &mut keep, &mut fades, input);
-                    listen(&mut desk, &mut scene, play);
+                    listen(&mut desk, &mut band, &mut scene, play, crowd.as_ref(), &keep);
                 }
                 for geste in presses.drain(..) {
                     reload |= press(content, &mut scene, play, &mut keep, &mut fades, geste);

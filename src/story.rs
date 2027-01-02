@@ -107,6 +107,14 @@ impl Event {
         }
         deeds.extend(text(node, "SetCustomAnimation").map(|name| Deed::Pose(0, name)));
         deeds.extend(["PlaySound", "PlayCharacterSound"].into_iter().filter_map(|tag| text(node, tag)).filter(|s| !s.is_empty()).map(Deed::Ring));
+        if let Some(music) = text(node, "TriggeredMusic").filter(|t| !t.is_empty()) {
+            deeds.push(Deed::Tune(Some((music, flag(node, "TriggeredMusicKeepOnReturn")))));
+        }
+        for (tag, deed) in [("RemoveTriggeredMusic", Deed::Tune(None)), ("IntenseCombatMusic", Deed::Intense(true)), ("RemoveIntenseCombatMusic", Deed::Intense(false))] {
+            deeds.extend(flag(node, tag).then_some(deed));
+        }
+        deeds.extend(number(node, "VictoryMusicTime").filter(|t| *t != 0.0).map(Deed::Victory));
+        deeds.extend(number(node, "CombatMusicTime").filter(|t| *t > 0.0).map(Deed::Battle));
         if flag(node, "SaveGame") {
             deeds.push(Deed::Save);
         }
@@ -129,10 +137,15 @@ impl Event {
         self.level.as_deref().is_some_and(holds)
     }
 
-    /// Il ne change rien ici : musique, ralenti...
+    /// Il n'a aucun effet, pas même un son.
+    pub fn is_void(&self) -> bool {
+        self.is_idle() && self.deeds.is_empty() && self.second.as_ref().is_none_or(|s| s.is_void())
+    }
+
+    /// Il ne change rien à l'histoire : musique, ralenti...
     pub fn is_idle(&self) -> bool {
         let words = [&self.level, &self.world, &self.own, &self.level_off, &self.world_off];
-        words.iter().all(|w| w.is_none()) && self.deeds.is_empty() && self.messages.is_empty() && self.second.as_ref().is_none_or(|s| s.is_idle())
+        words.iter().all(|w| w.is_none()) && self.deeds.iter().all(Deed::only_heard) && self.messages.is_empty() && self.second.as_ref().is_none_or(|s| s.is_idle())
     }
 }
 
@@ -159,7 +172,21 @@ pub enum Deed {
     Say(String),
     /// PlaySound, et PlayCharacterSound.
     Ring(String),
+    /// TriggeredMusic, et si elle attend le joueur quand il part ; None : celle du lieu revient.
+    Tune(Option<(String, bool)>),
+    /// VictoryMusicTime et CombatMusicTime : pour tant de secondes.
+    Victory(f32),
+    Battle(f32),
+    /// IntenseCombatMusic.
+    Intense(bool),
     Save,
+}
+
+impl Deed {
+    /// Un son ou une musique.
+    fn only_heard(&self) -> bool {
+        matches!(self, Deed::Ring(_) | Deed::Tune(_) | Deed::Victory(_) | Deed::Battle(_) | Deed::Intense(_))
+    }
 }
 
 /// DialogType : quand un personnage parle au joueur, et ce que cela entraîne. Les répliques sont dans Dialog.
@@ -306,7 +333,7 @@ impl Part {
         self.no_death = self.no_death.take().or_else(|| text(root, "NoDeathUnlessTriggered"));
         self.spared = self.spared.take().or_else(|| text(root, "NoTargetUnlessTriggered"));
         self.hidden = self.hidden.take().or_else(|| text(root, "InvisibleUnlessTriggered"));
-        let event = |name| child(root, name).map(Event::read).filter(|e| !e.is_idle());
+        let event = |name| child(root, name).map(Event::read).filter(|e| !e.is_void());
         self.last_death = self.last_death.take().or_else(|| event("EventOnDeath"));
         self.death = self.death.take().or_else(|| event("EventOnSelfDeath"));
         let keen = |a: Node| flag(a, "IgnoreLOS") && Gate::read(a).is_free() && text(a, "AIType").is_some_and(|t| t.split_whitespace().any(|w| w == "PLAYER"));
@@ -349,7 +376,7 @@ impl Cue {
             let Some(xml) = next.take().and_then(|c| find(content, &format!("GameObjects/{c}.xml"))).and_then(|p| fs::read_to_string(p).ok()) else { break };
             let Ok(doc) = Document::parse(xml.trim_start_matches('\u{feff}')) else { break };
             let root = doc.root_element();
-            let event = |name| child(root, name).map(Event::read).filter(|e| !e.is_idle());
+            let event = |name| child(root, name).map(Event::read).filter(|e| !e.is_void());
             if cue.presence.is_free() {
                 cue.presence = Gate::presence(root);
             }
@@ -440,7 +467,7 @@ impl Story {
             story.section = map.and_then(|m| text(m, "Section")).filter(|s| sections.contains(s));
             story.level = map.and_then(|m| text(m, "FileName")).unwrap_or(story.level);
             let events = root.children().filter(|n| n.has_tag_name("Events")).flat_map(|n| n.children());
-            story.events = events.filter_map(|e| Some((text(e, "TriggerToRun")?, Event::read(e)))).filter(|(_, e)| !e.is_idle()).collect();
+            story.events = events.filter_map(|e| Some((text(e, "TriggerToRun")?, Event::read(e)))).filter(|(_, e)| !e.is_void()).collect();
         }
         if let Ok(doc) = Document::parse(objectives.trim_start_matches('\u{feff}')) {
             story.packs = doc.root_element().descendants().filter(|n| n.has_tag_name("ObjectivePack")).filter_map(|p| {

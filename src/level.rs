@@ -246,6 +246,8 @@ pub enum Signal {
     World,
     /// ISATTACKER : ceux qui voient le joueur deviennent hostiles.
     Alarm,
+    /// MUSIC et MUSIC_STAY.
+    Music,
 }
 
 /// Ce que l'histoire attache à un objet.
@@ -861,6 +863,7 @@ impl Parser<'_> {
             Some("trigger") => (Signal::Level, 10.0),
             Some("trigger_area") => (Signal::Level, 0.0),
             Some("worldtrigger") => (Signal::World, 10.0),
+            Some("triggermusic" | "triggermusic_stay") => (Signal::Music, 10.0),
             Some("isattacker") => (Signal::Alarm, 10.0),
             _ => return false,
         };

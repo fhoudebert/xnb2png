@@ -213,6 +213,10 @@ impl Scene {
         let old = self.tide.quake.unwrap_or(0.0);
         let time = old + STEP;
         self.tide.quake = Some(time);
+        self.tune = Some(("Silence".to_string(), false));
+        if old == 0.0 {
+            noise::flat("FX_EarthQuake");
+        }
         let here = play.body.position;
         if old == 0.0 {
             self.story.add_world(&mut keep.saga, "Sea-Earthquake");
