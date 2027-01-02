@@ -67,6 +67,8 @@ mod ares;
 mod athena;
 #[path = "level/forest.rs"]
 mod forest;
+#[path = "level/finale.rs"]
+mod finale;
 #[path = "level/hades.rs"]
 mod hades;
 #[path = "level/sea.rs"]
@@ -191,6 +193,12 @@ struct Scene {
     maze: athena::Maze,
     /// Et celui de Zeus.
     storm: zeus::Storm,
+    /// Et celui du dernier combat.
+    finale: finale::Finale,
+    /// World.SlowMo : 1 au pas normal.
+    slow: f32,
+    /// Camera.TargetZoom.
+    zoom: f32,
     /// L'inventaire a changé : il faut se rééquiper.
     redress: bool,
     /// Depuis quand l'eau empoisonnée le tient, et quand elle blessera de nouveau.
@@ -282,7 +290,7 @@ impl Scene {
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
         let tide = if level.compass.is_some() { sea::charts(content, name, keep, &mut level.textures) } else { Default::default() };
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), slow: 1.0, zoom: 1.0, redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -511,6 +519,8 @@ impl Scene {
             self.stage_sea(&name, play, crowd.as_deref_mut(), keep);
         } else if name.starts_with("athena") {
             self.stage_athena(&name, play, crowd.as_deref_mut(), keep);
+        } else if name == "village-zeus" || name == "village-end" {
+            self.stage_finale(&name, play, crowd.as_deref_mut(), keep);
         } else if name.starts_with("zeus") {
             self.stage_zeus(content, &name, play, crowd.as_deref_mut(), keep);
         } else if name.starts_with("ares") {
@@ -1038,7 +1048,9 @@ impl Scene {
         let bars = crowd.map_or_else(Vec::new, Crowd::bars);
         let mut quads = hud.world(&bars, &shields, &self.colors, camera, screen);
         quads.extend(hud.trajectory(&play.trajectory(&self.level.solids), camera, screen));
-        quads.extend(hud.draw(&play.fighter, &keep.bag, &keep.purse, &self.shield_key, fades, screen));
+        if !self.finale.epilogue() {
+            quads.extend(hud.draw(&play.fighter, &keep.bag, &keep.purse, &self.shield_key, fades, screen));
+        }
         if let Some(crowd) = crowd {
             quads.extend(hud.champions(&crowd.champions(), screen));
         }
@@ -1137,10 +1149,13 @@ fn barred(lock: &Lock, bag: &Inventory) -> Option<String> {
 }
 
 /// Ce que ferait la touche d'action ici : texte de l'info-bulle et point désigné (pixels).
-fn hint(scene: &Scene, crowd: Option<&Crowd>, position: (f32, f32), size: (f32, f32), keep: &Keep) -> Option<(String, (f32, f32))> {
-    let (level, bag) = (&scene.level, &keep.bag);
+fn hint(scene: &Scene, crowd: Option<&Crowd>, play: &Play, size: (f32, f32), keep: &Keep) -> Option<(String, (f32, f32))> {
+    let (level, bag, position) = (&scene.level, &keep.bag, play.position());
     if scene.listening() || scene.frozen {
         return None;
+    }
+    if play.titanic() {
+        return scene.kneads(play, keep).map(|at| ("E  Use".to_string(), (at.0 * level::UNIT, (at.1 - 4.0) * level::UNIT)));
     }
     if let Some((i, at)) = level.door_at(position, size) {
         return Some((barred(&level.doors[i].lock, bag).unwrap_or_else(|| "E  Open".to_string()), at));
@@ -1695,6 +1710,11 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
     if play.using && use_item(scene, play, &mut keep.bag) {
         return dress(content, scene, play, &keep.bag);
     }
+    if play.titanic() {
+        // Ses armes de géant ne sont pas dans le sac.
+        (play.wear, scene.redress) = (0.0, false);
+        return false;
+    }
     let blunted = keep.bag.wear_weapon(std::mem::take(&mut play.wear));
     let broken = play.gear.guard.is_some_and(|g| keep.bag.set_shield(g.strength));
     if blunted || broken {
@@ -1719,6 +1739,9 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
 /// Donne au joueur ce que l'inventaire désigne.
 fn dress(content: &Path, scene: &mut Scene, play: &mut Play, bag: &Inventory) -> bool {
     let changed = scene.equip(content, bag);
+    if play.titanic() {
+        return changed;
+    }
     play.gear = scene.gear.clone();
     play.fighter.outfit(bag.max_armor());
     (play.held, play.spent) = (bag.held(), false);
@@ -1764,6 +1787,12 @@ fn interact(content: &Path, scene: &mut Scene, play: &mut Play, mut crowd: Optio
     }
     if play.steed().is_some() {
         play.dismount();
+        return Action::None;
+    }
+    if play.titanic() {
+        if scene.kneads(play, keep).is_some() {
+            scene.story.add_world(&mut keep.saga, "ClayHumanStarted");
+        }
         return Action::None;
     }
     let position = play.position();
@@ -2049,7 +2078,12 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
         let (mut travel, mut loading) = (None, None);
         while let Some(part) = parts.next() {
             let (action, seconds) = part.split_once(':').ok_or("script : action:durée")?;
-            for i in 0..(seconds.parse::<f32>()? / STEP).round() as usize {
+            let (seconds, mut spent) = (seconds.parse::<f32>()?, 0.0);
+            for i in 0.. {
+                // Au ralenti, un pas dure plus longtemps.
+                if spent > seconds - STEP / 2.0 {
+                    break;
+                }
                 let input = Input {
                     left: action.contains("left"),
                     right: action.contains("right"),
@@ -2066,6 +2100,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                     hold: action.contains("throw") || action.contains("hold"),
                 };
                 advance(content, &mut scene, &mut play, crowd.as_mut(), &mut keep, &mut fades, input);
+                spent += STEP / scene.slow;
                 if i == 0 {
                     match action {
                         "weapon" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Weapon),
@@ -2074,6 +2109,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                         "item" => _ = cycle(content, &mut scene, &mut play, &mut keep, &mut fades, Tab::Item),
                         "craft" => open_craft(content, &mut scene, &keep),
                         "revisit" => travel = Some((scene.name.clone(), String::new())),
+                        "autosave" => _ = options.shelf.as_ref().ok_or("autosave demande --saves")?.put("auto", &scene.save(&play, crowd.as_ref(), &keep))?,
                         "save" => _ = quick_save(options.shelf.as_ref(), &mut scene, &play, crowd.as_ref(), &mut keep),
                         "load" => loading = Some(options.shelf.as_ref().ok_or("load demande --saves")?.latest(content)?),
                         "wear" => open_wardrobe(content, &mut scene, &keep),
@@ -2147,12 +2183,12 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
             drawn.extend(play.outline(scene.level.white));
         }
         let screen = (CAPTURE.0 as f32, CAPTURE.1 as f32);
-        let camera = Camera { center: scene.center(play.position()), zoom: screen.1 / 1080.0 };
+        let camera = Camera { center: scene.center(play.position()), zoom: screen.1 / 1080.0 * scene.zoom };
         let interface = scene.interface(&play, crowd.as_ref(), &keep, fades, &camera, screen);
         let center = Some(camera.center);
         let mut speech = Vec::new();
         add_speech(&mut speech, &scene, crowd.as_ref(), &camera, screen);
-        let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep).filter(|_| scene.panel.is_none() && play.steed().is_none());
+        let hint = hint(&scene, crowd.as_ref(), &play, size, &keep).filter(|_| scene.panel.is_none() && play.steed().is_none());
         drop((play, crowd));
         scene.hero = hero;
         return Ok(Shot { scene, drawn, center, interface, hint, speech });
@@ -2248,6 +2284,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile, scene.level.paths.clone()).bathed(scene.level.pools.clone()));
         let mut fades = Fades::default();
         let mut camera: Option<Camera> = None;
+        let mut zoomed = 1.0;
         let (mut accumulator, mut jump, mut action, mut attack, mut throw) = (0.0_f32, false, false, false, false);
         let (mut switch, mut thirsty, mut craft, mut wardrobe, mut journal) = (None, false, false, false, false);
         let (mut quick, mut reprise) = (false, false);
@@ -2327,6 +2364,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 continue;
             }
             let screen = (width as f32, height as f32);
+            zoomed = if camera.is_none() { 1.0 } else { zoomed };
             let view = camera.get_or_insert_with(|| start(&scene.level, hero.as_ref(), screen, follow));
             let keys = events.keyboard_state();
             let buttons = events.mouse_state();
@@ -2343,7 +2381,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     open_journal(content, &mut scene, &mut keep);
                 }
                 // SaveGame d'un événement : sans un mot, et sauf en plein combat.
-                if scene.autosave && play.fighter.alive() && scene.refuses(play, crowd.as_ref()).is_none() {
+                if scene.autosave && play.fighter.alive() && (play.titanic() || scene.refuses(play, crowd.as_ref()).is_none()) {
                     scene.autosave = false;
                     last_save = scene.save(play, crowd.as_ref(), &keep);
                     if let Some(Err(e)) = options.shelf.as_ref().map(|s| s.put("auto", &last_save)) {
@@ -2401,7 +2439,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 let mut across = (toward.0 * moved.1 - toward.1 * moved.0) / length * toward.0.signum();
                 moved = (0.0, 0.0);
                 // Physique à pas fixe, comme le jeu.
-                accumulator = (accumulator + dt).min(0.25);
+                accumulator = (accumulator + dt * scene.slow).min(0.25);
                 let mut reload = false;
                 while accumulator >= STEP {
                     accumulator -= STEP;
@@ -2459,6 +2497,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     gpu.set_textures(&scene.level.textures);
                 }
                 view.center = scene.center(play.position());
+                view.zoom *= scene.zoom / std::mem::replace(&mut zoomed, scene.zoom);
                 dynamic = scene.loot.draw();
                 dynamic.extend(play.draw());
                 dynamic.extend(scene.shots.draw());
@@ -2511,7 +2550,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             quads.extend(scene.particles.draw(view, screen));
             let mut top = over(&scene, view, screen);
             if let Some(play) = &play {
-                let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep).filter(|_| play.fighter.alive() && scene.panel.is_none() && play.steed().is_none());
+                let hint = hint(&scene, crowd.as_ref(), play, size, &keep).filter(|_| play.fighter.alive() && scene.panel.is_none() && play.steed().is_none());
                 add_speech(&mut top, &scene, crowd.as_ref(), view, screen);
                 add_bubble(&mut top, &scene, hint, play.position().1 - size.1 / 2.0 * level::UNIT, view, screen);
                 top.extend(scene.interface(play, crowd.as_ref(), &keep, fades, view, screen));

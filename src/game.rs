@@ -1,8 +1,8 @@
 //! Le joueur en mouvement : CFunc.Movement (course, marche, saut) sur la physique portée.
-use crate::actors::{self, Fixed, Hero, Limb, Npc, Outline};
+use crate::actors::{self, Fixed, Hero, Limb, Look, Npc, Outline};
 use crate::beasts::{Beast, Order};
 use crate::character::Traits;
-use crate::combat::{self, Blow, Fighter, Guard, Outcome, Stance, Target, Wants};
+use crate::combat::{self, Blow, Fighter, Guard, Moves, Outcome, Stance, Target, Wants};
 use crate::equipment::Equipment;
 use crate::scene::Frame;
 use crate::level::UNIT;
@@ -78,6 +78,17 @@ struct Guise<'a> {
     next_jump: f32,
 }
 
+/// Le joueur devenu géant (village-end\\player-giant).
+struct Titan<'a> {
+    npc: &'a Npc,
+    look: Look,
+    /// AnimationScale : il grandit.
+    grown: f32,
+    /// DisableAirControl : un coup reçu le laisse une seconde sans commandes.
+    adrift: f32,
+    ground: Option<Vec2>,
+}
+
 /// Le joueur en selle.
 struct Ride {
     /// Rang de la monture dans la foule.
@@ -95,6 +106,9 @@ const BOUND: f32 = 7.0;
 
 pub struct Play<'a> {
     guise: Option<Guise<'a>>,
+    titan: Option<Titan<'a>>,
+    /// Ce que regarde le géant.
+    pub focus: Option<Vec2>,
     ride: Option<Ride>,
     /// Eaux du niveau ; s'il nage, jusqu'à quand il en a l'air, et s'il vient d'y entrer.
     pub pools: Vec<Pool>,
@@ -174,6 +188,8 @@ impl<'a> Play<'a> {
             dry_at: 0.0,
             splashed: false,
             guise: None,
+            titan: None,
+            focus: None,
             ride: None,
             body,
             animation,
@@ -425,6 +441,95 @@ impl<'a> Play<'a> {
         self.guise.is_some()
     }
 
+    /// VillageZeus.cs : il devient le géant `npc`, les pieds où ils étaient, en armes ou les mains vides.
+    pub fn swell(&mut self, npc: &'a Npc, armed: bool, grown: f32) {
+        let moves = self.hero.moves_of(npc);
+        let (Some(idle), (x, y), size) = (moves.find("idle"), self.body.position, npc.spawn.size) else { return };
+        let at = (x, y + (self.size.1 - size.1) / 2.0 - 0.1);
+        let Some(mut body) = Body::character(at, size.0, size.1, npc.traits.wild.density / 2.0) else { return };
+        (body.hero, body.giant) = (true, true);
+        (self.body, self.size, self.wall, self.pose, self.ride, self.guise) = (body, size, 0.0, None, None, None);
+        (self.animation, self.fighter) = (Player::new(moves.anims, idle), Fighter::new(moves, &npc.traits));
+        self.gear = if armed { npc.gear.clone() } else { Equipment::default() };
+        self.held = None;
+        self.titan = Some(Titan { npc, look: npc.look.clone(), grown: 0.0, adrift: 0.0, ground: None });
+        self.grow(grown);
+    }
+
+    /// Le voici à cette fraction de sa taille.
+    pub fn grow(&mut self, grown: f32) {
+        if let Some(titan) = &mut self.titan {
+            titan.grown = (titan.grown + grown).min(1.0);
+            titan.look.resize(titan.npc.look.size() * titan.grown);
+        }
+    }
+
+    pub fn titanic(&self) -> bool {
+        self.titan.is_some()
+    }
+
+    pub fn grown(&self) -> bool {
+        self.titan.as_ref().is_some_and(|t| t.grown >= 1.0)
+    }
+
+    /// Le geste imposé dure-t-il encore ?
+    pub fn posing(&self) -> bool {
+        self.pose.is_some()
+    }
+
+    /// Un pas de géant : il marche, face à son adversaire, sans sauter ni grimper.
+    fn tread(&mut self, solids: &[Solid], mut input: Input) {
+        self.pose = self.pose.map(|(name, left)| (name, left - STEP)).filter(|p| p.1 > 0.0);
+        if !self.fighter.alive() || self.pose.is_some() {
+            input = Input::default();
+        }
+        let push = std::mem::take(&mut self.push);
+        let hands = self.gear.arms.hands;
+        let moves = self.moves();
+        let Some(titan) = &mut self.titan else { return };
+        titan.adrift = if push == (0.0, 0.0) { titan.adrift - STEP } else { 1.0 };
+        let way = if titan.adrift > 0.0 { 0.0 } else { f32::from(u8::from(input.right)) - f32::from(u8::from(input.left)) };
+        // ControlsFunc.SetFocus : sans rien à regarder, il regarde où il va.
+        let gaze = self.focus.map(|f| f.0 - self.body.position.0).filter(|d| d.abs() > 1.0).unwrap_or(way);
+        if gaze != 0.0 && self.fighter.alive() && !self.fighter.striking {
+            self.facing_left = gaze < 0.0;
+        }
+        self.body.force = (self.body.force.0 + push.0, self.body.force.1 + push.1);
+        self.body.intent = Intent { jumping_down: true, ..Intent::default() };
+        if let Some((tx, ty)) = titan.ground.filter(|_| way != 0.0 && self.body.velocity.0 * way < MAX_RUN) {
+            let force = titan.npc.traits.wild.force * way;
+            self.body.force = (self.body.force.0 + force * tx, self.body.force.1 + force * ty);
+        }
+        let touches = self.body.step(solids, STEP);
+        titan.ground = touches.iter().find(|t| t.normal.1 < -0.3).map(|t| (-t.normal.1, t.normal.0));
+        (self.on_ground, self.was_on_ground) = (titan.ground.is_some(), self.on_ground);
+        if self.on_ground {
+            self.last_ground = self.time;
+        }
+        let speed = self.body.velocity.0;
+        let back = (speed < 0.0) != self.facing_left;
+        let gait = if self.time - self.last_ground > 0.4 { "jump-down" } else if speed.abs() < 1.0 { "idle" } else if back { "walkback" } else { "walk" };
+        self.pace = if speed.abs() < 1.0 || self.pose.is_some() { 1.0 } else { speed.abs() / MAX_WALK / titan.npc.look.size() };
+        let fall = self.fighter.choose_fall(self.body.position, self.facing_left, solids).map(|_| "die-forward");
+        let next = fall.or(self.pose.map(|p| p.0)).unwrap_or(gait);
+        if let Some(next) = moves.find(next) {
+            self.animation.transition_to(next, 0.1);
+        }
+        input.attack &= !hands;
+        self.target = None;
+        self.upper_body(solids, Input { throw: false, target: None, ..input });
+    }
+
+    /// Ses gestes, d'homme ou de géant.
+    fn moves(&self) -> Moves<'a> {
+        self.titan.as_ref().map_or_else(|| self.hero.moves(), |t| self.hero.moves_of(t.npc))
+    }
+
+    /// Sa fiche.
+    fn traits(&self) -> &'a Traits {
+        self.titan.as_ref().map_or_else(|| self.hero.traits(), |t| &t.npc.traits)
+    }
+
     /// Un pas dans la peau d'une bête : courir et sauter, rien d'autre.
     fn prowl(&mut self, solids: &[Solid], input: Input) {
         let Some(mut guise) = self.guise.take() else { return };
@@ -537,6 +642,9 @@ impl<'a> Play<'a> {
         let mut input = if self.fighter.alive() { input } else { Input::default() };
         if let Some(time) = self.rising {
             return self.ascend(time);
+        }
+        if self.titan.is_some() {
+            return self.tread(solids, input);
         }
         if self.ride.is_some() && self.fighter.alive() {
             return self.canter(solids, input);
@@ -683,7 +791,7 @@ impl<'a> Play<'a> {
         if let Some(place) = self.hero.animation(PLACE).filter(|_| self.placing.is_some()) {
             (next, self.pace) = (place, 1.0);
         }
-        if let Some(pose) = self.pose.and_then(|(name, _)| self.hero.animation(name)).filter(|_| self.on_ground) {
+        if let Some(pose) = self.pose.and_then(|(name, _)| self.hero.animation(name)).filter(|_| self.on_ground || self.pose.is_some_and(|p| p.0 == "divine_rise_end")) {
             (next, self.pace) = (pose, 1.0);
         }
         self.animation.transition_to(next, 0.1);
@@ -708,7 +816,7 @@ impl<'a> Play<'a> {
     }
 
     pub fn length(&self, name: &str) -> f32 {
-        self.hero.moves().duration(name)
+        self.moves().duration(name)
     }
 
     /// Un rocher ou une jarre se porte à bout de bras.
@@ -718,7 +826,7 @@ impl<'a> Play<'a> {
 
     /// SetCustomAnimation.
     pub fn strike_pose(&mut self, name: &'static str) {
-        self.pose = Some((name, self.hero.moves().duration(name)));
+        self.pose = Some((name, self.moves().duration(name)));
     }
 
     fn upper_body(&mut self, solids: &[Solid], input: Input) {
@@ -729,7 +837,8 @@ impl<'a> Play<'a> {
         }
         self.using = pressed && self.gear.tool;
         // Angle du regard, depuis les épaules.
-        let look = self.target.map(|(x, y)| (self.body.position.1 - self.size.1 * 0.2 - y).atan2((x - self.body.position.0).abs()));
+        let eyes = self.focus.filter(|_| self.titan.is_some());
+        let look = self.target.or(eyes).map(|(x, y)| (self.body.position.1 - self.size.1 * 0.2 - y).atan2((x - self.body.position.0).abs()));
         // Ce qui ne sait que se lancer (ForceThrow) compte aussi : poussière d'os, disque, foudre.
         let ranged = self.gear.arms.ranged || self.gear.missile.as_ref().is_some_and(|(a, _)| a.forced && a.trap.is_none() && !self.gear.tool);
         let wants = Wants {
@@ -740,13 +849,13 @@ impl<'a> Play<'a> {
             aim: look,
             look: look.filter(|_| self.wall == 0.0),
             shield: input.shield,
-            up: if look.is_some() { input.swipe < -1.0 } else { input.up },
-            down: if look.is_some() { input.swipe > 1.0 } else { input.down },
+            up: if self.target.is_some() { input.swipe < -1.0 } else { input.up || (eyes.is_some() && input.swipe < -1.0) },
+            down: if self.target.is_some() { input.swipe > 1.0 } else { input.down || (eyes.is_some() && input.swipe > 1.0) },
             climbing: self.wall != 0.0,
         };
         self.attack_held = input.attack;
         let guarded = self.gear.guard.is_some_and(|g| g.strength > 0.0);
-        self.fighter.burn(self.hero.traits(), self.facing_left, true);
+        self.fighter.burn(self.traits(), self.facing_left, true);
         self.fighter.act(wants, &self.gear.arms, self.gear.moveset(), guarded, &self.animation);
         self.stance = self.fighter.advance(&mut self.animation, self.pace, &self.gear.arms);
         let limbs = self.limbs();
@@ -921,12 +1030,15 @@ impl<'a> Play<'a> {
         if let Some(g) = &self.guise {
             return actors::limbs(self.hero.assets_of(g.npc), &g.npc.look, &self.stance, self.body.position, self.facing_left);
         }
+        if let Some(t) = &self.titan {
+            return actors::limbs(self.hero.assets_of(t.npc), &t.look, &self.stance, self.body.position, self.facing_left);
+        }
         self.hero.limbs(&self.stance, self.body.position, self.facing_left)
     }
 
     /// Ce qu'il faut pour lui porter un coup.
     pub fn target(&mut self) -> (&Traits, &mut Fighter<'a>, Option<&mut Guard>) {
-        (self.hero.traits(), &mut self.fighter, self.gear.guard.as_mut())
+        (self.traits(), &mut self.fighter, self.gear.guard.as_mut())
     }
 
     pub fn team(&self) -> i32 {
@@ -950,6 +1062,12 @@ impl<'a> Play<'a> {
     pub fn draw(&self) -> Vec<Fixed> {
         if let Some(g) = &self.guise {
             return actors::draw(self.hero.assets_of(g.npc), &g.npc.look, &Equipment::default(), &self.stance, self.position(), self.facing_left, 1.0);
+        }
+        if let Some(t) = &self.titan {
+            // Il grandit les pieds au sol.
+            let (x, y) = self.position();
+            let at = (x, y + self.size.1 * (1.0 - t.grown) / 2.0 * UNIT);
+            return actors::draw(self.hero.assets_of(t.npc), &t.look, &self.gear, &self.stance, at, self.facing_left, 1.0);
         }
         let mut gear = self.gear.clone();
         if self.fighter.empty_handed() || self.placing.is_some_and(|(_, done)| done) {

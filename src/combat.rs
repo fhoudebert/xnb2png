@@ -780,6 +780,11 @@ impl<'a> Fighter<'a> {
         self.striking = self.striking && !solids.iter().any(wall);
     }
 
+    /// Où frappe son arme à cet instant.
+    pub fn point(&self) -> Option<Vec2> {
+        self.edge.map(|e| e.center)
+    }
+
     /// Zones balayées depuis le pas précédent, et la direction du mouvement.
     fn sweep(&self, arms: &Weapon) -> Option<(Vec<(Vec2, Polygon)>, Vec2)> {
         let (from, to) = (self.last_edge?, self.edge?);
@@ -891,7 +896,7 @@ pub fn strike(attacker: &mut Fighter, arms: &Weapon, center: Vec2, facing_left: 
         return None;
     }
     let (zones, way) = attacker.sweep(arms)?;
-    let boxes: Vec<(&Limb, Polygon)> = target.limbs.iter().filter_map(|l| Some((l, hit_box(l)?))).collect();
+    let boxes: Vec<(&Limb, Polygon)> = target.limbs.iter().filter(|l| !target.traits.colossal || !["thigh", "calf", "forearm", "bicep"].iter().any(|n| l.name.contains(n))).filter_map(|l| Some((l, hit_box(l)?))).collect();
     let (point, limb) = zones.iter().find_map(|(at, zone)| {
         let distance = |l: &Limb| (l.center.0 - at.0).hypot(l.center.1 - at.1);
         let touched = boxes.iter().filter(|(_, b)| b.overlaps(zone)).map(|(l, _)| *l);
@@ -936,6 +941,13 @@ pub fn strike(attacker: &mut Fighter, arms: &Weapon, center: Vec2, facing_left: 
         glint: 0.0,
     };
     let outcome = land(Target { fighter: victim, ..target }, &blow);
+    // GiantFightWeapon : un recul à la mesure des géants, moindre derrière un bouclier.
+    let force = if traits.colossal {
+        let most = most * if outcome == Outcome::Blocked { 20.0 } else { 60.0 };
+        ((way.0 * push * 3.5).clamp(-most, most), 0.0)
+    } else {
+        force
+    };
     if outcome == Outcome::Blocked && !traits.no_damage {
         // L'attaquant est repoussé par le bouclier.
         attacker.charge = 0.0;
@@ -972,7 +984,8 @@ pub fn land(mut target: Target, blow: &Blow) -> Outcome {
     if flinch {
         victim.next_flinch = victim.time + 0.5;
     }
-    let mut damage = blow.damage * if target.player { TAKEN } else { DEALT };
+    // Entre les deux géants, la difficulté ne compte pas.
+    let mut damage = blow.damage * if target.traits.colossal { 1.0 } else if target.player { TAKEN } else { DEALT };
     if !target.player {
         victim.shown = 2.0;
     }
@@ -1082,6 +1095,26 @@ mod tests {
         let traits = Traits { health: 100.0, ..Traits::default() };
         let arms = Weapon { damage: 20.0, hands: false, no_interrupt: false, ..Weapon::default() };
         strike(attacker, &arms, (0.0, 0.0), false, 0.0, Target { id: 1, fighter: victim, guard, traits: &traits, limbs: &limbs, center: (5.0, 0.0), facing_left: true, player })
+    }
+
+    #[test]
+    fn les_geants_se_frappent_sans_la_difficulte() {
+        let anims = animations();
+        let moves = Moves { anims: &anims, names: &NAMES };
+        let traits = Traits { health: 350.0, colossal: true, ..Traits::default() };
+        let arms = Weapon { damage: 35.0, push: 20.0, hands: false, ..Weapon::default() };
+        let blow = |name: &'static str, player| {
+            let (mut a, mut v) = (swinging(moves), Fighter::new(moves, &traits));
+            v.time = 1.0;
+            let limbs = [limb(name, 5.0, 0.0)];
+            let hit = strike(&mut a, &arms, (0.0, 0.0), false, 0.0, Target { id: 1, fighter: &mut v, guard: None, traits: &traits, limbs: &limbs, center: (5.0, 0.0), facing_left: true, player });
+            (hit.map(|h| h.force), v.health)
+        };
+        let (force, health) = blow("torso", true);
+        assert_eq!((health, blow("torso", false).1), (315.0, 315.0));
+        assert!(force.is_some_and(|f| f.0 > MAX_PUSH && f.1 == 0.0));
+        // Ses bras et ses jambes n'ont pas de corps.
+        assert_eq!(blow("thigh", true), (None, 350.0));
     }
 
     #[test]

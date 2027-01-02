@@ -521,11 +521,17 @@ fn cast(level: &str) -> Vec<(String, (String, String, String, String, usize))> {
     match level.to_lowercase().as_str() {
         "forest-grove" => vec![one(HIND, "STATIONARY", 1), one(STAG, "STATIONARY", 1), one(DRYAD, "SCARED", 4)],
         "ares-eris" => vec![one(GLADIATOR, "COMBAT", 8)],
+        "village-zeus" => vec![one(NIKANDREOS, "STATIONARY", 1)],
+        "village-end" => vec![one(NIKANDREOS, "STATIONARY", 1), one(NEWBORN, "STATIONARY", 1)],
         "zeus-palace" => vec![one(WATCHMAN, "COMBAT", 3)],
         "sea-hub" => vec![one("sea\\thetis_fish", "STATIONARY", 1)],
         _ => vec![],
     }
 }
+
+/// Le joueur devenu géant, et le premier homme qu'il façonne.
+pub const NIKANDREOS: &str = "village-end\\player-giant";
+pub const NEWBORN: &str = "village-end\\spawnedguy";
 
 /// Il apporte de quoi percer la protection de Zeus.
 pub const WATCHMAN: &str = "zeus\\guard-flying-end";
@@ -594,6 +600,8 @@ impl Piece {
 }
 
 struct Parser<'a> {
+    /// Les deux derniers niveaux : leurs murs invisibles comptent.
+    finale: bool,
     content: &'a Path,
     pools: Vec<Pool>,
     boats: Vec<Boat>,
@@ -836,7 +844,7 @@ impl Parser<'_> {
             self.skip("objet de classe introuvable");
             return (vec![], false);
         };
-        if let Some((_, barrier)) = [("CollidePlayer", Kind::Glass), ("CollideGiants", Kind::Ledge), ("CollideHorses", Kind::Fence)].into_iter().find(|(f, _)| class.kind() == "INVISIBLEWALL" && class.flag(f)) {
+        if let Some((_, barrier)) = [("CollidePlayer", Kind::Glass), ("CollideGiants", Kind::Ledge), ("CollideHorses", Kind::Fence), ("CollideNonScriptedCharacters", Kind::Pane)].into_iter().find(|(f, k)| class.kind() == "INVISIBLEWALL" && class.flag(f) && (*k != Kind::Pane || self.finale)) {
             let (w, h, solid) = (number(e, "Width"), number(e, "Height"), self.solids.len());
             let id = text(e, "ID").and_then(|t| t.parse().ok()).unwrap_or(0);
             self.add_solid(Outline::rectangle(w, h).to_vec(), position, number(e, "Rotation"), barrier, false);
@@ -1198,6 +1206,7 @@ impl Level {
         let root = doc.root_element();
         let color = child(root, "Color").map(rgba).unwrap_or([0.0, 0.0, 0.0, 1.0]);
         let mut parser = Parser {
+            finale: matches!(name.to_lowercase().as_str(), "village-zeus" | "village-end"),
             content,
             pools: Vec::new(),
             boats: Vec::new(),
@@ -1268,6 +1277,12 @@ impl Level {
                 let Some(position) = child(e, "Position") else { continue };
                 let position = (number(position, "X") * UNIT, number(position, "Y") * UNIT);
                 let (w, h) = (number(e, "Width"), number(e, "Height"));
+                if text(e, "Classname") == Some(NIKANDREOS) {
+                    // VillageEnd.cs : c'est le joueur, déjà géant ; l'homme part de ses pieds.
+                    let position = (position.0, position.1 + (h - 7.25) / 2.0 * UNIT);
+                    placed.push(Placed { class: "Player".to_string(), id: 0, position, facing_left: text(e, "FacingLeft") == Some("true"), skinfile: None, state: "UP".to_string(), size: (3.5, 7.25), rotation: 0.0, items: vec![], respawn: false, mood: String::new(), tag: None, disabled: false, own: String::new(), pool: None });
+                    continue;
+                }
                 // Corps du jeu : ellipse de la taille de l'entité.
                 if text(e, "Classname") != Some("Player") {
                     parser.outlines.push(Outline::new(Outline::ellipse(w / 2.0, h / 2.0), position, 0.0, [1.0; 4]));
@@ -1738,6 +1753,18 @@ impl Level {
         for light in self.lights.iter_mut().filter(|l| l.id == id) {
             light.on = on;
             self.memory.lit.insert(id, on);
+        }
+    }
+
+    /// Dresse ou retire un mur invisible.
+    pub fn pane(&mut self, tag: &str, on: bool) {
+        let Some(id) = self.named(tag) else { return };
+        for wall in self.walls.iter().filter(|w| w.id == id) {
+            let solid = &mut self.solids[wall.solid];
+            let away = solid.shape.center.0 > 5e5;
+            if away == on {
+                solid.shape = solid.shape.translated((if on { -1e6 } else { 1e6 }, 0.0));
+            }
         }
     }
 

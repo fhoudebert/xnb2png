@@ -123,6 +123,8 @@ pub struct Traits {
     pub grain: f32,
     /// PotionType.STATIC : rien ne le déplace.
     pub rooted: bool,
+    /// EndGiant : l'un des deux géants du dernier combat.
+    pub colossal: bool,
     /// ActivePotions = FLY : ses ailes, s'il les a toujours ouvertes et s'il marche dès qu'il touche terre.
     pub winged: Option<Wings>,
     pub wild: Wild,
@@ -166,6 +168,7 @@ impl Default for Traits {
             divine: false,
             grain: 1.0,
             rooted: false,
+            colossal: false,
             winged: None,
             drops: vec![],
             nimble: false,
@@ -218,8 +221,8 @@ fn invalid(message: String) -> io::Error {
 }
 
 /// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
-const TRAITS: [&str; 62] = [
-    "ActivePotions_AIState", "Fly_GroundWalk",    "ActionsFromOwner",
+const TRAITS: [&str; 63] = [
+    "EndGiant",    "ActivePotions_AIState", "Fly_GroundWalk",    "ActionsFromOwner",
     "Ridable", "Maxspeed_Sprinting", "ForceMultiply_Running", "ForceMultiply_Sprinting", "ForceMultiply_Jump",
     "Maxspeed_Water", "ForceMultiply_Water", "WaterLinearDrag", "WaterOnly", "IgnoreBoatCollision", "DeathAnimation",
     "ActivePotions", "BoneTextureScale", "HeadHitOnly", "StartingHealthPercentage", "StatueAnimation", "ApolloPowers", "GodDeath",
@@ -462,6 +465,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         sunlit: flag("ApolloPowers"),
         divine: flag("GodDeath"),
         winged: field("ActivePotions").filter(|p| p.contains("FLY") && !flag("ApolloPowers")).map(|_| Wings { always: field("ActivePotions_AIState").is_none(), walks: flag("Fly_GroundWalk") }),
+        colossal: flag("EndGiant"),
         rooted: field("ActivePotions").is_some_and(|p| p.contains("STATIC")),
         grain: number("BoneTextureScale").unwrap_or(1.0),
         nimble: flag("IgnoreTraps"),
