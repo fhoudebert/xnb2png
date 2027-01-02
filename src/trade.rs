@@ -1,6 +1,7 @@
 //! Boutiques, vente et fabrication (UpdateItemBuy et DrawItemInfo d'ApotheonGame.cs, CraftScreen.cs).
 use crate::character::find;
 use crate::inventory::{self, Inventory, Plate, Skill, Ware};
+use crate::langue::phrase;
 use crate::objects::{self, Class};
 use std::collections::HashMap;
 use std::fs;
@@ -36,9 +37,9 @@ pub struct Article {
     pub resale: Option<i32>,
     /// Classe et nombre de chaque ingrédient.
     pub needs: Vec<(String, usize)>,
-    /// Texte de DrawItemInfo : description, puis une ligne par qualité.
+    /// Texte de DrawItemInfo : description, puis une ligne par qualité, phrase et valeurs.
     pub info: String,
-    pub facts: Vec<String>,
+    pub facts: Vec<Fact>,
     /// Famille d'armes, dont la maîtrise s'affiche à côté des dégâts.
     pub skill: Option<Skill>,
     pub unported: bool,
@@ -90,31 +91,36 @@ fn lesson_price(level: u32) -> i32 {
     [0, 75, 150, 300, 600].get(level as usize).copied().unwrap_or(600)
 }
 
+/// Une qualité : la phrase à trous, et ce qui les remplit.
+pub type Fact = (&'static str, Vec<String>);
+pub const DAMAGE: &str = "-{} damage";
+
 /// Qualités de DrawItemInfo, dans le même ordre.
-fn facts(class: &Class) -> Vec<String> {
+fn facts(class: &Class) -> Vec<Fact> {
     let n = |name: &str| class.number(name).unwrap_or(0.0);
-    let mut out = Vec::new();
+    let mut out: Vec<Fact> = Vec::new();
+    let mut tell = |pattern, value: f32| out.push((pattern, vec![value.to_string()]));
     if n("PotionTime") > 0.0 {
-        out.push(format!("-Lasts for {} seconds.", n("PotionTime")));
+        tell("-Lasts for {} seconds.", n("PotionTime"));
     }
     if n("ArmorAmount") > 0.0 {
-        out.push(format!("-Repairs {} armour.", n("ArmorAmount")));
+        tell("-Repairs {} armour.", n("ArmorAmount"));
     }
     if n("HealthAmount") > 0.0 {
-        out.push(format!("-Restores {} health.", n("HealthAmount")));
+        tell("-Restores {} health.", n("HealthAmount"));
     }
     if n("MaxDamage") > 1.0 {
-        out.push(format!("-{} damage", n("MaxDamage")));
+        tell(DAMAGE, n("MaxDamage"));
     }
     let max = n("MaxInventory");
     if max > 1.0 && max < 99.0 {
-        out.push(format!("-{max} max"));
+        tell("-{} max", max);
     }
     if let (Some(part), true) = (class.text("ArmorType"), n("ArmorLevel") > 0.0) {
-        out.push(format!("-{}{} Level {}", &part[..1], part[1..].to_lowercase(), n("ArmorLevel")));
+        out.push(("-{} Level {}", vec![format!("{}{}", &part[..1], part[1..].to_lowercase()), n("ArmorLevel").to_string()]));
     }
     if n("ArmorStatBoost") > 0.0 {
-        out.push(format!("-Armour: +{}", n("ArmorStatBoost")));
+        out.push(("-Armour: +{}", vec![n("ArmorStatBoost").to_string()]));
     }
     out
 }
@@ -330,7 +336,7 @@ impl Panel {
         let article = catalog.get(&offer.classfile)?;
         let price = self.price(&offer, catalog).unwrap_or(0);
         if article.unported && !matches!(self.desk, Desk::Sell | Desk::Gift) {
-            return Some(refused(format!("{} : effet pas encore porté", article.name)));
+            return Some(refused(phrase("{}: effect not ported yet", &[&article.name])));
         }
         if self.desk == Desk::Journal {
             return None;
@@ -340,28 +346,28 @@ impl Panel {
             return Some(Deal { text: article.name.clone(), done: true });
         }
         if self.desk != Desk::Sell && !offer.recipe && !bag.has_room(&article.ware) {
-            return Some(refused(format!("Max {} {}", article.ware.max.max(1), article.ware.plural)));
+            return Some(refused(phrase("Max {} {}", &[&article.ware.max.max(1).to_string(), &article.ware.plural])));
         }
         let text = match self.desk {
             Desk::Wear | Desk::Journal => String::new(),
             Desk::Sell => {
                 bag.remove(&offer.classfile, 1);
                 purse.coins += price;
-                format!("+{price} coins")
+                phrase("+{} coins", &[&price.to_string()])
             }
             Desk::Craft => {
                 if article.needs.iter().any(|(name, n)| bag.count(name) < *n) {
-                    return Some(refused(format!("You do not have the ingredients to craft {}", article.name)));
+                    return Some(refused(phrase("You do not have the ingredients to craft {}", &[&article.name])));
                 }
                 for (name, n) in &article.needs {
                     bag.remove(name, *n);
                 }
                 bag.add(article.ware.clone(), article.count);
-                format!("Crafted {}", article.name)
+                phrase("Crafted {}", &[&article.name])
             }
             Desk::Buy if price > purse.coins => {
-                let recipe = if offer.recipe { " Recipe" } else { "" };
-                return Some(refused(format!("{price} coins needed to buy {}{recipe}", article.name)));
+                let what = if offer.recipe { phrase("{} Recipe", &[&article.name]) } else { article.name.clone() };
+                return Some(refused(phrase("{} coins needed to buy {}", &[&price.to_string(), &what])));
             }
             Desk::Buy | Desk::Chest | Desk::Gift => {
                 purse.coins -= price;
@@ -369,7 +375,7 @@ impl Panel {
                     if !purse.knows(&offer.classfile) {
                         purse.recipes.push(offer.classfile.clone());
                     }
-                    format!("New Recipe - {}", article.name)
+                    phrase("New Recipe - {}", &[&article.name])
                 } else {
                     bag.add(article.ware.clone(), article.count);
                     article.name.clone()

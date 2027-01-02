@@ -111,17 +111,87 @@ impl Font {
         Font { line, spacing: 0.0, chars: vec![], glyphs: vec![], size: (1.0, 1.0) }
     }
 
-    /// La police du jeu n'a pas toujours les accents : on retombe sur la lettre nue.
+    /// Avance fixée à la main, pour une lettre dont la queue passe sous la suivante.
+    pub fn tuck(&mut self, c: char, advance: f32) {
+        if let Some(i) = self.chars.iter().position(|&x| x == c) {
+            let k = &mut self.glyphs[i].kerning;
+            k[1] = advance - k[0] - k[2] - self.spacing;
+        }
+    }
+
+    /// Dessine les lettres accentuées du français qui manquent à cette police, sous les autres dans
+    /// la texture : la lettre nue, et les traits de son accent.
+    pub fn accent(&mut self, texture: &mut Texture) {
+        type Stroke = [(f32, f32); 2];
+        // Du milieu de la lettre, en part de la hauteur laissée à l'accent ; la cédille est dessous.
+        const ACUTE: &[Stroke] = &[[(-0.2, 0.65), (0.35, 0.15)]];
+        const GRAVE: &[Stroke] = &[[(0.2, 0.65), (-0.35, 0.15)]];
+        const HAT: &[Stroke] = &[[(-0.5, 0.65), (0.0, 0.15)], [(0.0, 0.15), (0.5, 0.65)]];
+        const HOOK: &[Stroke] = &[[(0.0, 0.0), (-0.05, 0.3)], [(-0.05, 0.3), (0.25, 0.5)], [(0.25, 0.5), (-0.25, 0.75)]];
+        const LETTERS: [(char, char, &[Stroke]); 22] = [
+            ('É', 'E', ACUTE), ('È', 'E', GRAVE), ('Ê', 'E', HAT), ('À', 'A', GRAVE), ('Â', 'A', HAT), ('Î', 'I', HAT), ('Ô', 'O', HAT), ('Ù', 'U', GRAVE), ('Û', 'U', HAT), ('Ç', 'C', HOOK), ('Ï', 'I', HAT),
+            ('é', 'e', ACUTE), ('è', 'e', GRAVE), ('ê', 'e', HAT), ('à', 'a', GRAVE), ('â', 'a', HAT), ('î', 'i', HAT), ('ô', 'o', HAT), ('ù', 'u', GRAVE), ('û', 'u', HAT), ('ç', 'c', HOOK), ('ï', 'i', HAT),
+        ];
+        let width = texture.width as usize;
+        let mut at = (0, texture.height as usize);
+        let mut bottom = at.1;
+        for (c, plain, strokes) in LETTERS {
+            let Some(i) = self.chars.iter().position(|&x| x == plain).filter(|_| !self.chars.contains(&c)) else { continue };
+            let g = &self.glyphs[i];
+            let [x, y, w, h] = g.rect.map(|v| v as usize);
+            let (below, room) = (strokes.len() == 3, (h as f32 * 0.4).ceil());
+            // Le chapeau dépasse d'une lettre aussi mince que le I.
+            let side = (room * 0.7 - w as f32 / 2.0).max(0.0).ceil();
+            let (wide, tall) = (w + 2 * side as usize, h + room as usize);
+            if at.0 + wide > width {
+                at = (0, bottom);
+            }
+            bottom = bottom.max(at.1 + tall + 1);
+            texture.rgba.resize(width * bottom * 4, 0);
+            let (top, skip) = (if below { h as f32 } else { 0.0 }, if below { 0 } else { room as usize });
+            for row in 0..h {
+                let from = ((y + row) * width + x) * 4;
+                let to = ((at.1 + skip + row) * width + at.0 + side as usize) * 4;
+                texture.rgba.copy_within(from..from + w * 4, to);
+            }
+            let (middle, thick) = (wide as f32 / 2.0, h as f32 * 0.055);
+            for (py, px) in (0..tall).flat_map(|py| (0..wide).map(move |px| (py, px))) {
+                let p = (px as f32 + 0.5, py as f32 + 0.5);
+                let near = strokes.iter().map(|s| {
+                    let [a, b] = s.map(|(x, y)| (middle + x * room, top + y * room));
+                    let (d, v) = ((b.0 - a.0, b.1 - a.1), (p.0 - a.0, p.1 - a.1));
+                    let t = ((v.0 * d.0 + v.1 * d.1) / (d.0 * d.0 + d.1 * d.1)).clamp(0.0, 1.0);
+                    (v.0 - t * d.0).hypot(v.1 - t * d.1)
+                });
+                let ink = ((thick + 0.5 - near.fold(f32::MAX, f32::min)).clamp(0.0, 1.0) * 255.0) as u8;
+                let to = ((at.1 + py) * width + at.0 + px) * 4;
+                texture.rgba[to..to + 4].iter_mut().for_each(|v| *v = (*v).max(ink));
+            }
+            let crop = [g.crop[0] - side, g.crop[1] - skip as f32, g.crop[2], g.crop[3]];
+            self.chars.push(c);
+            self.glyphs.push(Glyph { rect: [at.0 as f32, at.1 as f32, wide as f32, tall as f32], crop, kerning: g.kerning });
+            at.0 += wide + 1;
+        }
+        texture.height = bottom as u32;
+        self.size.1 = bottom as f32;
+    }
+
+    /// La police du jeu n'a pas toujours les accents : on retombe sur la lettre nue. Une espace
+    /// insécable a la largeur d'une espace.
     fn glyph(&self, c: char) -> Option<&Glyph> {
         let plain = match c {
             'é' | 'è' | 'ê' => 'e',
-            'É' | 'È' => 'E',
+            'É' | 'È' | 'Ê' => 'E',
             'à' | 'â' => 'a',
+            'À' | 'Â' => 'A',
+            'Î' => 'I',
+            'Ç' => 'C',
             'î' | 'ï' => 'i',
             'ô' => 'o',
             'ù' | 'û' => 'u',
             'ç' => 'c',
             '’' => '\'',
+            '\u{a0}' => ' ',
             other => other,
         };
         let find = |c| self.chars.iter().position(|&x| x == c).map(|i| &self.glyphs[i]);

@@ -5,9 +5,10 @@ use crate::combat::{Cover, Fighter, Guard, RECHARGE_MAX};
 use crate::crowd::Bar;
 use crate::font::{self, Font};
 use crate::inventory::{Inventory, Potion, Stack, Tab};
+use crate::langue::{phrase, tr};
 use crate::level::Camera;
 use crate::scene::{Mode, Vertex};
-use crate::trade::{Article, Catalog, Desk, Offer, Panel, Purse};
+use crate::trade::{Article, Catalog, Desk, Offer, Panel, Purse, DAMAGE};
 use crate::tdict::{self, TextureDictionary};
 use crate::xnb::{self, Texture};
 use std::collections::HashMap;
@@ -40,7 +41,8 @@ pub fn wrap(text: &str, width: f32, font: &Font) -> Vec<String> {
     }
     for paragraph in &paragraphs {
         let mut line = String::new();
-        for word in paragraph.split_whitespace() {
+        // Une espace insécable ne se coupe pas.
+        for word in paragraph.split([' ', '\t']).filter(|w| !w.is_empty()) {
             let longer = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
             if font.width(&longer) > width && !line.is_empty() {
                 out.push(std::mem::replace(&mut line, word.to_string()));
@@ -243,7 +245,7 @@ impl Painter<'_> {
             let chosen = i == at;
             self.icon(ix, iy, stack, alpha(if chosen { opacity } else { opacity * 0.35 }), opacity);
             if chosen && !stack.ware.hands {
-                let mut name = if stack.count() > 1 { stack.ware.plural.clone() } else { stack.ware.name.clone() };
+                let mut name = tr(if stack.count() > 1 { &stack.ware.plural } else { &stack.ware.name }).to_string();
                 if stack.ware.tab == Tab::Shield {
                     name += &format!(" {}/{}", stack.strengths[0] as i32, stack.ware.strength);
                 }
@@ -362,6 +364,7 @@ impl Hud {
         let (_, height) = p.size("life-bar-box");
         let width = (screen.0 * 0.6).min(600.0);
         for (i, (name, part)) in list.iter().enumerate() {
+            let name = tr(name);
             let (x, y) = (((screen.0 - width) / 2.0).floor(), MARGIN + (i as f32 * (height * 1.25 + 24.0)).floor());
             p.bar("life-bar", (x, y), width, width * part, 0.0, false);
             let wide = self.medium.as_ref().map_or(0.0, |(f, _)| f.width(name));
@@ -417,7 +420,7 @@ impl Hud {
         let Some((font, _)) = &self.medium else { return vec![] };
         let (top, step) = self.answers(list.len(), screen);
         for (i, (_, text)) in list.iter().enumerate() {
-            let text = format!("{}. {text}", i + 1);
+            let text = format!("{}. {}", i + 1, tr(text));
             let width = font.width(&text);
             p.label(&text, ((screen.0 - width) / 2.0).round(), top + step * i as f32, width, if i == chosen { 1.0 } else { 0.55 });
         }
@@ -447,7 +450,7 @@ impl Hud {
         let mut p = Painter { hud: self, screen, quads: vec![] };
         let Some((font, _)) = &self.medium else { return vec![] };
         for (i, (text, done)) in list.iter().enumerate() {
-            let text = format!("{} {text}", if *done { "x" } else { "-" });
+            let text = format!("{} {}", if *done { "x" } else { "-" }, tr(text));
             p.label(&text, MARGIN * 2.0, MARGIN * 2.0 + (font.line + 4.0) * i as f32, font.width(&text), if *done { 0.5 } else { 1.0 });
         }
         p.quads
@@ -539,35 +542,38 @@ impl Hud {
     /// DrawItemInfo : cadre clair, texte noir, prix en haut à droite.
     fn sheet(&self, p: &mut Painter, panel: &Panel, offer: &Offer, article: &Article, catalog: &Catalog, bag: &Inventory, (x, y): (f32, f32)) {
         let Some((font, _)) = &self.medium else { return };
-        let mut title = article.name.clone();
+        let mut title = tr(&article.name).to_string();
         if article.ware.plate.is_some() && panel.desk == Desk::Buy {
-            title = format!("Upgrade to {title}");
+            title = phrase("Upgrade to {}", &[&title]);
         }
         if offer.recipe {
-            title += " Recipe";
+            title = phrase("{} Recipe", &[&title]);
         } else if let Some(n) = offer.amount.filter(|n| *n > 1 && panel.desk == Desk::Sell) {
-            title = format!("{n} {}", article.plural);
+            title = format!("{n} {}", tr(&article.plural));
         }
         let width = 440.0_f32.min(p.screen.0 - x - 25.0);
         let mut lines = vec![title, String::new()];
-        lines.extend(wrap(&article.info, width, font));
+        lines.extend(wrap(tr(&article.info), width, font));
         // « -20 damage (Blade Level 1) ».
         let lesson = article.skill.and_then(|s| bag.lesson(s));
-        lines.extend(article.facts.iter().map(|f| match lesson.filter(|_| f.ends_with(" damage")) {
-            Some(l) => format!("{f} +{}% ({:?} Level {})", (l.damage * 100.0).round(), l.skill, l.level),
-            None => f.clone(),
+        lines.extend(article.facts.iter().map(|(pattern, values)| {
+            let fact = phrase(pattern, &values.iter().map(String::as_str).collect::<Vec<_>>());
+            match lesson.filter(|_| *pattern == DAMAGE) {
+                Some(l) => phrase("{} +{}% ({} Level {})", &[&fact, &(l.damage * 100.0).round().to_string(), &format!("{:?}", l.skill), &l.level.to_string()]),
+                None => fact,
+            }
         }));
         if article.unported {
-            lines.push("(effet pas encore porté)".to_string());
+            lines.push(tr("(effect not ported yet)").to_string());
         }
         let needs = if panel.desk == Desk::Craft { &article.needs[..] } else { &[] };
         if !needs.is_empty() {
             lines.push(String::new());
             let named = needs.iter().map(|(c, n)| {
                 let name = catalog.get(c).map_or(c.as_str(), |a| if *n > 1 { &a.plural } else { &a.name });
-                format!("{n} {name} ({})", bag.count(c))
+                format!("{n} {} ({})", tr(name), bag.count(c))
             });
-            lines.extend(wrap(&format!("Ingredients: {}", named.collect::<Vec<_>>().join(", ")), width, font));
+            lines.extend(wrap(&phrase("Ingredients: {}", &[&named.collect::<Vec<_>>().join(", ")]), width, font));
         }
         let size = (width, font.line * lines.len() as f32 + 10.0);
         // Le cadre reste à l'écran, même en bas d'une longue liste.
@@ -578,8 +584,8 @@ impl Hud {
             p.text(&self.medium, line, x + 2.0, y + 5.0 + font.line * i as f32, black);
         }
         let price = match (panel.desk, article.resale) {
-            (Desk::Buy, _) => format!("Cost: {}", if offer.recipe { article.recipe_price } else { article.price }),
-            (Desk::Sell, Some(price)) => format!("Sell Price: {price}"),
+            (Desk::Buy, _) => phrase("Cost: {}", &[&(if offer.recipe { article.recipe_price } else { article.price }).to_string()]),
+            (Desk::Sell, Some(price)) => phrase("Sell Price: {}", &[&price.to_string()]),
             _ => return,
         };
         p.text(&self.medium, &price, x + size.0 - font.width(&price) - 2.0, y + 5.0, black);

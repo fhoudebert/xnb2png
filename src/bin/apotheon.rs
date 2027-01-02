@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::Duration;
 use xnb2png::install;
-use xnb2png::menu::ENGLISH;
+use xnb2png::menu::words;
 use xnb2png::save::Shelf;
 
 /// Demande au joueur où est son jeu ; None s'il renonce.
@@ -20,10 +20,10 @@ fn ask() -> Result<Option<PathBuf>, Box<dyn Error>> {
     let sdl = sdl3::init()?;
     let _video = sdl.video()?;
     let mut events = sdl.event_pump()?;
-    let mut message = ENGLISH.lost.to_string();
+    let mut message = words().lost.to_string();
     let buttons = [
-        ButtonData { flags: MessageBoxButtonFlag::ESCAPEKEY_DEFAULT, button_id: 0, text: ENGLISH.leave },
-        ButtonData { flags: MessageBoxButtonFlag::RETURNKEY_DEFAULT, button_id: 1, text: ENGLISH.choose },
+        ButtonData { flags: MessageBoxButtonFlag::ESCAPEKEY_DEFAULT, button_id: 0, text: words().leave },
+        ButtonData { flags: MessageBoxButtonFlag::RETURNKEY_DEFAULT, button_id: 1, text: words().choose },
     ];
     loop {
         match show_message_box(MessageBoxFlag::INFORMATION, &buttons, "Apotheon", &message, None, None)? {
@@ -45,12 +45,12 @@ fn ask() -> Result<Option<PathBuf>, Box<dyn Error>> {
             Ok(folders) => match folders.first() {
                 Some(folder) => match install::within(folder) {
                     Some(content) => return Ok(Some(content)),
-                    None => format!("{}\n{}\n\n{}", ENGLISH.wrong, folder.display(), ENGLISH.lost),
+                    None => format!("{}\n{}\n\n{}", words().wrong, folder.display(), words().lost),
                 },
-                None => ENGLISH.lost.to_string(),
+                None => words().lost.to_string(),
             },
-            Err(DialogError::Canceled) => ENGLISH.lost.to_string(),
-            Err(_) => return Err(ENGLISH.by_hand.into()),
+            Err(DialogError::Canceled) => words().lost.to_string(),
+            Err(_) => return Err(words().by_hand.into()),
         };
     }
 }
@@ -58,10 +58,11 @@ fn ask() -> Result<Option<PathBuf>, Box<dyn Error>> {
 fn start() -> Result<(), Box<dyn Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let shelf = Shelf::home();
+    level::langue(shelf.as_ref()).speak();
     let data = shelf.as_ref().map(Shelf::place);
     let content = if args.first().is_some_and(|a| !a.starts_with("--")) {
         let told = PathBuf::from(args.remove(0));
-        install::within(&told).ok_or_else(|| format!("{}\n{}", ENGLISH.wrong, told.display()))?
+        install::within(&told).ok_or_else(|| format!("{}\n{}", words().wrong, told.display()))?
     } else if let Some(content) = install::search(data) {
         content
     } else if let Some(content) = ask()? {

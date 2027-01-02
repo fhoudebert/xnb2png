@@ -7,6 +7,8 @@ use crate::character::find;
 use crate::chatter::{Gaze, Line};
 use crate::errands::{Errand, Follow};
 use crate::feuds::{Crime, Feud};
+use crate::keys::Verb;
+use crate::langue::phrase;
 use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -171,6 +173,8 @@ pub enum Deed {
     /// Cet objet aussi.
     Yield(&'static str),
     Say(String),
+    /// Un conseil, avec la touche de cette action.
+    Teach(&'static str, Verb),
     /// PlaySound, et PlayCharacterSound.
     Ring(String),
     /// TriggeredMusic, et si elle attend le joueur quand il part ; None : celle du lieu revient.
@@ -658,12 +662,12 @@ impl Story {
         }
         // TriggerObjectives : deux conseils écrits en dur, avec la touche du portage.
         let advice = match word {
-            "CraftNow" => "Press C to craft useful items.",
-            "MapTutorial" if !self.local.contains(word) => "Press N to view objectives",
-            "craft-bombs" => "Craft Greek Fire to break open cracked wall",
+            "CraftNow" => Deed::Teach("Press {} to craft useful items.", Verb::Craft),
+            "MapTutorial" if !self.local.contains(word) => Deed::Teach("Press {} to view objectives", Verb::Journal),
+            "craft-bombs" => Deed::Say("Craft Greek Fire to break open cracked wall".to_string()),
             _ => return,
         };
-        self.deeds.push(Deed::Say(advice.to_string()));
+        self.deeds.push(advice);
     }
 
     /// TriggerObjectives : ce mot accomplit-il un objectif, ou en donne-t-il un nouveau ?
@@ -679,7 +683,7 @@ impl Story {
                 }
                 if o.off == word && saga.done.insert(o.id) {
                     if !(pack.quiet || o.quiet || o.quiet_end) {
-                        self.deeds.push(Deed::Say(format!("Objective Complete - {}", o.description)));
+                        self.deeds.push(Deed::Say(phrase("Objective Complete - {}", &[&o.description])));
                     }
                     events.push(o.complete.clone());
                 }
@@ -699,8 +703,8 @@ impl Story {
         if !pack.quiet {
             let many = pack.objectives.len() > 1;
             let what = if many { pack.title.clone() } else { pack.objectives.first().map(|o| o.description.clone()) };
-            let head = if many { "New Objectives" } else { "New Objective" };
-            self.deeds.push(Deed::Say(what.map_or_else(|| head.to_string(), |w| format!("{head} - {w}"))));
+            let (head, full) = if many { ("New Objectives", "New Objectives - {}") } else { ("New Objective", "New Objective - {}") };
+            self.deeds.push(Deed::Say(what.map_or_else(|| head.to_string(), |w| phrase(full, &[&w]))));
         }
     }
 
