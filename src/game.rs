@@ -1,6 +1,6 @@
 //! Le joueur en mouvement : CFunc.Movement (course, marche, saut) sur la physique portée.
 use crate::actors::{self, Fixed, Hero, Limb, Npc, Outline};
-use crate::beasts::Beast;
+use crate::beasts::{Beast, Order};
 use crate::character::Traits;
 use crate::combat::{self, Blow, Fighter, Guard, Outcome, Stance, Target, Wants};
 use crate::equipment::Equipment;
@@ -78,6 +78,16 @@ struct Guise<'a> {
     next_jump: f32,
 }
 
+/// Le joueur en selle.
+struct Ride {
+    /// Rang de la monture dans la foule.
+    who: usize,
+    order: Order,
+    /// Temps qu'il reste pour se mettre en selle, ou pour en descendre.
+    up: f32,
+    down: Option<f32>,
+}
+
 /// Vitesse au-delà de laquelle un choc ne pousse plus le joueur.
 const FLUNG: f32 = 30.0;
 /// ForceMultiply_Jump de deer_player.
@@ -85,6 +95,7 @@ const BOUND: f32 = 7.0;
 
 pub struct Play<'a> {
     guise: Option<Guise<'a>>,
+    ride: Option<Ride>,
     /// Eaux du niveau ; s'il nage, jusqu'à quand il en a l'air, et s'il vient d'y entrer.
     pub pools: Vec<Pool>,
     swimming: bool,
@@ -163,6 +174,7 @@ impl<'a> Play<'a> {
             dry_at: 0.0,
             splashed: false,
             guise: None,
+            ride: None,
             body,
             animation,
             size: s.size,
@@ -440,6 +452,80 @@ impl<'a> Play<'a> {
         self.guise = Some(guise);
     }
 
+    /// AIInteract : il se met en selle.
+    pub fn mount(&mut self, who: usize) {
+        if self.fighter.alive() && self.guise.is_none() && self.ride.is_none() {
+            self.ride = Some(Ride { who, order: Order { left: self.facing_left, ..Order::default() }, up: self.length("riding-mount"), down: None });
+            (self.wall, self.body.crouched) = (0.0, false);
+        }
+    }
+
+    /// Il descend, si la monture ne va pas trop vite.
+    pub fn dismount(&mut self) {
+        let down = self.length("riding-dismount");
+        if let Some(ride) = self.ride.as_mut().filter(|r| r.up <= 0.0 && r.down.is_none()) {
+            if self.body.velocity.0.abs() <= 10.0 {
+                ride.down = Some(down);
+            }
+        }
+    }
+
+    pub fn steed(&self) -> Option<usize> {
+        self.ride.as_ref().map(|r| r.who)
+    }
+
+    /// Ce qu'il demande à cette monture, une fois en selle.
+    pub fn order(&self, who: usize) -> Option<Order> {
+        let ride = self.ride.as_ref().filter(|r| r.who == who)?;
+        let free = ride.up <= 0.0 && ride.down.is_none() && self.fighter.alive();
+        Some(if free { ride.order } else { Order { left: ride.order.left, ..Order::default() } })
+    }
+
+    /// Où la selle le porte, à quelle vitesse, et le côté où nage la monture ; None : elle n'est plus.
+    pub fn sit(&mut self, seat: Option<(Vec2, Vec2, Option<bool>)>) {
+        let Some((at, speed, left)) = seat else {
+            self.ride = None;
+            return;
+        };
+        let Some(ride) = &self.ride else { return };
+        // En se hissant, il rejoint la selle peu à peu.
+        let u = if ride.up > 0.0 { 0.1 } else { 1.0 };
+        let p = self.body.position;
+        (self.body.position, self.body.velocity) = ((p.0 + (at.0 - p.0) * u, p.1 + (at.1 - p.1) * u), speed);
+        self.facing_left = left.unwrap_or(self.facing_left);
+    }
+
+    /// Un pas en selle : les jambes guident, les bras se battent.
+    fn canter(&mut self, solids: &[Solid], mut input: Input) {
+        let way = f32::from(u8::from(input.right)) - f32::from(u8::from(input.left));
+        let lift = f32::from(u8::from(input.down)) - f32::from(u8::from(input.up || input.jump_held));
+        self.target = input.target.filter(|t| (t.0 - self.body.position.0).abs() > 0.3);
+        if let Some(target) = self.target {
+            self.facing_left = target.0 < self.body.position.0;
+        } else if way != 0.0 {
+            self.facing_left = way < 0.0;
+        }
+        let Some(ride) = &mut self.ride else { return };
+        let drop = input.down && (input.jump || input.jump_held);
+        ride.order = Order { way, lift, walk: input.walk, jump: input.jump, jump_held: input.jump_held, drop, left: self.facing_left };
+        ride.up -= STEP;
+        ride.down = ride.down.map(|t| t - STEP);
+        let (up, down) = (ride.up > 0.0, ride.down);
+        if down.is_some_and(|t| t <= 0.0) {
+            self.ride = None;
+        }
+        // Les chocs ne le désarçonnent pas ; on ne pose pas de piège à cheval.
+        self.push = (0.0, 0.0);
+        input.attack &= self.gear.places.is_none();
+        (self.on_ground, self.was_on_ground, self.last_ground, self.wall, self.swimming) = (true, true, self.time, 0.0, false);
+        let pose = if up { "riding-mount" } else if down.is_some() { "riding-dismount" } else { "riding" };
+        if let Some(pose) = self.hero.animation(pose) {
+            self.animation.transition_to(pose, 0.1);
+        }
+        self.pace = 1.0;
+        self.upper_body(solids, input);
+    }
+
     /// Un pas de 1/60 s.
     pub fn update(&mut self, solids: &[Solid], input: Input) {
         self.time += STEP;
@@ -452,6 +538,10 @@ impl<'a> Play<'a> {
         if let Some(time) = self.rising {
             return self.ascend(time);
         }
+        if self.ride.is_some() && self.fighter.alive() {
+            return self.canter(solids, input);
+        }
+        self.ride = None;
         self.pose = self.pose.map(|(name, left)| (name, left - STEP)).filter(|p| p.1 > 0.0);
         if self.pose.is_some() {
             input = Input::default();
@@ -640,7 +730,8 @@ impl<'a> Play<'a> {
         self.using = pressed && self.gear.tool;
         // Angle du regard, depuis les épaules.
         let look = self.target.map(|(x, y)| (self.body.position.1 - self.size.1 * 0.2 - y).atan2((x - self.body.position.0).abs()));
-        let ranged = self.gear.arms.ranged;
+        // Poussière d'os comprise : elle se lance aussi (ForceThrow).
+        let ranged = self.gear.arms.ranged || self.gear.missile.as_ref().is_some_and(|(a, _)| a.spawns.is_some() && a.trap.is_none());
         let wants = Wants {
             // Un arc ou une bombe ne frappent pas : attaquer, c'est tirer.
             attack: pressed && !ranged && !self.gear.tool && !places,

@@ -135,7 +135,20 @@ Oiseaux et petites bêtes éclatent, chiens et cerfs s’effondrent ; tous lâch
 articulé. Le loup géant et la chimère attendent leur tour dans l’histoire ; ils
 n’ont que leurs crocs, sans souffle ni replis en cours de combat, et la chimère s’égare parfois d’un étage à l’autre.
 Poissons et hippocampes ne quittent pas l’eau ; le barracuda n’attaque que qui s’y trouve.
-Absents : hippocampes et chevaux à monter pour le joueur, proies que les loups chassent, sons.
+Absents : proies que les loups chassent, sons.
+
+## Montures
+E près d’un cheval libre ou d’un hippocampe lent le fait monter en selle, E à nouveau (presque à l’arrêt) l’en fait descendre.
+Gauche et Droite le mènent, du petit galop au galop ; Espace le fait sauter ; en visant derrière soi il recule au pas. Un
+hippocampe nage aussi vers le haut et le bas. On frappe et on tire en selle, mais on n’y pose pas de piège, et la mort de la monture
+met le cavalier à pied. La caméra regarde plus loin devant. Écart : les coups reçus ne désarçonnent pas.
+À essayer : `level <Content> Sea-HorseIsland --play --at 289,-216`.
+
+## Compagnons
+La poussière d’os (`Weapons/rare-summon-avenger`) se lance (touche 3, puis J) et un guerrier paraît où elle tombe ;
+`rare-summon-wolf` appelle un loup, `rare-summon-hawk` trois faucons. Ils suivent le joueur et attaquent qui le menace, à moins
+de 60 unités de lui. On n’en lance plus dès qu’on a quatre compagnons, sentinelles comprises. Ils restent dans le niveau et dans les parties
+enregistrées. Écarts : ils ne passent pas les portes de niveau ; ils épargnent qui ne se bat pas.
 
 ## Histoire : déclencheurs et objectifs
 src/story.rs reprend les déclencheurs d’Engine.cs : des mots retenus pour le niveau (LevelTriggers) ou toute la partie
@@ -146,7 +159,7 @@ portes, vases brisés, mort d’un personnage ou de toute sa troupe, et dialogue
 Les objectifs de Settings/Objectives.xml s’affichent quand on les reçoit ou les accomplit ; le carnet (N) les garde, avec
 les billets ramassés. Exemple : le billet de Forest-hunterhouse fait paraître les trois bêtes légendaires dans Forest ;
 la nymphe de Forest y appelle le loup géant.
-Absents : la plupart des scénarios écrits en C# pour un niveau (Athena.cs, Zeus.cs...) et donc la suite de quêtes qui en
+Absents : la plupart des scénarios écrits en C# pour un niveau (Zeus.cs...) et donc la suite de quêtes qui en
 dépendent, zones de caméra et de musique. Un garde qu’une
 zone d’alarme fait réagir est aussitôt hostile. On tire un levier sans attendre.
 
@@ -227,6 +240,14 @@ trident, sons de la mer, pouvoir du symbole (roulade en l’air).
 `Sea-Temple --play --at 294,-84`, `Sea-Quake --play --at 356,-806`, `Sea-HorseIsland --play --at 160,-190`,
 `Sea-B2-island --play --at 440,-590`.
 
+## Scénario d’Athéna
+src/bin/level/athena.rs reprend Athena.cs. La déesse parle, franchit trois portes qui se scellent derrière elle, et les roues du
+labyrinthe se mettent à tourner. Chaque porte demande une clé d’Athena-deception. Dans Athena-warfare, la première porte ne
+s’ouvre qu’avec un guerrier à ses côtés ; au bout, Athéna offre son égide et le joueur monte à l’Acropole.
+Écart : ses portes retombent sans attendre. Absents : sons.
+À essayer : `level <Content> Athena --play --at 361,-360`, `Athena-deception --play --at 342,-294`,
+`Athena-warfare --play --at 160,-100 --item Weapons/rare-summon-avenger`, `Athena-warfare --play --at 905,-320`.
+
 ## Géants, statues et objets à porter
 Géants et cyclopes (Kind::Giant) ont leurs animations, et frappent le sol. Ils paraissent aussi dans Acropolis-House7, Agora-gate,
 Athena-warfare, Zeus-hub et village-act2. BoneTextureScale est respecté : dieux, lions et statues ont maintenant les bonnes proportions.
@@ -288,7 +309,7 @@ Les événements qui demandent une sauvegarde l’obtiennent, une fois le combat
 Absents : menu des parties, vignettes.
 
 ## Reste à faire
-Chevaux à monter pour le joueur, reste de l’IA de combat, éclats des objets cassés, cordes, autres scénarios de niveau, brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Reste de l’IA de combat, éclats des objets cassés, cordes, autres scénarios de niveau, brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,

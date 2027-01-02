@@ -149,6 +149,10 @@ fn animations(content: &Path, kind: Kind, names: &[&'static str]) -> (Vec<&'stat
     let folder = kind.folder(content);
     let load = |n: &str| {
         let mut a = anim::read(&fs::read(find(folder.as_deref()?, &format!("{n}.xnb"))?).ok()?).ok()?;
+        // « default\torso » : la nage de l'hippocampe garde le dossier d'où venaient ses images.
+        for t in &mut a.textures {
+            t.name = t.name.rsplit('\\').next().unwrap_or_default().to_string();
+        }
         a.offset_hips(kind.hips());
         Some(a)
     };
@@ -226,6 +230,13 @@ fn look(content: &Path, assets: &Human, kits: &Kits, actor: &Placed, colors_xml:
         .unwrap_or_default();
     let [r, g, b] = player_color(colors_xml, &sheet.color).map_or(ART_GREEN, |c| c.map(|v| f32::from(v) / 255.0));
     // Ce que donne le niveau passe d'abord ; les tirages aussi dépendent de l'identifiant.
+    let mut sheet = sheet;
+    if sheet.follows_owner {
+        // ActionsFromOwner : il suit et se bat selon la fiche du joueur.
+        if let Some(Ok(owner)) = characters.as_deref().map(|dir| character::load(dir, "Player")) {
+            (sheet.part.feuds, sheet.part.follows) = (owner.part.feuds, owner.part.follows);
+        }
+    }
     let drawn = sheet.choices.iter().enumerate().map(|(i, list)| list[dotnet_random(actor.id.wrapping_add(i as i32 + 1), list.len())].clone());
     let hands = sheet.hands.filter(|_| kind != Kind::Human);
     let mut traits = sheet.traits;
@@ -358,8 +369,8 @@ pub fn limbs<'a>(assets: &Human, look: &Look, stance: &Stance<'a>, position: (f3
     scene::compose(&stance.main, stance.blend.as_ref()).into_iter().filter_map(place).collect()
 }
 
-/// CharactersSpawnOnRemove du piège « Sentry ».
-const SUMMONED: &str = "spawned/sentry_friend";
+/// Ceux qu'invoque le joueur (CharactersSpawnOnRemove), et combien en garder en réserve de chaque sorte.
+const SUMMONED: [(&str, usize); 4] = [("spawned/sentry_friend", sentry::MOST), ("spawned/soldier_friend", 4), ("spawned/wolf_friend", 4), ("spawned/hawk_friend", 6)];
 
 /// Animations du joueur et des personnages ; celles qui manquent sont ignorées.
 const ANIMATIONS: &[&str] = &[
@@ -379,7 +390,7 @@ const ANIMATIONS: &[&str] = &[
     "torso-meleedown-charge", "torso-meleedown-release", "torso-meleedown-charge-hands", "torso-meleedown-release-hands",
     "divine_rise", "divine_inair", "prone-front-kneel", "prone-front-recover-b", "thetis_rise",
     "swimming-idle", "swimming-forward", "swimming-back",
-    "flying-idle", "flying-forward", "flying-backward", "riding", "special-groundpound", "special-lunge", "torso-carry-pot", "divine_goddeath",
+    "flying-idle", "flying-forward", "flying-backward", "riding", "riding-mount", "riding-dismount", "special-groundpound", "special-lunge", "torso-carry-pot", "divine_goddeath",
     "prone-back-inair", "prone-back-recover", "idle-daphne", "daphne-awake", "item-lyre",
     "statue_pose01", "statue_pose02", "statue_pose03", "statue_pose04", "statue_pose05", "statue_pose06", "statue_pose07", "statue_pose08", "statue_pose09",
 ];
@@ -483,7 +494,7 @@ impl Npc {
 
     /// Posée par le joueur : elle n'est pas une entité du niveau.
     pub fn summoned(&self) -> bool {
-        self.spawn.id < 0 && self.look.kind == Kind::Sentry
+        self.spawn.id < 0 && self.spawn.class.starts_with("spawned/")
     }
 
     /// Animation de repos selon la posture, dans l'ordre de préférence.
@@ -605,12 +616,13 @@ pub fn humans(
     // Les animaux ne chargent leurs images que s'ils sont là.
     let classes: HashSet<&str> = placed.iter().map(|p| p.class.as_str()).collect();
     let sheets = find(content, "Characters").into_iter().flat_map(|dir| classes.iter().filter_map(|c| character::load(&dir, c).ok()).collect::<Vec<_>>());
-    let mut kinds: Vec<Kind> = vec![Kind::Sentry];
-    kinds.extend(sheets.filter_map(|s| Kind::read(&s.kind)).filter(|k| k.beast() || *k == Kind::Giant).collect::<HashSet<_>>());
+    let mut kinds: HashSet<Kind> = [Kind::Sentry, Kind::Dog, Kind::Bird].into();
+    kinds.extend(sheets.filter_map(|s| Kind::read(&s.kind)).filter(|k| k.beast() || *k == Kind::Giant));
     let kits: Kits = kinds.into_iter().filter_map(|k| Some((k, Kit::load(content, k, textures)?))).collect();
-    // Quatre sentinelles en réserve, pour celles que posera le joueur.
-    placed.extend((1..=sentry::MOST as i32).filter(|_| kits.contains_key(&Kind::Sentry)).map(|i| Placed {
-        class: SUMMONED.to_string(), id: -i, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (4.0, 6.0), rotation: 0.0, items: vec![], respawn: false, mood: String::new(), tag: None, disabled: false, own: String::new(), pool: None,
+    // Compagnons en réserve, pour ceux qu'invoquera le joueur.
+    let reserve = SUMMONED.iter().enumerate().flat_map(|(k, (class, n))| (1..=*n as i32).map(move |i| (*class, -(k as i32 * 10 + i))));
+    placed.extend(reserve.map(|(class, id)| Placed {
+        class: class.to_string(), id, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: if class.contains("sentry") { (4.0, 6.0) } else { (0.0, 0.0) }, rotation: 0.0, items: vec![], respawn: false, mood: String::new(), tag: None, disabled: false, own: String::new(), pool: None,
     }));
     let mut npcs = Vec::new();
     for mut spawn in placed {
@@ -645,7 +657,7 @@ pub fn humans(
                     }
                 }
                 let (mut traits, part) = (look.traits.clone(), look.part.clone());
-                let (pool, summoned) = (spawn.pool.clone(), spawn.id < 0 && spawn.class == SUMMONED);
+                let (pool, summoned) = (spawn.pool.clone(), spawn.id < 0 && spawn.class.starts_with("spawned/"));
                 let dormant = summoned || pool.is_some();
                 if spawn.size.1 == 0.0 {
                     // CharacterClassProperties : taille de chaque sorte, à l'échelle de la fiche.
@@ -674,8 +686,9 @@ pub fn humans(
                     (traits.keeps_weapon, traits.no_head_bonus) = (true, true);
                 }
                 if summoned {
-                    // Compagne du joueur.
+                    // Compagnon du joueur : il se bat de lui-même.
                     traits.team = 1;
+                    (traits.wild.hunts, traits.wild.timid) = (true, false);
                 }
                 let mut spares = Vec::new();
                 if spawn.class.ends_with("\\artemis") {

@@ -43,7 +43,7 @@ use xnb2png::physics::{Vec2, STEP};
 use xnb2png::save::{Keep, Save, Shelf};
 use xnb2png::scene::{Mode, Vertex};
 use xnb2png::sentry;
-use xnb2png::shots::{Launch, Owner, Shots, Trap};
+use xnb2png::shots::{Launch, Owner, Shots};
 use xnb2png::skin::Skin;
 use xnb2png::story::{Cue, Deed, Saga, Story, Talk};
 use xnb2png::trade::{self, Line, Catalog, Desk, Offer, Panel};
@@ -63,6 +63,8 @@ const POTIONS: [Potion; 3] = [Potion::Power, Potion::Dexterity, Potion::Ward];
 mod apollo;
 #[path = "level/ares.rs"]
 mod ares;
+#[path = "level/athena.rs"]
+mod athena;
 #[path = "level/forest.rs"]
 mod forest;
 #[path = "level/hades.rs"]
@@ -144,6 +146,8 @@ struct Scene {
     dialogs: Option<PathBuf>,
     /// Où regarde la caméra pendant un dialogue (pixels), et combien elle s'y attarde, de 0 à 1.
     gaze: ((f32, f32), f32),
+    /// À cheval, la caméra regarde devant (LookAround), en pixels.
+    lead: (f32, f32),
     /// Le joueur est entré : les événements du niveau ont commencé.
     entered: bool,
     /// Story::turn la dernière fois que le niveau et ses habitants en ont tenu compte.
@@ -181,6 +185,8 @@ struct Scene {
     war: ares::War,
     /// Celui de la mer.
     tide: sea::Tide,
+    /// Celui d'Athéna.
+    maze: athena::Maze,
     /// L'inventaire a changé : il faut se rééquiper.
     redress: bool,
     /// Depuis quand l'eau empoisonnée le tient, et quand elle blessera de nouveau.
@@ -272,7 +278,7 @@ impl Scene {
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
         let tide = if level.compass.is_some() { sea::charts(content, name, keep, &mut level.textures) } else { Default::default() };
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -492,6 +498,8 @@ impl Scene {
             self.stage_apollo(&name, play, crowd.as_deref_mut(), keep);
         } else if name.starts_with("sea-") {
             self.stage_sea(&name, play, crowd.as_deref_mut(), keep);
+        } else if name.starts_with("athena") {
+            self.stage_athena(&name, play, crowd.as_deref_mut(), keep);
         } else if name.starts_with("ares") {
             self.stage_ares(&name, play, crowd.as_deref_mut(), keep);
         }
@@ -509,7 +517,6 @@ impl Scene {
                 self.story.add(&mut keep.saga, "HeraVisible");
             }
         }
-        let crowd = crowd.as_deref();
         let known = |word: &str| self.story.holds(&keep.saga, None, word);
         let level = &mut self.level;
         match name.as_str() {
@@ -529,23 +536,6 @@ impl Scene {
             "ares" if known("DiomedesDead") => {
                 let sealed = !known("Ares-Dead");
                 level.rigs.iter_mut().filter(|r| r.motion == Motion::Lift && r.tag.as_deref() != Some("5")).for_each(|r| r.sealed = sealed);
-            }
-            "athena-deception" => {
-                if play.grounded() {
-                    self.haven = level.haven(play.body.position);
-                }
-                if let Some(safe) = self.haven.or_else(|| level.haven(play.body.position)).filter(|_| play.body.position.1 > -110.0) {
-                    (play.body.position, play.body.velocity) = (safe, (0.0, 0.0));
-                }
-                // Une fois sa sentinelle brisée, la plateforme s'arrête et la porte cède.
-                for n in 1..=3 {
-                    if crowd.is_some_and(|c| c.fell(&format!("sen{n}c"))) {
-                        if let Some(rig) = level.rig_mut(&format!("senm{n}")).filter(|r| r.on) {
-                            rig.on = false;
-                            level.unseal(&format!("sen{n}"));
-                        }
-                    }
-                }
             }
             _ => {}
         }
@@ -870,7 +860,7 @@ impl Scene {
     /// Centre de la caméra, qui suit le joueur ou le dialogue.
     fn center(&self, (x, y): (f32, f32)) -> (f32, f32) {
         let (sx, sy) = self.tremor();
-        let (x, y) = (x + sx, y + sy);
+        let (x, y) = (x + sx + self.lead.0, y + sy + self.lead.1);
         let ((gx, gy), u) = self.gaze;
         let u = u * u * (3.0 - 2.0 * u);
         (x + (gx - x) * u, y + (gy - y) * u)
@@ -1143,6 +1133,9 @@ fn hint(scene: &Scene, crowd: Option<&Crowd>, position: (f32, f32), size: (f32, 
     if let Some((i, above)) = crowd.filter(|_| scene.talking.is_none()).and_then(|c| c.talker(units(position), holds)) {
         let text = if crowd.is_some_and(|c| c.sells(i)) { "E  Trade" } else { "E  Talk" };
         return Some((text.to_string(), above));
+    }
+    if let Some((_, above)) = crowd.and_then(|c| c.mountable(units(position), &level.solids)) {
+        return Some(("E  Ride".to_string(), above));
     }
     if let Some((_, above)) = crowd.and_then(|c| c.merchant(units(position))) {
         return Some(("E  Trade".to_string(), above));
@@ -1583,7 +1576,7 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         input = Input::default();
     }
     // ControlsFunc : quatre compagnons au plus.
-    if (input.attack || input.throw) && play.gear.missile.as_ref().is_some_and(|(a, _)| a.trap == Some(Trap::Kit)) {
+    if (input.attack || input.throw) && play.gear.missile.as_ref().is_some_and(|(a, _)| a.spawns.is_some()) {
         let full = crowd.as_ref().is_some_and(|c| c.followers() >= sentry::MOST);
         if full || scene.no_followers {
             scene.say(if full { "Max 4 spawned followers" } else { "Can't spawn here" });
@@ -1618,9 +1611,11 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         }
     }
     traps::strike(&mut scene.level.hazards, Some(play), crowd.as_deref_mut());
-    for at in std::mem::take(&mut scene.shots.kits) {
+    for (class, at) in std::mem::take(&mut scene.shots.kits) {
         if let Some(crowd) = crowd.as_deref_mut() {
-            crowd.deploy(at, play.facing_left(), &scene.level.solids);
+            if crowd.deploy(&class, at, play.facing_left(), &scene.level.solids) {
+                scene.particles.trigger("dust-spawn", at, None);
+            }
         }
     }
     let spilled = crowd.as_deref_mut().map_or_else(Vec::new, Crowd::fallen);
@@ -1635,6 +1630,8 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
     for gain in scene.loot.update(&scene.level.solids, alive.then(|| (play.body.position, play.size()))) {
         receive(play, keep, fades, gain);
     }
+    let v = if play.steed().is_some() { play.body.velocity } else { (0.0, 0.0) };
+    scene.lead = (scene.lead.0 * 0.8 + v.0 * 1.65, scene.lead.1 * 0.8 + v.1 * 1.65);
     scene.stage(play, crowd.as_deref_mut(), keep, input);
     scene.level.watch(Some(play.body.position));
     scene.level.animate(STEP);
@@ -1720,6 +1717,10 @@ fn interact(content: &Path, scene: &mut Scene, play: &mut Play, mut crowd: Optio
         reply(scene, Reply::Next);
         return Action::None;
     }
+    if play.steed().is_some() {
+        play.dismount();
+        return Action::None;
+    }
     let position = play.position();
     if let Some((i, _)) = scene.level.door_at(position, size) {
         let (id, lock) = (scene.level.doors[i].id, scene.level.doors[i].lock.clone());
@@ -1762,6 +1763,10 @@ fn interact(content: &Path, scene: &mut Scene, play: &mut Play, mut crowd: Optio
             scene.hear(&mut keep.saga, who, name, talk);
             return Action::None;
         }
+    }
+    if let Some((who, _)) = crowd.as_ref().and_then(|c| c.mountable(units(position), &scene.level.solids)) {
+        play.mount(who);
+        return Action::None;
     }
     if let Some((who, _)) = crowd.as_ref().and_then(|c| c.merchant(units(position))) {
         if crowd.as_ref().is_some_and(|c| c.calm(units(position))) {
@@ -2102,7 +2107,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
         let center = Some(camera.center);
         let mut speech = Vec::new();
         add_speech(&mut speech, &scene, crowd.as_ref(), &camera, screen);
-        let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep).filter(|_| scene.panel.is_none());
+        let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep).filter(|_| scene.panel.is_none() && play.steed().is_none());
         drop((play, crowd));
         scene.hero = hero;
         return Ok(Shot { scene, drawn, center, interface, hint, speech });
@@ -2343,7 +2348,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 click = false;
                 // Le joueur est au centre de l'écran.
-                let here = play.body.position;
+                let here = (play.body.position.0 + scene.lead.0 / level::UNIT, play.body.position.1 + scene.lead.1 / level::UNIT);
                 let toward = ((pointer.0 - screen.0 / 2.0) / view.zoom / level::UNIT, (pointer.1 - screen.1 / 2.0) / view.zoom / level::UNIT);
                 let target: Option<Vec2> = mouse.then_some((here.0 + toward.0, here.1 + toward.1));
                 let length = toward.0.hypot(toward.1).max(0.1);
@@ -2461,7 +2466,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             quads.extend(scene.particles.draw(view, screen));
             let mut top = over(&scene, view, screen);
             if let Some(play) = &play {
-                let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep).filter(|_| play.fighter.alive() && scene.panel.is_none());
+                let hint = hint(&scene, crowd.as_ref(), play.position(), size, &keep).filter(|_| play.fighter.alive() && scene.panel.is_none() && play.steed().is_none());
                 add_speech(&mut top, &scene, crowd.as_ref(), view, screen);
                 add_bubble(&mut top, &scene, hint, play.position().1 - size.1 / 2.0 * level::UNIT, view, screen);
                 top.extend(scene.interface(play, crowd.as_ref(), &keep, fades, view, screen));

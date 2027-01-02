@@ -1,7 +1,7 @@
 //! Personnages non joueurs : repos, combat contre le joueur, santé et mort.
 use crate::bones::Bones;
 use crate::water::{self, Pool};
-use crate::beasts::{footing, Beast, Jaws, Sense};
+use crate::beasts::{footing, Beast, Jaws, Order, Sense};
 use crate::actors::{self, Fixed, Hero, Kind as Nature, Limb, Npc};
 use crate::loot::{Dice, Spill};
 use crate::spawners::{Spawner, VIEW};
@@ -34,6 +34,8 @@ const RUN: f32 = 15.0;
 const WALK: f32 = 7.0;
 /// Il abandonne la poursuite au-delà (FocusLostDistance habituel).
 const LOST: f32 = 50.0;
+/// D'où l'on enfourche une monture.
+const REACH: f32 = 7.0;
 /// Un combat s'entend, et effraie, d'aussi loin.
 const NOISE: f32 = 25.0;
 /// CharacterCheckTime : on choisit sa cible de temps à autre, chacun à son tour.
@@ -171,6 +173,8 @@ pub struct Crowd<'a> {
     hostile: bool,
     paths: Rc<Graph>,
     pools: Vec<Pool>,
+    /// La monture du joueur.
+    steed: Option<usize>,
     /// Le joueur écoute quelqu'un : personne ne l'attaque.
     pub truce: bool,
     tick: usize,
@@ -192,10 +196,12 @@ impl<'a> Crowd<'a> {
                 foe.looted = true;
                 foe.absent = npc.pool.is_some();
                 foe.fighter.retire();
+            } else if npc.summoned() {
+                foe.enlist(npc);
             }
             foe
         });
-        Crowd { hero, npcs, foes: foes.collect(), hostile, paths, pools: vec![], truce: false, tick: 0, puffs: vec![], dirges: vec![], arrivals: vec![], quakes: vec![] }
+        Crowd { hero, npcs, foes: foes.collect(), hostile, paths, pools: vec![], steed: None, truce: false, tick: 0, puffs: vec![], dirges: vec![], arrivals: vec![], quakes: vec![] }
     }
 
     /// Avec les eaux du niveau.
@@ -208,6 +214,18 @@ impl<'a> Crowd<'a> {
     pub fn bathe(&mut self, pools: &[Pool]) {
         self.pools.clear();
         self.pools.extend_from_slice(pools);
+    }
+
+    /// Monture à portée de main, arrêtée ou au pas : son rang et le point au-dessus d'elle (pixels).
+    pub fn mountable(&self, at: Vec2, solids: &[Solid]) -> Option<(usize, (f32, f32))> {
+        let free = |i: &usize| {
+            let foe = &self.foes[*i];
+            let slow = foe.body.as_ref().is_none_or(|b| b.velocity.0.abs() <= 10.0);
+            self.npcs[*i].traits.ridable && foe.fighter.alive() && !foe.absent && !foe.hidden && slow && distance(foe.position, at) < REACH && !self.foes.iter().any(|f| f.mount == Some(*i) && f.fighter.alive()) && clear(solids, at, foe.position)
+        };
+        let i = (0..self.foes.len()).filter(free).min_by(|a, b| distance(self.foes[*a].position, at).total_cmp(&distance(self.foes[*b].position, at)))?;
+        let p = self.foes[i].position;
+        Some((i, (p.0 * UNIT, (p.1 - self.npcs[i].spawn.size.1 / 2.0) * UNIT)))
     }
 
     /// Ce que voit la sentinelle `i`. Ennemie : le joueur ou ses sentinelles ; alliée : ce qui
@@ -236,15 +254,29 @@ impl<'a> Crowd<'a> {
         self.foes.iter().zip(self.npcs).filter(|(f, n)| n.summoned() && f.fighter.alive()).count()
     }
 
-    /// Une sentinelle sort de son coffret, au sol sous `at`.
-    pub fn deploy(&mut self, at: Vec2, facing_left: bool, solids: &[Solid]) -> bool {
-        let Some(i) = self.npcs.iter().zip(&self.foes).position(|(n, f)| n.summoned() && !f.fighter.alive() && f.gone()) else { return false };
-        let npc = &self.npcs[i];
-        let floor = support(solids, at.0, at.1 - 1.0, at.1 + 20.0).unwrap_or(at.1);
-        self.foes[i] = Foe { position: (at.0, floor - npc.spawn.size.1 / 2.0), facing_left, ..Foe::new(self.hero, npc, i) };
-        // Une visite précédente a pu l'abîmer ; celle-ci est neuve.
-        self.foes[i].fighter.health = npc.traits.health;
-        true
+    /// Un compagnon paraît, au sol sous `at` : sentinelle sortie de son coffret, guerrier, loup ou faucons.
+    pub fn deploy(&mut self, class: &str, at: Vec2, facing_left: bool, solids: &[Solid]) -> bool {
+        // CharacterSpawnOnRemoveCount.
+        let mut left = if class.contains("hawk") { 3 } else { 1 };
+        let mut came = false;
+        for i in 0..self.npcs.len() {
+            let (npc, foe) = (&self.npcs[i], &self.foes[i]);
+            if left == 0 {
+                break;
+            }
+            if !npc.summoned() || npc.spawn.class != class || foe.fighter.alive() || !foe.gone() {
+                continue;
+            }
+            let x = at.0 + (left - 1) as f32 * 2.5;
+            let x = if clear(solids, (at.0, at.1 - 2.0), (x, at.1 - 2.0)) { x } else { at.0 };
+            let floor = support(solids, x, at.1 - 3.0, at.1 + 20.0).unwrap_or(at.1);
+            self.foes[i] = Foe { position: (x, floor - npc.spawn.size.1 / 2.0 - 0.05), facing_left, ..Foe::new(self.hero, npc, i) };
+            self.foes[i].enlist(npc);
+            // Une visite précédente a pu l'abîmer ; celui-ci est neuf.
+            self.foes[i].fighter.health = npc.traits.health;
+            (left, came) = (left - 1, true);
+        }
+        came
     }
 
     /// Fait paraître ceux que réclament les lieux d'apparition, et rentrer ceux qu'on a semés.
@@ -304,8 +336,16 @@ impl<'a> Crowd<'a> {
                 if let (Some(beast), true) = (&mut foe.beast, npc.look.kind.swims()) {
                     beast.deep = water::depth(&self.pools, foe.position, npc.spawn.size.1).map(|d| d.0).filter(|d| *d > 0.0);
                 }
+                let hero = play.as_ref().filter(|p| p.fighter.alive()).map(|p| p.body.position);
+                if let (Some(beast), Some(hero), true) = (&mut foe.beast, hero, npc.summoned()) {
+                    // Sans proie, il revient près du joueur.
+                    let way = beast.goal.filter(|g| distance(*g, hero) < 6.0).unwrap_or(hero);
+                    beast.goal = Some(way).filter(|_| prey.is_none() && distance(hero, foe.position) > 9.0);
+                }
+                let sense = sense.map(|s| Sense { alive: s.alive && !npc.summoned(), ..s });
                 let sense = sense.map(|s| Sense { alive: s.alive && (!npc.traits.aquatic || wet || npc.look.kind == Nature::Hippocamp), ..s });
-                foe.prowl(npc, self.hero, sense.as_ref(), prey, &self.paths, solids);
+                let order = play.as_ref().and_then(|p| p.order(i));
+                foe.prowl(npc, self.hero, sense.as_ref(), prey, order, &self.paths, solids);
                 // BuoyancyController : chiens, cerfs et petites bêtes se noient.
                 let drowned = foe.body.is_some() && foe.fighter.alive() && npc.look.kind != Nature::Bird && !npc.look.kind.swims() && !npc.traits.dry;
                 if drowned && water::depth(&self.pools, foe.position, npc.spawn.size.1).is_some_and(|d| d.0 > 0.0) {
@@ -354,9 +394,16 @@ impl<'a> Crowd<'a> {
             self.brawl();
         }
         let Some(play) = play else { return };
+        self.steed = play.steed();
+        if let Some(i) = self.steed {
+            let (seat, left) = self.saddle(i);
+            let speed = self.foes[i].body.as_ref().map_or((0.0, 0.0), |b| b.velocity);
+            let swims = self.npcs[i].look.kind.swims();
+            play.sit((self.foes[i].fighter.alive() && !self.foes[i].absent).then_some((seat, speed, swims.then_some(left))));
+        }
         let player_limbs = play.limbs();
         for (i, (foe, npc)) in self.foes.iter_mut().zip(self.npcs).enumerate() {
-            if npc.traits.team == play.team() || foe.gone() || truce || foe.stone.is_some() {
+            if npc.traits.team == play.team() || Some(i) == self.steed || foe.gone() || truce || foe.stone.is_some() {
                 continue;
             }
             let limbs = foe.limbs(npc, self.hero);
@@ -416,6 +463,11 @@ impl<'a> Crowd<'a> {
             let prey = (!foe.gear.arms.hands || foe.beast.is_some()).then(|| {
                 let seen = others().filter_map(|(j, (f, n))| {
                     let far = distance(f.position, foe.position);
+                    // Un compagnon laisse en paix qui ne menace personne.
+                    let fierce = f.angry || f.prey.is_some() || f.turret.is_some() || f.traits.attacks_within.is_some() || f.beast.as_ref().is_some_and(Beast::hunting);
+                    if npc.summoned() && (!fierce || distance(f.position, hero) > 60.0) {
+                        return None;
+                    }
                     let rule = open.iter().rev().copied().find(|r| {
                         let rule = &npc.part.feuds[*r];
                         rule.mood == Mood::Fight
@@ -736,7 +788,8 @@ impl<'a> Crowd<'a> {
     /// Où s'assied le cavalier de `i`.
     fn saddle(&self, i: usize) -> (Vec2, bool) {
         let (foe, npc) = (&self.foes[i], &self.npcs[i]);
-        let back = foe.limbs(npc, self.hero).iter().find(|l| l.name == "bicep").map_or(foe.position, |l| l.center);
+        let seat = if npc.look.kind == Nature::Hippocamp { "tail01" } else { "bicep" };
+        let back = foe.limbs(npc, self.hero).iter().find(|l| l.name == seat).map_or(foe.position, |l| l.center);
         let drift = foe.body.as_ref().map_or((0.0, 0.0), |b| b.velocity);
         let way = if foe.facing_left { 2.5 } else { -2.5 };
         ((back.0 + way + drift.0 * STEP, back.1 - 0.75 + drift.1 * STEP), foe.facing_left)
@@ -1130,7 +1183,7 @@ impl<'a> Crowd<'a> {
         let mut best: Option<(usize, f32, bool)> = None;
         for (i, (foe, npc)) in self.foes.iter().zip(self.npcs).enumerate() {
             let near = (foe.position.0 - from.0).abs() < 15.0 && (foe.position.1 - from.1).abs() < 15.0;
-            if !near || !foe.fighter.alive() || Some(npc.traits.team) == team || owner == Owner::Foe(i) || foe.spared || foe.stone.is_some() || foe.traits.untouchable {
+            if !near || !foe.fighter.alive() || Some(npc.traits.team) == team || owner == Owner::Foe(i) || (owner == Owner::Player && Some(i) == self.steed) || foe.spared || foe.stone.is_some() || foe.traits.untouchable {
                 continue;
             }
             let limbs = foe.limbs(npc, self.hero);
@@ -1384,7 +1437,7 @@ impl<'a> Foe<'a> {
     }
 
     /// Un pas d'animal. `sense` : ce qu'il perçoit du joueur, s'il y en a un.
-    fn prowl(&mut self, npc: &Npc, hero: &'a Hero, sense: Option<&Sense>, prey: Option<(Rival, f32)>, paths: &Graph, solids: &[Solid]) {
+    fn prowl(&mut self, npc: &Npc, hero: &'a Hero, sense: Option<&Sense>, prey: Option<(Rival, f32)>, order: Option<Order>, paths: &Graph, solids: &[Solid]) {
         let Some(mut beast) = self.beast.take() else { return };
         if !self.gone() && !beast.asleep(self.position, sense) {
             self.wake(npc);
@@ -1396,7 +1449,7 @@ impl<'a> Foe<'a> {
             if let Some(body) = &mut self.body {
                 if self.fighter.alive() {
                     beast.hobbled = self.fighter.snared();
-                    self.ground = beast.live(body, self.ground, &mut self.facing_left, sight, sense, paths, solids, moves);
+                    self.ground = if let Some(order) = order { beast.steer(body, self.ground, &mut self.facing_left, order, solids, moves) } else { beast.live(body, self.ground, &mut self.facing_left, sight, sense, paths, solids, moves) };
                 } else {
                     body.friction = 4.0;
                     self.ground = footing(&body.step(solids, STEP));
@@ -1601,6 +1654,17 @@ impl<'a> Foe<'a> {
     }
 
     /// Il quitte la scène : ni mort, ni butin.
+    /// Il sert le joueur : ses règles ne dépendent d'aucun mot.
+    fn enlist(&mut self, npc: &Npc) {
+        if npc.look.kind == Nature::Sentry {
+            return;
+        }
+        self.leash = npc.part.follows.first().cloned();
+        self.feuds = (0..npc.part.feuds.len()).collect();
+        (self.up, self.stays) = (true, true);
+        self.wake(npc);
+    }
+
     fn dismiss(&mut self) {
         (self.absent, self.looted) = (true, true);
         self.fighter.retire();
@@ -1682,7 +1746,11 @@ impl<'a> Foe<'a> {
             if throw {
                 self.next_attack = self.fighter.time + 3.0 + (index % 4) as f32 * 0.4;
             }
-            return Wants { throw, aim: Some(ammo.aim(self.position, to)), hold: self.fighter.charge < 1.0, ..Wants::default() };
+            let shot = Wants { throw, aim: Some(ammo.aim(self.position, to)), hold: self.fighter.charge < 1.0, ..Wants::default() };
+            // Un compagnon s'approche entre deux lancers.
+            if throw || !npc.summoned() || self.fighter.busy() {
+                return shot;
+            }
         }
         // Un géant a les bras à hauteur d'un pont de navire.
         let tall = npc.spawn.size.1 * 0.75;
@@ -1711,7 +1779,7 @@ impl<'a> Foe<'a> {
         }
         // Human.cs : il pare quand l'autre charge ou frappe.
         let shield = near && self.gear.guard.is_some() && rival.threat;
-        let attack = near && !shield && self.next_attack < self.fighter.time;
+        let attack = near && !shield && !arms.ranged && self.next_attack < self.fighter.time;
         if attack {
             // Un rythme propre à chacun, sans hasard.
             self.next_attack = self.fighter.time + 1.4 + (index % 4) as f32 * 0.25;

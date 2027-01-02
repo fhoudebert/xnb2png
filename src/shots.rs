@@ -42,6 +42,8 @@ pub struct Ammo {
     pub number: usize,
     explosion: Option<Explosion>,
     on_impact: bool,
+    /// CharactersSpawnOnRemove : qui paraît où il disparaît.
+    pub spawns: Option<String>,
     /// RemoveAfterHitTime d'un trait explosif : il saute ce temps après s'être planté.
     after_hit: Option<f32>,
     pub trap: Option<Trap>,
@@ -140,6 +142,7 @@ impl Ammo {
             explosion: explodes.then(|| Explosion { size, damage: n("ExplodeDamage", 0.0), force: n("ExplodeForce", 15.0), fire: class.flag("FireHit"), spares: class.flag("ExplosionIgnoreTeam"), boats: false, fuse }),
             on_impact,
             after_hit,
+            spawns: class.text("CharactersSpawnOnRemove.string").map(|c| c.trim().replace('\\', "/")),
             trap,
             closed: None,
             height: h,
@@ -269,7 +272,7 @@ pub struct Shots {
     /// Effets demandés pendant le dernier pas.
     pub cues: Vec<Cue>,
     /// Où poser une sentinelle du joueur.
-    pub kits: Vec<Vec2>,
+    pub kits: Vec<(String, Vec2)>,
     /// Ce qui vient de se briser : classe et lieu.
     pub smashed: Vec<(String, Vec2)>,
 }
@@ -369,7 +372,6 @@ impl Shots {
                 State::Resting => {}
             }
             if shot.launch.ammo.trap == Some(Trap::Kit) && matches!(shot.state, State::Resting) {
-                self.kits.push(shot.position);
                 shot.until = 0.0;
             } else if shot.armed && shot.until == f32::MAX {
                 let cue = shot.spring(level, play.as_deref_mut(), crowd.as_deref_mut());
@@ -386,6 +388,7 @@ impl Shots {
                 self.smashed.push((ammo.classfile.clone(), shot.position));
             }
             if shot.age >= shot.until {
+                self.kits.extend(ammo.spawns.iter().map(|who| (who.clone(), shot.position)));
                 if let Some(e) = ammo.explosion {
                     blasts.push((e, shot.position, shot.launch.owner, shot.hit));
                     self.cues.push(Cue { effect: ammo.burst.clone(), at: shot.position, age: None });
@@ -657,7 +660,7 @@ mod tests {
     fn arrow() -> Ammo {
         Ammo {
             classfile: String::new(), speed: 200.0, damage: 12.0, slow: 50.0, fast: 200.0, stick: 30.0, bounce: 0.3, spins: false, damping: 1.0,
-            length: 2.5, punch: 1.0, shield_damage: 1.0, fire: false, vanishes: false, number: 1, explosion: None, on_impact: false, after_hit: None, trap: None,
+            length: 2.5, punch: 1.0, shield_damage: 1.0, fire: false, vanishes: false, number: 1, explosion: None, on_impact: false, after_hit: None, spawns: None, trap: None,
             closed: None, height: 1.0, burst: String::new(), bite: None, flame: None, lit_in_hand: false, shatters: None,
         }
     }

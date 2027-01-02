@@ -20,6 +20,12 @@ pub struct Wild {
     pub run: f32,
     pub walk: f32,
     pub fly: f32,
+    /// Monté : Maxspeed_Sprinting, et ce que vaut sa force au trot, au galop et pour sauter (ForceMultiply_Running,
+    /// _Sprinting et _Jump).
+    pub sprint: f32,
+    pub canter: f32,
+    pub gallop: f32,
+    pub jump: f32,
     /// Maxspeed_Water, ForceMultiply_Water et WaterLinearDrag.
     pub swim: f32,
     pub stroke: f32,
@@ -40,7 +46,7 @@ pub struct Wild {
 
 impl Default for Wild {
     fn default() -> Self {
-        Wild { force: 4465.0, air: 0.5, turn: 2.0, run: 15.0, walk: 7.0, fly: 40.0, swim: 22.0, stroke: 0.5, drag: 1.0, density: 0.5, scale: 1.0, auto_jump: false, retreat: 0.25, pounce: 0.45, species: String::new(), hunts: false, timid: false, calm: false }
+        Wild { force: 4465.0, air: 0.5, turn: 2.0, run: 15.0, walk: 7.0, fly: 40.0, sprint: 30.0, canter: 1.0, gallop: 0.5, jump: 7.0, swim: 22.0, stroke: 0.5, drag: 1.0, density: 0.5, scale: 1.0, auto_jump: false, retreat: 0.25, pounce: 0.45, species: String::new(), hunts: false, timid: false, calm: false }
     }
 }
 
@@ -89,6 +95,8 @@ pub struct Traits {
     pub aquatic: bool,
     /// IgnoreBoatCollision.
     pub wades: bool,
+    /// Ridable : le joueur peut l'enfourcher.
+    pub ridable: bool,
     /// DeathAnimation : sa chute, toujours la même.
     pub dies: Option<String>,
     pub immune: bool,
@@ -136,6 +144,7 @@ impl Default for Traits {
             dry: false,
             aquatic: false,
             wades: false,
+            ridable: false,
             dies: None,
             immune: false,
             head_only: false,
@@ -159,6 +168,8 @@ pub struct Character {
     pub part: Part,
     /// HUMAN, GIANT, DOG... : détermine le dossier des apparences et des animations.
     pub kind: String,
+    /// ActionsFromOwner.
+    pub follows_owner: bool,
     /// Apparences possibles, relatives à Content/Skins/<type>, avec des « / ».
     /// Le jeu en tire une au hasard dans RandomSkins, sinon prend Skinfile.
     pub skins: Vec<String>,
@@ -194,7 +205,9 @@ fn invalid(message: String) -> io::Error {
 }
 
 /// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
-const TRAITS: [&str; 54] = [
+const TRAITS: [&str; 60] = [
+    "ActionsFromOwner",
+    "Ridable", "Maxspeed_Sprinting", "ForceMultiply_Running", "ForceMultiply_Sprinting", "ForceMultiply_Jump",
     "Maxspeed_Water", "ForceMultiply_Water", "WaterLinearDrag", "WaterOnly", "IgnoreBoatCollision", "DeathAnimation",
     "ActivePotions", "BoneTextureScale", "HeadHitOnly", "StartingHealthPercentage", "StatueAnimation", "ApolloPowers", "GodDeath",
     "Reform", "ReformTime", "ReformDistance", "ShadeDie", "NymphDie", "IgnoreWater", "IgnorePoison",
@@ -382,6 +395,10 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         run: number("Maxspeed_Running").unwrap_or(plain.run),
         walk: number("Maxspeed_Walking").unwrap_or(plain.walk),
         fly: number("Maxspeed_Fly").unwrap_or(plain.fly),
+        sprint: number("Maxspeed_Sprinting").unwrap_or(plain.sprint),
+        canter: number("ForceMultiply_Running").unwrap_or(plain.canter),
+        gallop: number("ForceMultiply_Sprinting").unwrap_or(plain.gallop),
+        jump: number("ForceMultiply_Jump").unwrap_or(plain.jump),
         swim: number("Maxspeed_Water").unwrap_or(plain.swim),
         stroke: number("ForceMultiply_Water").unwrap_or(plain.stroke),
         drag: number("WaterLinearDrag").unwrap_or(plain.drag),
@@ -422,6 +439,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         dry: flag("IgnoreWater"),
         aquatic: flag("WaterOnly") || kind.as_deref() == Some("FISH"),
         wades: flag("IgnoreBoatCollision"),
+        ridable: flag("Ridable"),
         dies: field("DeathAnimation").filter(|d| !d.is_empty()).map(str::to_string),
         immune: flag("IgnorePoison"),
         head_only: flag("HeadHitOnly"),
@@ -436,6 +454,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
     Ok(Character {
         traits,
         part,
+        follows_owner: flag("ActionsFromOwner"),
         kind: kind.unwrap_or_else(|| "HUMAN".to_string()),
         skins,
         color: color.unwrap_or_else(|| "Green".to_string()),
@@ -481,7 +500,7 @@ mod tests {
         fs::write(dir.join("fils.xml"), "<C><!-- <Skinfile>non</Skinfile> --><BaseFile>zone\\Base</BaseFile><CharacterColor>Blue</CharacterColor></C>").unwrap();
         let c = load(&dir, "fils").unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(c, Character { traits: Traits::default(), part: Part::default(), kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, spread: 0.0, items: vec![], hands: None, choices: vec![], sells: vec![], gifts: vec![], teaches: None, resets: false, name: "fils".into(), habit: None, poses: vec![] });
+        assert_eq!(c, Character { traits: Traits::default(), part: Part::default(), follows_owner: false, kind: "HUMAN".into(), skins: vec!["a/b".into()], color: "Blue".into(), scale: 1.0, spread: 0.0, items: vec![], hands: None, choices: vec![], sells: vec![], gifts: vec![], teaches: None, resets: false, name: "fils".into(), habit: None, poses: vec![] });
     }
 
     #[test]

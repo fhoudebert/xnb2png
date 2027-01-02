@@ -1611,9 +1611,28 @@ impl Level {
         }
     }
 
+    /// Interact d'une porte que rien ne scelle : elle s'ouvre d'elle-même.
+    pub fn throw_open(&mut self, name: &str) {
+        let Some(id) = self.named(name) else { return };
+        self.doors.iter_mut().filter(|d| d.id == id && !d.lock.sealed).for_each(|d| d.opening = true);
+    }
+
+    /// Referme et scelle une porte qui ne l'est pas encore ; vrai si elle vient de l'être.
+    pub fn latch(&mut self, name: &str) -> bool {
+        let Some(id) = self.named(name).filter(|id| self.doors.iter().any(|d| d.id == *id && !d.lock.sealed)) else { return false };
+        self.shut(id, true);
+        true
+    }
+
+    /// Descelle une porte une seule fois.
+    pub fn unbar(&mut self, name: &str) {
+        let Some(id) = self.named(name).filter(|id| self.doors.iter().any(|d| d.id == *id && d.lock.sealed)) else { return };
+        self.release(id, true);
+    }
+
     fn shut(&mut self, id: i32, close: bool) {
         for lock in self.locks(id) {
-            (lock.sealed, lock.key) = (true, None);
+            lock.sealed = true;
         }
         self.memory.sealed.insert(id, true);
         self.memory.unlocked.remove(&id);
