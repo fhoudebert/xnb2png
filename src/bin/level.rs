@@ -59,6 +59,10 @@ const CRAFT: Scancode = Scancode::C;
 
 const POTIONS: [Potion; 3] = [Potion::Power, Potion::Dexterity, Potion::Ward];
 
+#[path = "level/apollo.rs"]
+mod apollo;
+#[path = "level/ares.rs"]
+mod ares;
 #[path = "level/forest.rs"]
 mod forest;
 #[path = "level/hades.rs"]
@@ -170,6 +174,11 @@ struct Scene {
     /// Scénarios des Enfers et de la forêt.
     styx: hades::Styx,
     hunt: forest::Hunt,
+    /// Ceux d'Apollon et d'Arès.
+    sun: apollo::Sun,
+    war: ares::War,
+    /// L'inventaire a changé : il faut se rééquiper.
+    redress: bool,
     /// Depuis quand l'eau empoisonnée le tient, et quand elle blessera de nouveau.
     poison: (f32, f32),
     /// Depuis quand on est entré dans le niveau, et d'où l'on vient.
@@ -180,6 +189,9 @@ struct Scene {
     outfits: HashMap<String, Equipment>,
     colors: HashMap<&'static str, [f32; 3]>,
 }
+
+/// Ce que l'on porte à bout de bras, et que l'on peut reposer.
+const CARRIED: [&str; 5] = ["Carry/boulder", "Carry/block", "Carry/vase_explode", "Carry/daphne-water", "Carry/diomedes-water"];
 
 /// PotionTime du vin de Dionysos, en secondes.
 const WINE: f32 = 6.0;
@@ -243,7 +255,7 @@ impl Scene {
         }
         let particles = Particles::load(content, level.ambients.iter().map(|a| a.effect.clone()), &mut level.textures, seed);
         let left = memory.map_or(&[][..], |m| &m.left);
-        let spills: Vec<Spill> = level.spills().cloned().chain(level.npcs.iter().map(Npc::spill)).chain([Spill { always: left.iter().map(|l| l.classfile.clone()).collect(), ..Spill::default() }]).collect();
+        let spills: Vec<Spill> = level.spills().cloned().chain(level.npcs.iter().map(Npc::spill)).chain([Spill { always: CARRIED.iter().map(|c| c.to_string()).collect(), ..Spill::default() }].iter().filter(|_| level.items.iter().any(|i| i.classfile.starts_with("Carry")) || name.eq_ignore_ascii_case("ares-eris")).cloned()).chain([Spill { always: left.iter().map(|l| l.classfile.clone()).collect(), ..Spill::default() }]).collect();
         let color = hero.as_ref().map_or([1.0; 4], Hero::color);
         let mut loot = Loot::load(content, name, &spills, color, &mut level.textures, seed);
         loot.restore(left);
@@ -254,7 +266,7 @@ impl Scene {
         let kept = memory.map(|m| &m.stocks);
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -278,6 +290,17 @@ impl Scene {
         let [r, g, b] = colors_of(&self.colors, color);
         let ware = Ware::load(content, classfile).map(|(w, _)| (w.clone(), strength.unwrap_or(w.strength)));
         self.shots.set(Launch { owner, ammo, image, color: [r, g, b, 1.0], from: at, center: at, velocity: (0.0, 0.0), ware }, rotation, id);
+    }
+
+    /// Ce qui reposait sur une trappe tombe : un rocher, ou une mine qui sautera en bas.
+    fn let_fall(&mut self, content: &Path, classfile: &str, at: Vec2) {
+        let mut gear = Equipment::default();
+        if let Err(e) = gear.equip(content, classfile, &mut self.level.textures) {
+            eprintln!("{e}");
+        }
+        let Some((ammo, image)) = gear.missile else { return };
+        let [r, g, b] = colors_of(&self.colors, "Green");
+        self.shots.fall(Launch { owner: Owner::Player, ammo, image, color: [r, g, b, 1.0], from: at, center: at, velocity: (0.0, 0.0), ware: None });
     }
 
     /// Montre les effets demandés par les projectiles, et les flammes de ceux qui brûlent.
@@ -450,6 +473,14 @@ impl Scene {
             self.stage_hades(&name, play, crowd.as_deref_mut(), keep);
         } else if name.starts_with("forest-") {
             self.stage_forest(&name, play, crowd.as_deref_mut(), keep);
+        } else if name.starts_with("apollo") {
+            self.stage_apollo(&name, play, crowd.as_deref_mut(), keep);
+        } else if name.starts_with("ares") {
+            self.stage_ares(&name, play, crowd.as_deref_mut(), keep);
+        }
+        if let Some(crowd) = crowd.as_deref_mut() {
+            let (story, saga) = (&self.story, &keep.saga);
+            crowd.stir(play.body.position, |w| story.holds(saga, None, w));
         }
         self.soak(play);
         self.ascend(play);
@@ -866,6 +897,10 @@ impl Scene {
     /// Avant de quitter le niveau : rien ne doit rester en suspens.
     fn conclude(&mut self, crowd: Option<&mut Crowd>, keep: &mut Keep) {
         keep.risen = self.sent;
+        // On ne change pas de niveau avec un rocher sur les bras.
+        if let Some(carried) = keep.bag.carried().map(|w| w.classfile.clone()) {
+            keep.bag.remove(&carried, 1);
+        }
         if let Some(now) = self.talking.take() {
             self.story.close_talk(&mut keep.saga, &now.talk, now.who);
         }
@@ -1345,6 +1380,9 @@ fn open_chest(content: &Path, scene: &mut Scene, keep: &mut Keep, i: usize) {
         }
     }
     scene.whisper(&mut keep.saga, id);
+    if scene.name.eq_ignore_ascii_case("apollo-dungeon") {
+        return scene.give_back(content, keep);
+    }
     store(scene, i, &offers);
     if offers.is_empty() {
         scene.say("Empty");
@@ -1532,6 +1570,17 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         crowd.update(&scene.level.solids, Some(play));
     }
     scene.shots.update(&mut scene.level, Some(play), crowd.as_deref_mut());
+    for (classfile, at) in std::mem::take(&mut scene.level.dropped) {
+        scene.let_fall(content, &classfile, at);
+    }
+    let quakes = crowd.as_deref_mut().map_or_else(Vec::new, |c| std::mem::take(&mut c.quakes));
+    for (blast, at, who, effect) in quakes {
+        scene.particles.trigger(&effect, at, None);
+        play.blast(blast, at, &scene.level.solids, false);
+        if let Some(crowd) = crowd.as_deref_mut() {
+            crowd.blast(blast, at, who, &scene.level.solids, None);
+        }
+    }
     traps::strike(&mut scene.level.hazards, Some(play), crowd.as_deref_mut());
     for at in std::mem::take(&mut scene.shots.kits) {
         if let Some(crowd) = crowd.as_deref_mut() {
@@ -1570,6 +1619,9 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         (fades.weapons, fades.shields) = (if blunted { 1.0 } else { fades.weapons }, if broken { 1.0 } else { fades.shields });
         return dress(content, scene, play, &keep.bag);
     }
+    if std::mem::take(&mut scene.redress) {
+        return dress(content, scene, play, &keep.bag);
+    }
     if play.spent {
         // L'objet lancé quitte l'inventaire ; le suivant arrive en main à la fin du geste.
         if play.held.take().is_some() {
@@ -1588,6 +1640,7 @@ fn dress(content: &Path, scene: &mut Scene, play: &mut Play, bag: &Inventory) ->
     play.gear = scene.gear.clone();
     play.fighter.outfit(bag.max_armor());
     (play.held, play.spent) = (bag.held(), false);
+    play.carry();
     changed
 }
 
@@ -1595,7 +1648,15 @@ fn dress(content: &Path, scene: &mut Scene, play: &mut Play, bag: &Inventory) ->
 fn cycle(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fades: &mut Fades, tab: Tab) -> bool {
     let shown = if tab == Tab::Shield { &mut fades.shields } else { &mut fades.weapons };
     *shown = 2.0;
-    !play.fighter.busy() && !play.placing() && keep.bag.cycle(tab) && dress(content, scene, play, &keep.bag)
+    if play.fighter.busy() || play.placing() || !keep.bag.cycle(tab) {
+        return false;
+    }
+    // DropOnSwitch : on repose ce qu'on portait.
+    if let Some(dropped) = keep.bag.carried().filter(|w| w.classfile != keep.bag.weapon().ware.classfile).map(|w| w.classfile.clone()) {
+        keep.bag.remove(&dropped, 1);
+        scene.loot.spill(&Spill { at: play.body.position, always: vec![dropped], ..Spill::default() }, &keep.bag);
+    }
+    dress(content, scene, play, &keep.bag)
 }
 
 /// « Use Nectar » : un nectar si l'on est blessé, sinon une trousse pour l'armure.

@@ -248,6 +248,8 @@ pub enum Kind {
     Ladder,
     /// isStep : marche d'escalier.
     Step,
+    /// InvisibleWall_player : n'arrête que le joueur, et rien d'autre ne le voit.
+    Glass,
 }
 
 pub struct Solid {
@@ -263,7 +265,7 @@ pub struct Solid {
 
 /// Hauteur du premier sol rencontré en descendant de (x, from) à (x, to), plateformes comprises.
 pub fn support(solids: &[Solid], x: f32, from: f32, to: f32) -> Option<f32> {
-    let floors = solids.iter().filter(|s| !matches!(s.kind, Kind::VLadder { .. })).filter_map(|s| s.shape.entry((x, from), (x, to)));
+    let floors = solids.iter().filter(|s| !matches!(s.kind, Kind::VLadder { .. } | Kind::Glass)).filter_map(|s| s.shape.entry((x, from), (x, to)));
     floors.filter(|(_, n)| n.1 < -0.3).map(|(t, _)| from + (to - from) * t).min_by(f32::total_cmp)
 }
 
@@ -294,6 +296,8 @@ pub struct Body {
     pub friction: f32,
     pub intent: Intent,
     pub crouched: bool,
+    /// C'est le joueur : les murs invisibles l'arrêtent.
+    pub hero: bool,
     mass: f32,
     height: f32,
     standing: Polygon,
@@ -328,6 +332,7 @@ impl Body {
             friction: 4.0,
             intent: Intent::default(),
             crouched: false,
+            hero: false,
             mass,
             height,
             standing,
@@ -350,6 +355,7 @@ impl Body {
         let intent = self.intent;
         match solid.kind {
             Kind::Plain => true,
+            Kind::Glass => self.hero,
             Kind::Ladder => !intent.jumping_down,
             Kind::Step => {
                 let center = solid.shape.center.0;
@@ -405,7 +411,7 @@ impl Body {
         let y = self.position.1 - self.height / 2.0;
         [-0.45, 0.45, 0.0].iter().any(|dx| {
             let p = (self.position.0 + dx * width, y);
-            solids.iter().any(|s| s.kind != Kind::TopOnly && s.shape.contains(p))
+            solids.iter().any(|s| !matches!(s.kind, Kind::TopOnly | Kind::Glass) && s.shape.contains(p))
         })
     }
 

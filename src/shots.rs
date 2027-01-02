@@ -55,6 +55,8 @@ pub struct Ammo {
     flame: Option<String>,
     /// OnInHand : il brûle déjà dans la main.
     pub lit_in_hand: bool,
+    /// Rocher ou jarre : il se brise au premier choc, avec cet effet.
+    shatters: Option<String>,
 }
 
 /// Ce qui attend qu'on marche dessus.
@@ -94,6 +96,13 @@ pub struct Explosion {
     fuse: f32,
 }
 
+impl Explosion {
+    pub fn read(class: &Class) -> Option<Explosion> {
+        let size = class.number("ExplodeSize").filter(|s| *s > 0.0)?;
+        Some(Explosion { size, damage: class.number("ExplodeDamage").unwrap_or(0.0), force: class.number("ExplodeForce").unwrap_or(15.0), fire: class.flag("FireHit"), spares: class.flag("ExplosionIgnoreTeam"), fuse: f32::MAX })
+    }
+}
+
 impl Ammo {
     pub fn read(class: &Class, classfile: &str) -> Self {
         let n = |name, default: f32| class.number(name).unwrap_or(default);
@@ -105,7 +114,7 @@ impl Ammo {
         let trap = Trap::read(class);
         // Le feu grégeois disparaît, donc explose, au premier choc (RemoveAfterHitTime).
         let brittle = class.flag("ExplodeOnRemove") && class.number("RemoveInHand").is_none() && class.number("RemoveAfterHitTime").is_some_and(|t| t > 0.0 && t < 0.1);
-        let on_impact = class.flag("ExplodeOnCollision") || brittle;
+        let on_impact = class.flag("ExplodeOnCollision") || class.flag("ExplodeOnBreak") || brittle;
         let explodes = size > 0.0 && (on_impact || class.flag("ExplodeOnRemove"));
         let after_hit = class.number("RemoveAfterHitTime").filter(|t| *t >= 0.1 && explodes && !on_impact && trap.is_none() && class.number("RemoveInHand").is_none());
         let fuse = if trap.is_some() || after_hit.is_some() { f32::MAX } else { n("RemoveInHand", FUSE) };
@@ -118,7 +127,7 @@ impl Ammo {
             fast: n("ProjMaxDamageVelocity", 0.0),
             stick: n("ProjStickVelocity", 0.0),
             bounce: n("Restitution", 0.3),
-            spins: class.flag("ProjAllowSpin"),
+            spins: class.flag("ProjAllowSpin") || class.kind() == "CARRY_ITEM",
             damping: n("LinearDamping", 1.0),
             length: h,
             punch: mass * 200.0 * n("PushMultiply", 1.0),
@@ -136,6 +145,7 @@ impl Ammo {
             bite: effect("ThrowHitParticleEffect"),
             flame: effect("ParticleEffect"),
             lit_in_hand: class.flag("OnInHand"),
+            shatters: (class.kind() == "CARRY_ITEM").then(|| effect("BreakParticleEffect").unwrap_or_else(|| "impact-stomp-small".to_string())),
         }
     }
 
@@ -164,7 +174,7 @@ impl Ammo {
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let length = dx.hypot(dy).max(1e-3);
         let point = (from.0 + dx * t, from.1 + dy * t);
-        Blow { damage, point, head, way: (dx / length, dy / length), behind: 1.0, shield_damage: self.shield_damage, interrupts: true, fire: self.fire, pierces: false }
+        Blow { damage, point, head, way: (dx / length, dy / length), behind: 1.0, shield_damage: self.shield_damage, interrupts: true, fire: self.fire, pierces: false, godsbane: false }
     }
 
     /// Points du trajet à venir, tous les deux pas, pour montrer la visée.
@@ -240,6 +250,8 @@ struct Shot {
     id: Option<i32>,
     /// Celui qu'il a touché en explosant ; usize::MAX : le joueur.
     hit: Option<usize>,
+    /// Temps que met la trappe à s'ouvrir sous lui.
+    wait: f32,
 }
 
 /// Effet de particules à montrer : son nom, où, et depuis quand s'il dure.
@@ -256,6 +268,8 @@ pub struct Shots {
     pub cues: Vec<Cue>,
     /// Où poser une sentinelle du joueur.
     pub kits: Vec<Vec2>,
+    /// Ce qui vient de se briser : classe et lieu.
+    pub smashed: Vec<(String, Vec2)>,
 }
 
 /// Premier solide rencontré de `a` à `b` : point (0 à 1) et normale.
@@ -275,12 +289,37 @@ impl Shots {
         let armed = launch.ammo.trap.is_some();
         // Un piège se pose à plat.
         let rotation = if armed { 0.0 } else { y.atan2(x) + std::f32::consts::FRAC_PI_2 };
-        self.list.push(Shot { position: launch.from, velocity: (x, y), rotation, state: State::Flying, age: 0.0, until, armed, id: None, hit: None, launch });
+        self.list.push(Shot { position: launch.from, velocity: (x, y), rotation, state: State::Flying, age: 0.0, until, armed, id: None, hit: None, wait: 0.0, launch });
     }
 
     /// Un piège déjà tendu : du niveau (`id`), ou laissé par le joueur.
     pub fn set(&mut self, launch: Launch, rotation: f32, id: Option<i32>) {
-        self.list.push(Shot { position: launch.from, velocity: (0.0, 0.0), rotation, state: State::Flying, age: 0.0, until: f32::MAX, armed: true, id, hit: None, launch });
+        self.list.push(Shot { position: launch.from, velocity: (0.0, 0.0), rotation, state: State::Flying, age: 0.0, until: f32::MAX, armed: true, id, hit: None, wait: 0.0, launch });
+    }
+
+    /// Brise en vol ce qui passe à moins de `range` de `at` ; vrai s'il y avait de quoi.
+    pub fn burst(&mut self, class: &str, at: Vec2, range: f32) -> bool {
+        let near = |p: Vec2| (p.0 - at.0).hypot(p.1 - at.1) < range;
+        let flying = self.list.iter_mut().filter(|s| matches!(s.state, State::Flying) && s.launch.ammo.classfile.contains(class) && near(s.position));
+        let mut any = self.smashed.iter().any(|(c, p)| c.contains(class) && near(*p));
+        for shot in flying {
+            shot.until = 0.0;
+            any = true;
+        }
+        any
+    }
+
+    /// Ceux de cette classe qui volent ou gisent encore.
+    pub fn about(&self, class: &str) -> usize {
+        self.list.iter().filter(|s| s.launch.ammo.classfile.contains(class)).count()
+    }
+
+    /// Quelque chose tombe de haut. Une mine saute au contact.
+    pub fn fall(&mut self, mut launch: Launch) {
+        if matches!(launch.ammo.trap, Some(Trap::Mine { .. })) {
+            (launch.ammo.trap, launch.ammo.on_impact) = (None, true);
+        }
+        self.list.push(Shot { position: launch.from, velocity: (0.0, 1.0), rotation: 0.0, state: State::Flying, age: 0.0, until: f32::MAX, armed: false, id: None, hit: None, wait: 0.7, launch });
     }
 
     /// Une arme qui touche des mâchoires les referme (WeaponHitBody) ; vrai si c'est le cas.
@@ -300,6 +339,7 @@ impl Shots {
     /// Un pas de 1/60 s : départs, vol, impacts et explosions.
     pub fn update<'a>(&mut self, level: &mut Level, mut play: Option<&mut Play<'a>>, mut crowd: Option<&mut Crowd<'a>>) {
         self.cues.clear();
+        self.smashed.clear();
         for launch in play.as_deref_mut().map(Play::launches).into_iter().flatten() {
             self.add(launch, &level.solids);
         }
@@ -308,6 +348,10 @@ impl Shots {
         }
         let mut blasts = Vec::new();
         for shot in &mut self.list {
+            if shot.wait > 0.0 {
+                shot.wait -= STEP;
+                continue;
+            }
             shot.age += STEP;
             match shot.state {
                 State::Flying => {
@@ -334,6 +378,10 @@ impl Shots {
             if let Some(flame) = ammo.flame.as_ref().filter(|_| ammo.explosion.is_some() && (ammo.trap.is_none() || shot.until < f32::MAX)) {
                 self.cues.push(Cue { effect: flame.clone(), at: shot.position, age: Some(shot.age) });
                 level.glow(shot.position, 5.0, 0.3);
+            }
+            if let Some(effect) = ammo.shatters.as_ref().filter(|_| shot.age >= shot.until) {
+                self.cues.push(Cue { effect: effect.clone(), at: shot.position, age: None });
+                self.smashed.push((ammo.classfile.clone(), shot.position));
             }
             if shot.age >= shot.until {
                 if let Some(e) = ammo.explosion {
@@ -483,6 +531,10 @@ impl Shot {
                 }
                 self.wear();
                 self.light();
+                if ammo.shatters.is_some() {
+                    self.until = 0.0;
+                    return None;
+                }
                 if stays(who, outcome, speed > ammo.stick && ammo.stick > 0.0) {
                     // Planté : il suit le corps et disparaît avec lui.
                     self.state = State::Carried(who, (self.position.0 - center.0, self.position.1 - center.1));
@@ -517,6 +569,10 @@ impl Shot {
                 if ammo.on_impact {
                     self.until = 0.0;
                     return None;
+                }
+                if ammo.shatters.is_some() {
+                    self.position = point;
+                    self.until = 0.0;
                 }
                 if let Some(zone) = Polygon::rectangle(point, (0.6, 0.6), 0.0) {
                     level.batter(&[zone], speed * ammo.punch);
@@ -600,7 +656,7 @@ mod tests {
         Ammo {
             classfile: String::new(), speed: 200.0, damage: 12.0, slow: 50.0, fast: 200.0, stick: 30.0, bounce: 0.3, spins: false, damping: 1.0,
             length: 2.5, punch: 1.0, shield_damage: 1.0, fire: false, vanishes: false, number: 1, explosion: None, on_impact: false, after_hit: None, trap: None,
-            closed: None, height: 1.0, burst: String::new(), bite: None, flame: None, lit_in_hand: false,
+            closed: None, height: 1.0, burst: String::new(), bite: None, flame: None, lit_in_hand: false, shatters: None,
         }
     }
 

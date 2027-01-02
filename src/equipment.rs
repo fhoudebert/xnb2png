@@ -38,6 +38,8 @@ pub struct Equipment {
     pub skin: Skin,
     /// Classe de l'arme, que lâche un adversaire tué.
     pub classfile: String,
+    /// Porté à bout de bras.
+    pub carried: bool,
 }
 
 /// Ce qu'est un objet ramassable.
@@ -58,6 +60,8 @@ pub fn slot(kind: &str, ai: &str, style: &str) -> Option<Slot> {
         "LAMP" => Some(Slot::Lamp),
         "WEAPON" if ai == "THROW" || matches!(style, "bow" | "javelin" | "sling") => Some(Slot::Ranged),
         "WEAPON" => Some(Slot::Weapon),
+        // Rochers et jarres : on les porte à bout de bras, et on les jette.
+        "CARRY_ITEM" => Some(Slot::Weapon),
         "PICKUPITEM" => Some(Slot::Tool),
         _ => None,
     }
@@ -98,6 +102,7 @@ impl Equipment {
                 self.weapon = Some(load(texture).ok_or_else(|| format!("texture introuvable : {texture}"))?);
                 self.style = style.to_string();
                 self.arms = Weapon::read(&class);
+                self.carried = class.kind() == "CARRY_ITEM";
             }
             Slot::Shield => {
                 self.shield = Some(load(texture).ok_or_else(|| format!("texture introuvable : {texture}"))?);

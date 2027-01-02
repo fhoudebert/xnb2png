@@ -122,12 +122,18 @@ pub struct Legs {
     climb: Option<Vec2>,
     /// Promenade : point d'attache, but et prochain départ.
     stroll: Option<(usize, Vec2, f32)>,
+    lost: bool,
     dice: Dice,
 }
 
 impl Legs {
     pub fn new(seed: i32) -> Legs {
-        Legs { time: 0.0, goal: None, path: vec![], last: None, retry: 0.0, stuck: 0.0, climb: None, stroll: None, dice: Dice::new(seed.unsigned_abs().into()) }
+        Legs { time: 0.0, goal: None, path: vec![], last: None, retry: 0.0, stuck: 0.0, climb: None, stroll: None, lost: false, dice: Dice::new(seed.unsigned_abs().into()) }
+    }
+
+    /// Aucun chemin ne part d'ici.
+    pub fn lost(&self) -> bool {
+        self.lost
     }
 
     /// Bloqué depuis ce temps, en secondes.
@@ -155,6 +161,11 @@ impl Legs {
         if moved || (self.path.is_empty() && distance(at, goal) > 15.0 && self.retry < self.time) {
             (self.goal, self.last, self.retry) = (Some(goal), None, self.time + 2.0);
             self.path = graph.route(at, goal, HUMAN, solids);
+            // Un point que rien ne relie aux autres ne mène nulle part : droit au but.
+            self.lost = matches!(self.path[..], [only] if graph.ways(only).is_empty());
+            if self.lost {
+                self.path.clear();
+            }
             // Le premier point est parfois derrière lui.
             if let [first, second, ..] = self.path[..] {
                 let (a, b) = (graph.points[first].at, graph.points[second].at);

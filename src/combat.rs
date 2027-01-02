@@ -53,6 +53,8 @@ pub struct Weapon {
     /// FireHit : ceux qu'il touche prennent feu.
     fire: bool,
     no_interrupt: bool,
+    /// IgnorePotions : la lance de Diomède perce la protection des dieux.
+    pub godsbane: bool,
     /// AIRangeMin et AIRangeMax : d'où un adversaire frappe.
     pub near: f32,
     pub reach: f32,
@@ -112,13 +114,14 @@ impl Weapon {
             unaware: n("UnawareMultiplier", 1.0),
             fire: class.flag("FireHit"),
             no_interrupt: class.flag("NoChargeInterupt"),
+            godsbane: class.flag("AresHit"),
             near: n("AIRangeMin", 4.0),
             reach: n("AIRangeMax", 6.0),
             run_past: n("AI_RunPassTime", 0.0),
             throw_reach: n("AIRangeThrowMax", 30.0),
             hands: class.flag("Hands"),
             throwable: class.flag("Solid") && !class.flag("NotThrowable") && !class.flag("Hands"),
-            ranged: class.text("WeaponAIType") == Some("THROW"),
+            ranged: matches!(class.text("WeaponAIType"), Some("THROW" | "CARRYITEM")),
             full_torso: class.flag("FullTorsoRotate"),
             loft: if class.number("ExplodeSize").is_some() { 0.45 } else { 0.03 },
         }
@@ -146,6 +149,7 @@ impl Default for Weapon {
             unaware: 1.0,
             fire: false,
             no_interrupt: true,
+            godsbane: false,
             near: 0.25,
             reach: 5.0,
             run_past: 0.0,
@@ -361,6 +365,11 @@ pub struct Fighter<'a> {
     next_burn: f32,
     /// Entravé par un piège, il ne peut que marcher.
     snared_until: f32,
+    /// FULLSHIELD posé par un scénario ; et si une arme faite pour cela l'a percé.
+    pub warded: bool,
+    pub pricked: bool,
+    /// Ce qu'il porte à bout de bras (InHandAnimation).
+    pub carries: Option<usize>,
     pub death: Option<Death>,
 }
 
@@ -371,7 +380,7 @@ impl<'a> Fighter<'a> {
             fearless: traits.fearless,
             overlay: None,
             time: 0.0,
-            health: traits.health,
+            health: traits.health * traits.start,
             max_health: traits.health,
             recharge: traits.recharge,
             stamina: 1.0,
@@ -412,6 +421,9 @@ impl<'a> Fighter<'a> {
             burn_until: 0.0,
             next_burn: 0.0,
             snared_until: 0.0,
+            warded: false,
+            pricked: false,
+            carries: None,
             death: None,
         }
     }
@@ -520,7 +532,7 @@ impl<'a> Fighter<'a> {
             return;
         }
         self.next_burn = self.time + 1.0;
-        if self.under(Potion::Ward) || traits.no_damage {
+        if self.under(Potion::Ward) || self.warded || traits.no_damage {
             return;
         }
         self.shown = 2.0;
@@ -686,6 +698,8 @@ impl<'a> Fighter<'a> {
             (self.moves.find("torso-onfire"), 0.2)
         } else if self.speech.is_some() {
             (self.speech, 0.15)
+        } else if self.carries.is_some() {
+            (self.carries, 0.15)
         } else {
             (None, 0.0)
         };
@@ -914,6 +928,7 @@ pub fn strike(attacker: &mut Fighter, arms: &Weapon, center: Vec2, facing_left: 
         interrupts: !arms.no_interrupt,
         fire: arms.fire,
         pierces: false,
+        godsbane: arms.godsbane,
     };
     let outcome = land(Target { fighter: victim, ..target }, &blow);
     if outcome == Outcome::Blocked && !traits.no_damage {
@@ -940,6 +955,7 @@ pub struct Blow {
     pub fire: bool,
     /// NoArmor, sans bouclier : rien ne l'arrête.
     pub pierces: bool,
+    pub godsbane: bool,
 }
 
 /// DamageHit : bouclier, tête, difficulté, puis santé et mort.
@@ -953,7 +969,8 @@ pub fn land(target: Target, blow: &Blow) -> Outcome {
     if !target.player {
         victim.shown = 2.0;
     }
-    if victim.under(Potion::Ward) {
+    victim.pricked |= blow.godsbane;
+    if victim.under(Potion::Ward) || (victim.warded && !blow.godsbane) || (target.traits.head_only && !blow.head) {
         return Outcome::Blocked;
     }
     if let Some(guard) = target.guard.filter(|g| !blow.pierces && victim.shield_up && covered(g.cover, target.center, target.facing_left, blow.point)) {
@@ -1013,9 +1030,10 @@ pub fn blown(blast: Explosion, at: Vec2, center: Vec2, solids: &[Solid], direct:
     let way = (dx / distance.max(0.1), dy / distance.max(0.1));
     // À bout portant, le jeu n'a pas de plafond ; on s'arrête à trois unités.
     let damage = if direct { blast.damage } else { blast.size / distance.max(3.0) * blast.damage / 2.0 };
-    let blow = Blow { damage, point: center, head: false, way, behind: 1.0, shield_damage: 1.0, interrupts: true, fire: blast.fire, pierces: false };
+    let blow = Blow { damage, point: center, head: false, way, behind: 1.0, shield_damage: 1.0, interrupts: true, fire: blast.fire, pierces: false, godsbane: false };
     // ExplodeForce : 15 pour une jarre.
-    let push = MAX_PUSH * (blast.force / 15.0).min(1.0);
+    // Farseer : la poussée décroît jusqu'au bord du souffle.
+    let push = MAX_PUSH * (blast.force / 15.0).min(1.0) * (1.0 - distance / blast.size).max(0.0);
     Some((blow, (way.0 * push, (way.1 - 0.5) * push)))
 }
 
@@ -1090,6 +1108,27 @@ mod tests {
         assert_eq!((result.outcome, v.health), (Outcome::Blocked, 100.0));
         assert!((guard.strength - (45.0 - 20.0 * TAKEN / 2.0)).abs() < 1e-4);
         assert!(a.stunned_until > a.time && a.strike_until <= a.time);
+    }
+
+    #[test]
+    fn protections_des_dieux_et_des_geants() {
+        let anims = animations();
+        let moves = Moves { anims: &anims, names: &NAMES };
+        let blow = |head, godsbane| Blow { damage: 5.0, point: (1.0, 0.0), head, way: (1.0, 0.0), behind: 1.0, shield_damage: 1.0, interrupts: false, fire: false, pierces: false, godsbane };
+        let hit = |fighter: &mut Fighter, traits: &Traits, blow: Blow| {
+            fighter.time += 1.0;
+            land(Target { id: 1, fighter, guard: None, traits, limbs: &[], center: (0.0, 0.0), facing_left: false, player: false }, &blow)
+        };
+        // HeadHitOnly : Brontès ne craint que les coups à la tête.
+        let giant = Traits { health: 800.0, head_only: true, ..Traits::default() };
+        let mut v = Fighter::new(moves, &giant);
+        assert!(hit(&mut v, &giant, blow(false, false)) == Outcome::Blocked && hit(&mut v, &giant, blow(true, false)) == Outcome::Hurt);
+        // Seule la lance de Diomède entame Arès, et cela se sait.
+        let god = Traits { health: 800.0, ..Traits::default() };
+        let mut v = Fighter::new(moves, &god);
+        v.warded = true;
+        assert!(hit(&mut v, &god, blow(true, false)) == Outcome::Blocked && !v.pricked);
+        assert!(hit(&mut v, &god, blow(false, true)) == Outcome::Hurt && v.pricked);
     }
 
     #[test]

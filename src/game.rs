@@ -78,6 +78,8 @@ struct Guise<'a> {
     next_jump: f32,
 }
 
+/// Vitesse au-delà de laquelle un choc ne pousse plus le joueur.
+const FLUNG: f32 = 30.0;
 /// ForceMultiply_Jump de deer_player.
 const BOUND: f32 = 7.0;
 
@@ -149,7 +151,8 @@ impl<'a> Play<'a> {
         let s = &hero.spawn;
         let position = (s.position.0 / UNIT, s.position.1 / UNIT);
         // Densité du corps : Class.Density (0,5) / 2.
-        let body = Body::character(position, s.size.0, s.size.1, 0.25)?;
+        let mut body = Body::character(position, s.size.0, s.size.1, 0.25)?;
+        body.hero = true;
         let mut animation = Player::new(&hero.anims, STAND);
         let (anim, k, local) = animation.update(0.0);
         let stance = Stance { main: Frame { anim, k, poses: anim.world(k, &local) }, blend: None };
@@ -385,7 +388,8 @@ impl<'a> Play<'a> {
         let Some(base) = moves.find("base") else { return };
         let (from, size) = (self.body.position, npc.spawn.size);
         let at = (from.0, from.1 + (self.size.1 - size.1) / 2.0 - 0.1);
-        let Some(body) = Body::character(at, size.0, size.1, npc.traits.wild.density / 2.0) else { return };
+        let Some(mut body) = Body::character(at, size.0, size.1, npc.traits.wild.density / 2.0) else { return };
+        body.hero = true;
         let beast = Beast::new(npc.look.kind, npc.traits.wild.clone(), "STATIONARY", at, 0);
         self.guise = Some(Guise { npc, beast, animation: Player::new(moves.anims, base), ground: None, next_jump: 0.0 });
         (self.body, self.size, self.wall) = (body, size, 0.0);
@@ -397,7 +401,8 @@ impl<'a> Play<'a> {
         let size = self.hero.spawn.size;
         if self.guise.take().is_some() {
             let (x, y) = self.body.position;
-            if let Some(body) = Body::character((x, y - (size.1 - self.size.1) / 2.0), size.0, size.1, 0.25) {
+            if let Some(mut body) = Body::character((x, y - (size.1 - self.size.1) / 2.0), size.0, size.1, 0.25) {
+                body.hero = true;
                 self.body = body;
             }
             self.size = size;
@@ -472,7 +477,11 @@ impl<'a> Play<'a> {
         if !self.swim(input) {
             self.movement(solids, input);
         }
-        let push = std::mem::take(&mut self.push);
+        let mut push = std::mem::take(&mut self.push);
+        if push.0 * self.body.velocity.0 > 0.0 && self.body.velocity.0.abs() > FLUNG {
+            // Déjà projeté : les chocs suivants du même coup ne s'ajoutent pas sans fin.
+            push.0 = 0.0;
+        }
         self.body.force = (self.body.force.0 + push.0, self.body.force.1 + push.1);
         self.last_velocity_x = self.body.velocity.0;
         let touches = self.body.step(solids, STEP);
@@ -610,6 +619,11 @@ impl<'a> Play<'a> {
 
     pub fn length(&self, name: &str) -> f32 {
         self.hero.moves().duration(name)
+    }
+
+    /// Un rocher ou une jarre se porte à bout de bras.
+    pub fn carry(&mut self) {
+        self.fighter.carries = self.hero.animation("torso-carry-pot").filter(|_| self.gear.carried);
     }
 
     /// SetCustomAnimation.

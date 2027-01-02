@@ -254,10 +254,15 @@ impl Loot {
         let kinds = &self.kinds;
         for d in &mut self.drops {
             d.age += STEP;
+            let half = kinds[&d.kind].thickness() / 2.0;
             if d.resting {
+                // Posé sur un sol qui bouge, il le suit.
+                let under = (d.position.0, d.position.1 + half + 0.2);
+                if let Some(s) = solids.iter().find(|s| s.motion != (0.0, 0.0) && s.shape.contains(under)) {
+                    d.position = (d.position.0 + s.motion.0, d.position.1 + s.motion.1);
+                }
                 continue;
             }
-            let half = kinds[&d.kind].thickness() / 2.0;
             d.velocity.1 += GRAVITY * STEP;
             let (dx, dy) = (d.velocity.0 * STEP, d.velocity.1 * STEP);
             let ahead = (d.position.0 + dx, d.position.1);

@@ -134,7 +134,7 @@ Oiseaux et petites bêtes éclatent, chiens et cerfs s’effondrent ; tous lâch
 Écarts : un animal bloqué change de but, et un chien se retourne même au pas. Cerfs et chevaux s’affaissent sans corps
 articulé. Le loup géant et la chimère attendent leur tour dans l’histoire ; ils
 n’ont que leurs crocs, sans souffle ni replis en cours de combat, et la chimère s’égare parfois d’un étage à l’autre.
-Absents : monter à cheval, géants, poissons, proies que les loups chassent, sons.
+Absents : poissons, hippocampes, proies que les loups chassent, sons.
 
 ## Histoire : déclencheurs et objectifs
 src/story.rs reprend les déclencheurs d’Engine.cs : des mots retenus pour le niveau (LevelTriggers) ou toute la partie
@@ -145,7 +145,7 @@ portes, vases brisés, mort d’un personnage ou de toute sa troupe, et dialogue
 Les objectifs de Settings/Objectives.xml s’affichent quand on les reçoit ou les accomplit ; le carnet (N) les garde, avec
 les billets ramassés. Exemple : le billet de Forest-hunterhouse fait paraître les trois bêtes légendaires dans Forest ;
 la nymphe de Forest y appelle le loup géant.
-Absents : la plupart des scénarios écrits en C# pour un niveau (Apollo.cs, Ares.cs...) et donc la suite de quêtes qui en
+Absents : la plupart des scénarios écrits en C# pour un niveau (Athena.cs, Sea.cs, Zeus.cs...) et donc la suite de quêtes qui en
 dépendent, zones de caméra et de musique. Un garde qu’une
 zone d’alarme fait réagir est aussitôt hostile. On tire un levier sans attendre.
 
@@ -192,6 +192,31 @@ touchées retournent le miroir : c’est elle, en biche, qui court vers les font
 recommence, avec un arc plus dangereux quand elle est blessée. On ne peut pas enregistrer pendant la métamorphose. Écarts : Artémis reparaît aussi
 près du joueur après quatre secondes sans le voir ; les dryades ne dansent pas.
 
+## Scénario d’Apollon
+src/bin/level/apollo.rs reprend Apollo.cs. Apollon attend sur son estrade, l’arc en main (la lyre n’est pas portée) ; l’attaquer, c’est recevoir sa flèche et se
+réveiller au cachot, sans armes. Hélios y donne une torche et deux bombes, qui ouvrent le mur craquelé ; le coffre rend le reste
+(ligne `saisi` d’une partie enregistrée). Les prisonniers délivrés suivent le joueur et se battent. Une lampe du Soleil, ou un
+Asclépien, protège les gardes qui la voient : un trait de feu les relie. Brisée, elle se reforme en vingt-cinq secondes. Au jardin,
+trois jarres d’eau lancées sur Daphné la guérissent, et réveillent les statues. Aux écuries, chaque levier libère un cheval. Le dieu
+se bat dans le noir : il vole, se pose quand il est blessé, change de place. Écarts : il choisit ses points de vol sans les règles
+d’AI.cs ; les Asclépiens ne soignent pas et ne suivent pas les gardes ; ses bombes ne servent pas. Absents : musique de la fête, chaînes des chevaux.
+
+## Scénario d’Arès
+src/bin/level/ares.rs reprend Ares.cs. D’un coup de pied, Arès jette le joueur dans la fosse. Ses trois épreuves ouvrent la
+porte de Diomède. Éris : le sol monte tant que gît un gladiateur tué par le joueur. Otos et Éphialtès : tirer sur les
+cibles ouvre les trappes, et les rochers tombent. Phobos et Déimos chargent à cheval. Diomède n’est vulnérable que dix secondes
+après avoir reçu une jarre de sang ; sa lance est la seule arme qui entame Arès, et elle s’y brise. Écarts : Phobos garde son arc
+et n’a pas ses bombes ; les chevaux vont d’un bout à l’autre de l’arène sans chercher leur chemin.
+
+## Géants, statues et objets à porter
+Géants et cyclopes (Kind::Giant) ont leurs animations, et frappent le sol. Ils paraissent aussi dans Acropolis-House7, Agora-gate,
+Athena-warfare, Zeus-hub et village-act2. BoneTextureScale est respecté : dieux, lions et statues ont maintenant les bonnes proportions.
+Les statues gardent la pose et s’éveillent quand on approche. E prend un rocher, un bloc ou une jarre ; attaquer le lance, changer
+d’arme le repose. Absents : géant qui saisit le joueur, adversaires qui ramassent des rochers.
+À essayer : `level <Content> Apollo --play`, `Apollo-dungeon --play`, `Apollo-garden --play --at 480,-235`,
+`Apollo-upperpalace --play --at 165,-155 --item Items/torch --item Weapons/xiphos`, `Ares --play --at 470,-426`,
+`Ares-Diomedes --play`, `Ares-Eris --play`, `Ares-OtusEphialtes --play`, `Ares-PhobosDeimos --play`.
+
 ## Eau, torche et effets du décor
 src/water.rs reprend BuoyancyController : on nage avec les flèches, l’eau éteint les flammes, celle des Enfers empoisonne,
 et les bêtes s’y noient. La torche (`--item Items/torch`) se choisit avec Q et éclaire. Les effets permanents des niveaux (feux, cascades,
@@ -209,7 +234,7 @@ Des scénarios C#, seul ce qui touche aux mobiles est repris : les quatre levier
 d’Ares scellés après la mort de Diomède, et dans Athena-deception les sentinelles à abattre et le retour au dernier point
 sûr après une chute. À essayer : `level <Content> Ares --play --at 287,-166`, `Athena --play --at 351,-330`,
 `Athena-deception --play --at 344,-370`.
-Absents : bateaux (sauf le bac de Charon), sol montant d’Ares-Eris, marée de Sea-Temple et de Sea-Quake, sons. Les
+Absents : bateaux (sauf le bac de Charon), marée de Sea-Temple et de Sea-Quake, sons. Les
 personnages autres que les sentinelles ne sont emmenés que par le sol qui les porte, et ne se servent pas des monte-charge.
 
 ## Dialogues
@@ -244,7 +269,7 @@ Les événements qui demandent une sauvegarde l’obtiennent, une fois le combat
 Absents : menu des parties, vignettes.
 
 ## Reste à faire
-Géants, poissons, chevaux à monter, reste de l’IA de combat, éclats des objets cassés, cordes, autres scénarios de niveau, bateaux, brosses polygonales, couleur du niveau, fissures, ailes, échelle des
+Poissons, chevaux à monter pour le joueur, reste de l’IA de combat, éclats des objets cassés, cordes, autres scénarios de niveau, bateaux, brosses polygonales, couleur du niveau, fissures, ailes, échelle des
 personnages, cas spéciaux de DrawBone.
 
 En jeu, garder une direction fait accélérer jusqu’au sprint. Les info-bulles et l’interface demandent Content/Fonts,
