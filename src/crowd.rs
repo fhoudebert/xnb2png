@@ -64,6 +64,8 @@ struct Foe<'a> {
     absent: bool,
     /// InvisibleUnlessTriggered.
     hidden: bool,
+    /// Geste de corps entier de celui qui parle.
+    acting: Option<usize>,
     /// Sentinelle désactivée.
     idle: bool,
     /// Dialogues tenus, par UseClass.
@@ -86,6 +88,8 @@ pub struct Crowd<'a> {
     /// Tous attaquent à vue, même ceux qu'il faudrait provoquer.
     hostile: bool,
     paths: Rc<Graph>,
+    /// Le joueur écoute quelqu'un : personne ne l'attaque.
+    pub truce: bool,
     /// Nuages laissés par les petites bêtes tuées : effet et lieu.
     pub puffs: Vec<(&'static str, Vec2)>,
     /// Ce qu'entraînent les morts : personnage et événement.
@@ -102,7 +106,7 @@ impl<'a> Crowd<'a> {
             }
             foe
         });
-        Crowd { hero, npcs, foes: foes.collect(), hostile, paths, puffs: vec![], dirges: vec![] }
+        Crowd { hero, npcs, foes: foes.collect(), hostile, paths, truce: false, puffs: vec![], dirges: vec![] }
     }
 
     /// Ce que voit la sentinelle `i`. Ennemie : le joueur ou ses sentinelles ; alliée : ce qui
@@ -145,10 +149,11 @@ impl<'a> Crowd<'a> {
     /// Un pas de 1/60 s : chacun agit, puis les coups s'échangent avec le joueur.
     pub fn update(&mut self, solids: &[Solid], play: Option<&mut Play<'a>>) {
         let seen: Vec<Option<Vec2>> = match &play {
-            Some(play) => (0..self.foes.len()).map(|i| self.foes[i].turret.as_ref().filter(|_| self.foes[i].fighter.alive()).and_then(|_| self.quarry(i, play, solids))).collect(),
+            Some(play) => (0..self.foes.len()).map(|i| self.foes[i].turret.as_ref().filter(|_| self.foes[i].fighter.alive() && !self.truce).and_then(|_| self.quarry(i, play, solids))).collect(),
             None => vec![None; self.foes.len()],
         };
-        let sense = play.as_ref().map(|play| Sense { hero: play.body.position, alive: play.fighter.alive(), noise: play.noise(), threat: play.gear.arms.damage >= THREAT, hostile: self.hostile });
+        let truce = self.truce;
+        let sense = play.as_ref().filter(|_| !truce).map(|play| Sense { hero: play.body.position, alive: play.fighter.alive(), noise: play.noise(), threat: play.gear.arms.damage >= THREAT, hostile: self.hostile });
         for (i, (foe, npc)) in self.foes.iter_mut().zip(self.npcs).enumerate() {
             if foe.beast.is_some() {
                 foe.prowl(npc, self.hero, sense.as_ref(), &self.paths, solids);
@@ -159,15 +164,18 @@ impl<'a> Crowd<'a> {
                 continue;
             }
             let wants = match &play {
-                Some(play) => foe.decide(npc, play, solids, self.hostile, i),
-                None => Wants::default(),
+                Some(play) if !truce => foe.decide(npc, play, solids, self.hostile, i),
+                _ => {
+                    foe.heading = 0.0;
+                    Wants::default()
+                }
             };
             foe.step(npc, self.hero, wants, solids);
         }
         let Some(play) = play else { return };
         let player_limbs = play.limbs();
         for (i, (foe, npc)) in self.foes.iter_mut().zip(self.npcs).enumerate() {
-            if npc.traits.team == play.team() || foe.gone() {
+            if npc.traits.team == play.team() || foe.gone() || truce {
                 continue;
             }
             let limbs = foe.limbs(npc, self.hero);
@@ -334,6 +342,7 @@ impl<'a> Crowd<'a> {
             let times = foe.said.get(&t.class).copied().unwrap_or(0);
             (t.most == 0 || times < t.most)
                 && (calm || t.in_combat)
+                && (!t.sells || self.sells(i) || !npc.look.gifts.is_empty())
                 && (t.moods.is_empty() || t.moods.iter().any(mood))
                 && (t.health.0..=t.health.1).contains(&fit)
                 && t.gate.open(|c| holds(npc.spawn.id, c))
@@ -357,6 +366,53 @@ impl<'a> Crowd<'a> {
     fn speak(&mut self, i: usize, talk: &'a Talk) -> (i32, &'a str, &'a Talk) {
         *self.foes[i].said.entry(talk.class).or_default() += 1;
         (self.npcs[i].spawn.id, self.npcs[i].look.name.as_str(), talk)
+    }
+
+    /// Celui qui parle fait ce geste, tourné vers `toward` ; None : il a fini.
+    pub fn gesture(&mut self, who: i32, gesture: Option<&str>, toward: Option<Vec2>) {
+        let Some(i) = self.npcs.iter().position(|n| n.spawn.id == who) else { return };
+        let (foe, moves) = (&mut self.foes[i], self.hero.moves_of(&self.npcs[i]));
+        let acted = foe.acting.take().is_some();
+        foe.fighter.speech = None;
+        if let Some(name) = gesture {
+            let found = moves.find(name);
+            // Un geste complet demande un corps libre, debout.
+            let whole = !name.contains("torso");
+            let seated = matches!(self.npcs[i].spawn.state.as_str(), "ONCHAIR" | "SITTING" | "DEAD" | "GROUND");
+            if !whole {
+                foe.fighter.speech = found;
+            } else if !seated {
+                foe.acting = found;
+            }
+        }
+        if let Some(rest) = self.npcs[i].rest().iter().find_map(|n| moves.find(n)).filter(|_| acted && foe.acting.is_none()) {
+            foe.animation.transition_to(rest, 0.3);
+        }
+        if let Some(at) = toward.filter(|at| (at.0 - foe.position.0).abs() > 1.0 && foe.turret.is_none() && foe.beast.is_none()) {
+            foe.facing_left = at.0 < foe.position.0;
+        }
+    }
+
+    pub fn length(&self, who: i32, name: &str) -> f32 {
+        self.npcs.iter().find(|n| n.spawn.id == who).map_or(0.0, |n| self.hero.moves_of(n).duration(name))
+    }
+
+    /// Identifiant de celui que désigne une étiquette.
+    pub fn called(&self, name: &str) -> Option<i32> {
+        self.named(name).map(|i| self.npcs[i].spawn.id)
+    }
+
+    /// Rang, centre et haut (unités) d'un personnage en vie.
+    pub fn face(&self, who: i32) -> Option<(usize, Vec2, f32)> {
+        let i = self.npcs.iter().position(|n| n.spawn.id == who)?;
+        let foe = &self.foes[i];
+        let up = if matches!(self.npcs[i].spawn.state.as_str(), "ONCHAIR" | "SITTING") { 0.25 } else { 0.5 };
+        foe.fighter.alive().then(|| (i, foe.position, foe.position.1 - self.npcs[i].spawn.size.1 * up))
+    }
+
+    /// Ce marchand-là se présente-t-il sous ce rang ?
+    pub fn sells(&self, i: usize) -> bool {
+        self.npcs.get(i).is_some_and(|n| !n.look.sells.is_empty() || n.look.teaches.is_some())
     }
 
     /// Celui à qui l'on peut parler : son rang et le point au-dessus de lui (pixels).
@@ -601,6 +657,7 @@ impl<'a> Foe<'a> {
             absent: false,
             hidden: npc.part.hidden.is_some(),
             idle: false,
+            acting: None,
             said: npc.said.clone(),
             animation,
             fighter,
@@ -806,6 +863,8 @@ impl<'a> Foe<'a> {
             if let Some(fall) = hero.animation(fall) {
                 self.animation.transition_to(fall, 0.1);
             }
+        } else if let Some(acting) = self.acting.filter(|_| gait.is_none()) {
+            self.animation.transition_to(acting, 0.15);
         } else if self.angry {
             // Il se lève s'il était assis.
             if let Some(rest) = gait.or_else(|| self.gear.idle(hero.moves())) {

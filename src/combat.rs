@@ -346,6 +346,8 @@ pub struct Fighter<'a> {
     stunned_until: f32,
     recover_until: f32,
     drink_until: f32,
+    /// Geste du haut du corps de celui qui parle.
+    pub speech: Option<usize>,
     next_stamina: f32,
     next_health: f32,
     next_flinch: f32,
@@ -399,6 +401,7 @@ impl<'a> Fighter<'a> {
             stunned_until: 0.0,
             recover_until: 0.0,
             drink_until: 0.0,
+            speech: None,
             next_stamina: 0.0,
             next_health: 0.0,
             next_flinch: 0.0,
@@ -652,6 +655,8 @@ impl<'a> Fighter<'a> {
             (self.moves.styled(&release_name, style), strike_time)
         } else if self.burning().is_some() && !self.fearless {
             (self.moves.find("torso-onfire"), 0.2)
+        } else if self.speech.is_some() {
+            (self.speech, 0.15)
         } else {
             (None, 0.0)
         };

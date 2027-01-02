@@ -4,6 +4,7 @@ pub mod beasts;
 pub mod character;
 pub mod combat;
 pub mod crowd;
+pub mod dialogue;
 pub mod doors;
 pub mod equipment;
 pub mod font;

@@ -11,11 +11,12 @@ use crate::objects::{self, dotnet_random};
 use crate::scene::Mode;
 use crate::story::Part;
 use crate::xnb::{self, Texture};
-use crate::{beasts, sentry, skin, tdict};
-use std::collections::{HashMap, HashSet};
+use crate::{beasts, dialogue, sentry, skin, tdict};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
 
 /// Quadrilatère déjà placé : coins (position, uv) dans l'ordre haut-gauche, haut-droit,
 /// bas-gauche, bas-droit.
@@ -163,6 +164,8 @@ pub struct Look {
     /// Boutique : nom et marchandises ; vide pour les autres.
     pub name: String,
     pub sells: Vec<Offer>,
+    /// Ce qu'il offre au cours d'un dialogue.
+    pub gifts: Vec<Offer>,
     /// Armurier ou maître d'armes : ce qu'il fait progresser, et le niveau le plus haut qu'il vend.
     pub teaches: Option<(Line, u32)>,
     /// ResetOnReEnter.
@@ -204,7 +207,7 @@ fn look(content: &Path, assets: &Human, kits: &Kits, actor: &Placed, colors_xml:
     let hands = sheet.hands.filter(|_| kind != Kind::Human);
     let scale = sheet.scale + (dotnet_random(actor.id, 1000) as f32 / 500.0 - 1.0) * if kind.beast() { sheet.spread } else { 0.0 };
     let items = hands.into_iter().chain(actor.items.iter().cloned()).chain(sheet.items).chain(drawn).filter(|n| !n.is_empty()).collect();
-    Ok(Look { kind, replacements, color: [r, g, b, 1.0], scale, name: sheet.name, sells: sheet.sells, teaches: sheet.teaches, resets: sheet.resets, habit: sheet.habit, items, traits: sheet.traits, part: sheet.part })
+    Ok(Look { kind, replacements, color: [r, g, b, 1.0], scale, name: sheet.name, sells: sheet.sells, gifts: sheet.gifts, teaches: sheet.teaches, resets: sheet.resets, habit: sheet.habit, items, traits: sheet.traits, part: sheet.part })
 }
 
 impl Look {
@@ -474,6 +477,27 @@ impl Hero {
     }
 }
 
+/// Gestes des dialogues de ce niveau qui ne sont pas déjà chargés.
+fn gestures(content: &Path, npcs: &[Npc]) -> Vec<&'static str> {
+    let Some(folder) = dialogue::folder(content) else { return vec![] };
+    let files: HashSet<&str> = npcs.iter().filter(|n| n.look.kind == Kind::Human).flat_map(|n| &n.part.talks).map(|t| t.file.as_str()).filter(|f| !f.is_empty()).collect();
+    let mut wanted: HashSet<String> = files.into_iter().filter_map(|f| dialogue::load(&folder, f)).flat_map(|d| d.gestures().map(str::to_string).collect::<Vec<_>>()).collect();
+    wanted.insert("torso-talk-neutral".to_string());
+    wanted.into_iter().filter(|w| !ANIMATIONS.contains(&w.as_str())).map(intern).collect()
+}
+
+/// Un nom gardé jusqu'à la fin du programme, une seule fois.
+fn intern(name: String) -> &'static str {
+    static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = names.get(name.as_str()) {
+        return known;
+    }
+    let kept: &'static str = name.leak();
+    names.insert(kept);
+    kept
+}
+
 /// Les humains du niveau : le joueur à part, les autres avec leur équipement.
 pub fn humans(
     content: &Path,
@@ -560,7 +584,7 @@ pub fn humans(
         }
     }
     let hero = player.and_then(|spawn| {
-        let (names, anims) = animations(content, Kind::Human, &ANIMATIONS);
+        let (names, anims) = animations(content, Kind::Human, &[&ANIMATIONS[..], &gestures(content, &npcs)].concat());
         // Les neuf premières sont indispensables.
         let anims = (names.iter().take(9).eq(ANIMATIONS.iter().take(9))).then_some(anims);
         match (anims, look(content, &assets, &Kits::new(), &spawn, colors_xml)) {

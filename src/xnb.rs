@@ -111,6 +111,12 @@ impl<'a> Reader<'a> {
     pub(crate) fn f32(&mut self) -> io::Result<f32> {
         Ok(f32::from_bits(self.u32()?))
     }
+    pub(crate) fn i64(&mut self) -> io::Result<i64> {
+        Ok(i64::from_le_bytes(self.bytes(8)?.try_into().unwrap()))
+    }
+    pub(crate) fn f64(&mut self) -> io::Result<f64> {
+        Ok(f64::from_bits(self.i64()? as u64))
+    }
     pub(crate) fn bool(&mut self) -> io::Result<bool> {
         Ok(self.u8()? != 0)
     }
