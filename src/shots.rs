@@ -632,6 +632,7 @@ impl Shot {
             }
         }
         // Une caisse cède sous le trait, qui perd de son élan.
+        level.vandal = self.launch.owner == Owner::Player;
         if level.pierce(from, (from.0 + (to.0 - from.0) * limit, from.1 + (to.1 - from.1) * limit), speed * ammo.punch) {
             self.velocity = (self.velocity.0 * 0.5, self.velocity.1 * 0.5);
             if ammo.on_impact {

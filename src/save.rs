@@ -37,6 +37,8 @@ pub struct Keep {
     pub lethe: u32,
     /// Ce qu'Apollon a confisqué : classe et solidités (SpecialSavedObjects).
     pub seized: Vec<(String, Vec<f32>)>,
+    /// LastGuardPay : secondes où aucun garde ne demande d'amende.
+    pub amnesty: f32,
 }
 
 /// Une partie, à l'instant où elle est enregistrée.
@@ -87,6 +89,7 @@ impl Save {
         let [a, b, c] = &keep.potions;
         line(out, "fioles", &[a, b, c]);
         line(out, "pieces", &[&keep.purse.coins]);
+        line(out, "amende", &[&keep.amnesty]);
         for recipe in &keep.purse.recipes {
             line(out, "recette", &[recipe]);
         }
@@ -147,6 +150,7 @@ impl Save {
             "sante" => (keep.health, keep.armor) = (f.option()?, f.option()?),
             "fioles" => keep.potions = [f.next()?, f.next()?, f.next()?],
             "pieces" => keep.purse.coins = f.next()?,
+            "amende" => keep.amnesty = f.next()?,
             "recette" => keep.purse.recipes.push(f.text()?),
             "objet" => pack.stacks.push((f.text()?, f.rest()?)),
             "saisi" => keep.seized.push((f.text()?, f.rest()?)),
@@ -327,7 +331,7 @@ mod tests {
     }
 
     fn sample() -> Save {
-        let mut keep = Keep { health: Some(0.1 + 0.2), potions: [0.0, 12.5, 0.0], ..Keep::default() };
+        let mut keep = Keep { health: Some(0.1 + 0.2), potions: [0.0, 12.5, 0.0], amnesty: 31.5, ..Keep::default() };
         keep.purse.coins = 42;
         keep.seized.push(("Arme/arc".into(), vec![12.0, 3.5]));
         keep.bag.add(ware("Arme/lance longue").unwrap(), 2);

@@ -91,6 +91,64 @@ impl Feud {
     }
 }
 
+/// Ce que le joueur est en train de faire, et qui peut déplaire.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Deeds {
+    /// InHostileZone, IsLockPicking, IsDestroyingObjects, et HasAttackers : quelqu'un s'en prend déjà à lui.
+    pub trespass: bool,
+    pub picking: bool,
+    pub breaking: bool,
+    pub hunted: bool,
+}
+
+/// Une action qui punit un méfait : il attaque le coupable, ou le fuit.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Crime {
+    pub gate: Gate,
+    /// Il faut tout ce qu'elle demande.
+    pub needs: Deeds,
+    pub within: f32,
+    pub lost: f32,
+    /// IgnoreLOS : même dans son dos ; IgnoreWalls : même à travers un mur.
+    pub behind: bool,
+    pub through: bool,
+    pub scares: bool,
+    /// DelayOnFirstSight.
+    pub delay: f32,
+}
+
+impl Crime {
+    pub fn list(root: Node) -> Vec<Crime> {
+        const OTHERS: [&str; 10] = ["IsAttacker", "IsCharging", "NoAttackers", "isAIState", "MusicType", "OnInteractTime", "AttackingOwner", "MaxFocusHealthPercent", "FocusAIState", "NeededPotion"];
+        let read = |n: Node| {
+            let needs = Deeds { trespass: says(n, "InHostileZone"), picking: says(n, "IsLockPicking"), breaking: says(n, "IsDestroyingObjects"), hunted: says(n, "HasAttackers") };
+            let (attacks, scares) = (says(n, "Attack"), says(n, "Scared"));
+            let player = words(n, "AIType").iter().any(|w| w == "PLAYER");
+            if needs == Deeds::default() || !(attacks || scares) || !player || OTHERS.iter().any(|o| child(n, o).is_some()) {
+                return None;
+            }
+            let number = |name, default: f32| Some(value(n, name)).filter(|v| *v != 0.0).unwrap_or(default);
+            let within = number("FocusDistance", 20.0);
+            Some(Crime {
+                gate: Gate::read(n),
+                needs,
+                within,
+                lost: number("FocusLostDistance", 30.0).max(within),
+                behind: says(n, "IgnoreLOS"),
+                through: says(n, "IgnoreWalls") || says(n, "IgnoreWallsToFirstFind"),
+                scares: scares && !attacks,
+                delay: value(n, "DelayOnFirstSight"),
+            })
+        };
+        root.descendants().filter(|n| n.has_tag_name("CharacterAction")).filter_map(read).collect()
+    }
+
+    pub fn punishes(&self, deeds: &Deeds) -> bool {
+        let n = &self.needs;
+        (!n.trespass || deeds.trespass) && (!n.picking || deeds.picking) && (!n.breaking || deeds.breaking) && (!n.hunted || deeds.hunted)
+    }
+}
+
 /// La meilleure cible : la dernière règle d'abord, puis la plus proche. Chaque candidat : règle, distance, cible.
 pub fn best<T: Copy>(list: impl Iterator<Item = (usize, f32, T)>) -> Option<(usize, f32, T)> {
     list.max_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)))
@@ -99,6 +157,21 @@ pub fn best<T: Copy>(list: impl Iterator<Item = (usize, f32, T)>) -> Option<(usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn punit_les_mefaits() {
+        let xml = "<C><CharacterActions>
+            <CharacterAction><AIType>PLAYER</AIType><InHostileZone>true</InHostileZone><FocusDistance>50</FocusDistance><FocusLostDistance>80</FocusLostDistance><DelayOnFirstSight>0.5</DelayOnFirstSight><Attack>true</Attack></CharacterAction>
+            <CharacterAction><AIType>PLAYER</AIType><InHostileZone>true</InHostileZone><IsDestroyingObjects>true</IsDestroyingObjects><Scared>true</Scared></CharacterAction>
+            <CharacterAction><AIType>PLAYER</AIType><IsAttacker>true</IsAttacker><Attack>true</Attack></CharacterAction>
+        </CharacterActions></C>";
+        let crimes = Crime::list(roxmltree::Document::parse(xml).unwrap().root_element());
+        assert_eq!(crimes.len(), 2);
+        let trespass = Deeds { trespass: true, ..Deeds::default() };
+        assert!(crimes[0].punishes(&trespass) && !crimes[1].punishes(&trespass) && crimes[1].scares);
+        assert!(crimes[1].punishes(&Deeds { breaking: true, ..trespass }) && !crimes[0].punishes(&Deeds { breaking: true, ..Deeds::default() }));
+        assert_eq!((crimes[0].lost, crimes[0].delay), (80.0, 0.5));
+    }
 
     #[test]
     fn lit_et_choisit() {

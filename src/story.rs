@@ -6,7 +6,7 @@
 use crate::character::find;
 use crate::chatter::{Gaze, Line};
 use crate::errands::{Errand, Follow};
-use crate::feuds::Feud;
+use crate::feuds::{Crime, Feud};
 use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -224,6 +224,9 @@ pub struct Talk {
     pub needed: bool,
     /// EndDelay.
     pub pause: f32,
+    /// GuardStop : il arrête le joueur et demande une amende, s'il a de quoi (HasCoins).
+    pub fine: bool,
+    pub coins: u32,
     before: Event,
     after: Event,
 }
@@ -235,10 +238,9 @@ impl Talk {
         let (before, after) = (event("BeforeDialogEvent"), event("AfterDialogEvent"));
         let others = text(node, "AIType").is_some_and(|t| !t.split_whitespace().any(|w| w == "PLAYER"));
         let file = text(node, "Dialog").unwrap_or_default().replace("\\\\", "/").replace('\\', "/");
-        // GuardStop et HasCoins : les amendes des gardes ne sont pas portées.
         // Ce qu'un personnage dit à un autre ne compte que si l'histoire en dépend.
         let others = others && (after.is_idle() || !flag(node, "ForceConversation") || Gate::read(node).is_free());
-        if (before.is_idle() && after.is_idle() && file.is_empty()) || others || flag(node, "GuardStop") || child(node, "HasCoins").is_some() {
+        if (before.is_idle() && after.is_idle() && file.is_empty()) || others {
             return None;
         }
         Some(Talk {
@@ -261,6 +263,8 @@ impl Talk {
             sells: flag(node, "HasBuyItems"),
             needed: flag(node, "NeededItems"),
             pause: number(node, "EndDelay").unwrap_or(0.0),
+            fine: flag(node, "GuardStop"),
+            coins: number(node, "HasCoins").unwrap_or(0.0) as u32,
             before,
             after,
         })
@@ -326,6 +330,8 @@ pub struct Part {
     pub lines: Vec<Line>,
     pub voices: usize,
     pub gazes: Vec<Gaze>,
+    /// Ce qu'il ne tolère pas.
+    pub crimes: Vec<Crime>,
 }
 
 impl Part {
