@@ -105,6 +105,12 @@ pub fn read(file: &[u8]) -> io::Result<(Font, Texture)> {
 }
 
 impl Font {
+    /// Une police sans lettres, pour les essais.
+    #[cfg(test)]
+    pub(crate) fn blank(line: f32) -> Font {
+        Font { line, spacing: 0.0, chars: vec![], glyphs: vec![], size: (1.0, 1.0) }
+    }
+
     /// La police du jeu n'a pas toujours les accents : on retombe sur la lettre nue.
     fn glyph(&self, c: char) -> Option<&Glyph> {
         let plain = match c {
@@ -153,7 +159,7 @@ impl Font {
     }
 }
 
-fn quad(image: usize, [x, y, w, h]: [f32; 4], [u, v, uw, vh]: [f32; 4], screen: (f32, f32), color: [f32; 4], mode: Mode) -> (usize, [Vertex; 6]) {
+pub(crate) fn quad(image: usize, [x, y, w, h]: [f32; 4], [u, v, uw, vh]: [f32; 4], screen: (f32, f32), color: [f32; 4], mode: Mode) -> (usize, [Vertex; 6]) {
     let corner = |cx: f32, cy: f32| Vertex {
         position: [(x + w * cx) / screen.0 * 2.0 - 1.0, 1.0 - (y + h * cy) / screen.1 * 2.0],
         uv: [u + uw * cx, v + vh * cy],

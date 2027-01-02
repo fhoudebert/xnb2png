@@ -91,6 +91,12 @@ const FADE: (f32, f32) = (1.5, 1.5);
 const COMBAT_FADE: (f32, f32) = (3.5, 5.5);
 
 impl Soundtrack {
+    /// La musique de l'accueil, hors de toute partie.
+    pub fn home(&mut self, desk: &mut Desk, name: &str) {
+        self.combat.play(desk, "Combat_Silence", COMBAT_FADE);
+        self.main.play(desk, name, FADE);
+    }
+
     /// Un pas de 1/60 s.
     pub fn step(&mut self, desk: &mut Desk, score: &Score, mood: &Mood, holds: impl Fn(&str) -> bool) {
         let second = score.second.as_deref().filter(|_| score.when.as_deref().is_none_or(&holds) && !score.unless.as_deref().is_some_and(&holds));

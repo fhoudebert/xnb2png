@@ -1,0 +1,739 @@
+//! Écran d'accueil et menu de pause (MenuScreen.cs, MenuEntry.cs et Start.MainMenu).
+use crate::font::{quad, Font};
+use crate::hud::load_font;
+use crate::noise;
+use crate::save::{Saved, Shelf};
+use crate::scene::{Mode, Vertex};
+use crate::xnb::{self, Texture};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+pub type Quad = (usize, [Vertex; 6]);
+
+/// Les images du menu se numérotent à part de celles du niveau.
+pub const BASE: usize = 1 << 24;
+
+/// Tous les mots du menu : une autre langue se fera en une seule table de plus.
+pub struct Words {
+    resume: &'static str,
+    go_on: &'static str,
+    campaign: &'static str,
+    options: &'static str,
+    credits: &'static str,
+    quit: &'static str,
+    load: &'static str,
+    new: &'static str,
+    save: &'static str,
+    last: &'static str,
+    home: &'static str,
+    back: &'static str,
+    yes: &'static str,
+    no: &'static str,
+    sure: &'static str,
+    select: &'static str,
+    slot: &'static str,
+    /// La police des titres n'a pas de chiffres.
+    numbers: [&'static str; 3],
+    fresh: &'static str,
+    reuse: &'static str,
+    empty: &'static str,
+    auto: &'static str,
+    quick: &'static str,
+    effects: &'static str,
+    music: &'static str,
+    voice: &'static str,
+    subtitles: &'static str,
+    full: &'static str,
+    on: &'static str,
+    off: &'static str,
+    pub loading: &'static str,
+    moments: [&'static str; 4],
+    team: &'static [&'static str],
+}
+
+pub const ENGLISH: Words = Words {
+    resume: "Resume",
+    go_on: "Continue",
+    campaign: "Campaign",
+    options: "Options",
+    credits: "Credits",
+    quit: "Quit",
+    load: "Load Game",
+    new: "New Game",
+    save: "Save Game",
+    last: "Last Save",
+    home: "Main Menu",
+    back: "Back",
+    yes: "Yes",
+    no: "No",
+    sure: "Are you sure?",
+    select: "Select Slot",
+    slot: "Slot",
+    numbers: ["One", "Two", "Three"],
+    fresh: "New Slot",
+    reuse: "Use Slot",
+    empty: "EMPTY",
+    auto: "Auto",
+    quick: "Quick",
+    effects: "SFX",
+    music: "Music",
+    voice: "Voice",
+    subtitles: "Ingame Subtitles",
+    full: "FullScreen",
+    on: "On",
+    off: "Off",
+    loading: "Loading...",
+    moments: ["Just now", "minutes ago", "hours ago", "days ago"],
+    team: &["APOTHEON", "A game by Alientrap", "", "Private port to Rust and Linux,", "written to learn.", "", "The original credits are a video", "that this port does not play."],
+};
+
+/// Réglages gardés d'une partie à l'autre.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Settings {
+    /// EffectsVolume, MusicVolume et VoiceVolume, sur cent.
+    pub volumes: [i32; 3],
+    /// GestureText.
+    pub subtitles: bool,
+    pub full: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { volumes: [100; 3], subtitles: false, full: false }
+    }
+}
+
+impl Settings {
+    pub fn write(&self) -> String {
+        let [a, b, c] = self.volumes;
+        format!("bruits {a}\nmusique {b}\nvoix {c}\nsous-titres {}\nplein-ecran {}\n", self.subtitles, self.full)
+    }
+
+    /// Une ligne illisible ou inconnue laisse la valeur d'origine.
+    pub fn read(text: &str) -> Settings {
+        let mut s = Settings::default();
+        for (word, value) in text.lines().filter_map(|l| l.split_once(' ')) {
+            let (volume, flag) = (value.parse::<i32>().ok().map(|v| v.clamp(0, 100)), value.parse().ok());
+            match word {
+                "bruits" => s.volumes[0] = volume.unwrap_or(s.volumes[0]),
+                "musique" => s.volumes[1] = volume.unwrap_or(s.volumes[1]),
+                "voix" => s.volumes[2] = volume.unwrap_or(s.volumes[2]),
+                "sous-titres" => s.subtitles = flag.unwrap_or(s.subtitles),
+                "plein-ecran" => s.full = flag.unwrap_or(s.full),
+                _ => {}
+            }
+        }
+        s
+    }
+}
+
+/// Ce que demande le joueur, une fois sorti du menu.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Act {
+    Resume,
+    /// Nouvelle partie dans cet emplacement.
+    New(u32),
+    /// Cette partie, de cet emplacement.
+    Open(u32, PathBuf),
+    /// Enregistrer sous ce numéro.
+    Save(u32),
+    Home,
+    Quit,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Press {
+    Step(i32),
+    /// Gauche ou droite : un volume.
+    Side(i32),
+    Confirm,
+    Back,
+    Point(f32, f32),
+    Click(f32, f32),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum Page {
+    Main,
+    Campaign,
+    NewSlot,
+    LoadSlot,
+    Load(u32),
+    Save,
+    Options,
+    Credits,
+    Sure(Act),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum What {
+    Bar,
+    Go(Page),
+    Do(Act),
+    Back,
+    Volume(usize),
+    Subtitles,
+    Full,
+}
+
+struct Entry {
+    text: String,
+    /// LargeText.
+    large: bool,
+    what: What,
+    saved: Option<Saved>,
+}
+
+struct Sheet {
+    page: Page,
+    title: Option<String>,
+    entries: Vec<Entry>,
+    chosen: Option<usize>,
+    /// SidebarScale.
+    wide: f32,
+}
+
+pub struct Menu {
+    sheets: Vec<Sheet>,
+    /// Ouvert par-dessus la partie.
+    popup: bool,
+    shelf: Option<Shelf>,
+    /// Emplacement de la partie en cours.
+    slot: u32,
+    /// Noms des lieux, par fichier en minuscules.
+    names: HashMap<String, String>,
+    pub settings: Settings,
+    words: &'static Words,
+    /// MenuBackgroundOffset et LightPosition, pour 1920 pixels de large.
+    drift: f32,
+    light: (f32, f32),
+    aim: Option<(f32, f32)>,
+}
+
+const SLOTS: u32 = 3;
+/// Parties que l'on enregistre soi-même, par emplacement.
+const KEPT: u32 = 5;
+/// SidebarWidth.
+const WIDTH: f32 = 491.0;
+const PALE: [f32; 4] = [234.0 / 255.0, 233.0 / 255.0, 207.0 / 255.0, 1.0];
+const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+const WHITE: [f32; 4] = [1.0; 4];
+/// DarkSlateGray.
+const SLATE: [f32; 4] = [47.0 / 255.0, 79.0 / 255.0, 79.0 / 255.0, 1.0];
+
+impl Menu {
+    pub fn new(shelf: Option<Shelf>, slot: u32, popup: bool, names: HashMap<String, String>, settings: Settings) -> Menu {
+        let mut menu = Menu { sheets: vec![], popup, shelf, slot, names, settings, words: &ENGLISH, drift: 0.0, light: (960.0, 540.0), aim: None };
+        let first = menu.sheet(Page::Main);
+        menu.sheets.push(first);
+        menu
+    }
+
+    fn saves(&self, slot: u32) -> Vec<Saved> {
+        self.shelf.as_ref().map_or_else(Vec::new, |s| s.slot(slot).list())
+    }
+
+    /// La dernière partie, tous emplacements confondus.
+    fn latest(&self) -> Option<(u32, Saved)> {
+        (1..=SLOTS).filter_map(|n| Some((n, self.saves(n).into_iter().next()?))).max_by_key(|(_, s)| s.when)
+    }
+
+    fn place(&self, level: &str) -> String {
+        self.names.get(&level.to_lowercase()).cloned().unwrap_or_else(|| level.to_string())
+    }
+
+    fn sheet(&self, page: Page) -> Sheet {
+        let w = self.words;
+        let entry = |text: &str, large, what| Entry { text: text.to_string(), large, what, saved: None };
+        let bar = || entry("", false, What::Bar);
+        let back = |large| entry(w.back, large, What::Back);
+        let (mut title, mut wide, mut list) = (None, 1.0, vec![]);
+        match &page {
+            Page::Main if self.popup => {
+                list.extend([entry(w.resume, true, What::Do(Act::Resume)), bar(), entry(w.save, true, What::Go(Page::Save))]);
+                let last = self.saves(self.slot).into_iter().next();
+                list.extend(last.map(|s| entry(w.last, true, What::Do(Act::Open(self.slot, s.path)))));
+                list.extend([entry(w.load, true, What::Go(Page::Load(self.slot))), bar(), entry(w.options, true, What::Go(Page::Options))]);
+                list.extend([entry(w.home, true, What::Go(Page::Sure(Act::Home))), entry(w.quit, true, What::Go(Page::Sure(Act::Quit)))]);
+            }
+            Page::Main => {
+                let last = self.latest();
+                let campaign = if last.is_some() { What::Go(Page::Campaign) } else { What::Do(Act::New(1)) };
+                list.extend(last.map(|(n, s)| entry(w.go_on, true, What::Do(Act::Open(n, s.path)))));
+                list.extend([entry(w.campaign, true, campaign), entry(w.options, true, What::Go(Page::Options)), entry(w.credits, true, What::Go(Page::Credits)), entry(w.quit, true, What::Go(Page::Sure(Act::Quit)))]);
+            }
+            Page::Campaign => {
+                let used: Vec<u32> = (1..=SLOTS).filter(|n| !self.saves(*n).is_empty()).collect();
+                let load = if let [only] = used[..] { Page::Load(only) } else { Page::LoadSlot };
+                list.extend([entry(w.load, true, What::Go(load)), entry(w.new, true, What::Go(Page::NewSlot)), back(true)]);
+            }
+            Page::NewSlot => {
+                (title, wide) = (Some(w.select.to_string()), 1.25);
+                let (used, free): (Vec<u32>, Vec<u32>) = (1..=SLOTS).partition(|n| !self.saves(*n).is_empty());
+                list.extend(free.first().map(|n| entry(w.fresh, false, What::Do(Act::New(*n)))));
+                list.extend(used.iter().map(|n| entry(&format!("{} {n}", w.reuse), false, What::Do(Act::New(*n)))));
+                list.extend([bar(), back(false)]);
+            }
+            Page::LoadSlot => {
+                (title, wide) = (Some(w.slot.to_string()), 1.25);
+                let used = (1..=SLOTS).filter(|n| !self.saves(*n).is_empty());
+                list.extend(used.map(|n| entry(&format!("{} {n}", w.slot), false, What::Go(Page::Load(n)))));
+                list.extend([bar(), back(false)]);
+            }
+            Page::Load(slot) => {
+                (title, wide) = (Some(format!("{} {}", w.slot, w.numbers[(*slot as usize - 1).min(2)])), 1.25);
+                list.extend(self.saves(*slot).into_iter().map(|s| Entry { text: format!("{} - {}", self.kind(&s.name), self.place(&s.level)), large: false, what: What::Do(Act::Open(*slot, s.path.clone())), saved: Some(s) }));
+                list.extend([bar(), back(false)]);
+            }
+            Page::Save => {
+                (title, wide) = (Some(w.save.to_string()), 1.25);
+                let saves = self.saves(self.slot);
+                list.extend((1..=KEPT).map(|n| {
+                    let old = saves.iter().find(|s| s.name == format!("partie{n}")).cloned();
+                    let place = old.as_ref().map_or_else(|| w.empty.to_string(), |s| self.place(&s.level));
+                    Entry { text: format!("{n} - {place}"), large: false, what: What::Do(Act::Save(n)), saved: old }
+                }));
+                list.extend([bar(), back(false)]);
+            }
+            Page::Options => {
+                (title, wide) = (Some(w.options.to_uppercase()), 1.1);
+                list.extend((0..3).map(|i| entry("", false, What::Volume(i))));
+                list.extend([entry("", false, What::Subtitles), bar(), entry("", false, What::Full), bar(), back(false)]);
+            }
+            Page::Credits => {
+                title = Some(w.credits.to_string());
+                list.push(back(false));
+            }
+            Page::Sure(act) => {
+                title = Some(w.sure.to_string());
+                list.extend([entry(w.yes, true, What::Do(act.clone())), entry(w.no, true, What::Back)]);
+            }
+        }
+        let mut sheet = Sheet { page, title, entries: list, chosen: None, wide };
+        self.fill(&mut sheet);
+        sheet
+    }
+
+    fn kind(&self, name: &str) -> String {
+        let digits = name.trim_start_matches(|c: char| !c.is_ascii_digit());
+        match name.trim_end_matches(|c: char| c.is_ascii_digit()) {
+            "auto" => format!("{} {digits}", self.words.auto),
+            "rapide" => format!("{} {digits}", self.words.quick),
+            "partie" => digits.to_string(),
+            _ => name.to_string(),
+        }
+    }
+
+    /// Les réglages montrent leur valeur.
+    fn fill(&self, sheet: &mut Sheet) {
+        let (w, s) = (self.words, &self.settings);
+        let flag = |on| if on { w.on } else { w.off };
+        for e in &mut sheet.entries {
+            match e.what {
+                What::Volume(i) => e.text = format!("{}:  {}%", [w.effects, w.music, w.voice][i], s.volumes[i]),
+                What::Subtitles => e.text = format!("{}: {}", w.subtitles, flag(s.subtitles)),
+                What::Full => e.text = format!("{}: {}", w.full, flag(s.full)),
+                _ => {}
+            }
+        }
+    }
+
+    fn top(&mut self) -> &mut Sheet {
+        self.sheets.last_mut().expect("le menu a toujours une page")
+    }
+
+    /// Le centre de la page est-il un aperçu de partie, sur fond noir (LoadingImages) ?
+    fn bare(&self) -> bool {
+        self.sheets.last().is_some_and(|s| matches!(s.page, Page::Load(_) | Page::Save | Page::Credits))
+    }
+
+    pub fn credits(&self) -> bool {
+        self.sheets.last().is_some_and(|s| s.page == Page::Credits)
+    }
+
+    /// Un geste du joueur ; rend ce qu'il demande à la partie.
+    pub fn press(&mut self, press: Press, art: &Art, screen: (f32, f32)) -> Option<Act> {
+        match press {
+            Press::Step(by) => {
+                self.aim = None;
+                let sheet = self.top();
+                let count = sheet.entries.len() as i32;
+                let mut at = sheet.chosen.map_or(if by > 0 { -1 } else { count }, |c| c as i32);
+                loop {
+                    at = (at + by.signum()).rem_euclid(count.max(1));
+                    if sheet.entries.get(at as usize).is_none_or(|e| e.what != What::Bar) {
+                        break;
+                    }
+                }
+                sheet.chosen = Some(at as usize);
+                noise::flat("UI_Menu_Hover");
+                None
+            }
+            Press::Point(x, y) => {
+                let scale = screen.0 / 1920.0;
+                self.aim = Some((x / scale, y / scale));
+                let row = self.row(art, screen, (x, y));
+                let sheet = self.top();
+                if row.is_some() && row != sheet.chosen {
+                    noise::flat("UI_Menu_Hover");
+                }
+                sheet.chosen = row;
+                None
+            }
+            Press::Click(x, y) => {
+                self.press(Press::Point(x, y), art, screen);
+                let sheet = self.top();
+                let left = x < screen.0 / 1920.0 * WIDTH * 0.54 * sheet.wide;
+                match sheet.chosen.map(|c| &sheet.entries[c].what) {
+                    Some(What::Volume(_)) => self.press(Press::Side(if left { -1 } else { 1 }), art, screen),
+                    Some(_) => self.press(Press::Confirm, art, screen),
+                    None => None,
+                }
+            }
+            Press::Side(by) => {
+                let sheet = self.top();
+                if let Some(What::Volume(i)) = sheet.chosen.map(|c| &sheet.entries[c].what).cloned() {
+                    self.settings.volumes[i] = (self.settings.volumes[i] + 10 * by.signum()).clamp(0, 100);
+                    self.changed();
+                }
+                None
+            }
+            Press::Back => {
+                noise::flat("UI_Menu_Back");
+                if self.sheets.len() > 1 {
+                    self.sheets.pop();
+                    return None;
+                }
+                if self.popup {
+                    return Some(Act::Resume);
+                }
+                self.open(Page::Sure(Act::Quit));
+                None
+            }
+            Press::Confirm => {
+                let sheet = self.top();
+                match sheet.chosen.map(|c| sheet.entries[c].what.clone())? {
+                    What::Bar | What::Volume(_) => None,
+                    What::Back => self.press(Press::Back, art, screen),
+                    What::Go(page) => {
+                        noise::flat("UI_Menu_Click");
+                        self.open(page);
+                        None
+                    }
+                    What::Do(act) => {
+                        noise::flat(if matches!(act, Act::New(_) | Act::Open(..)) { "UI_Menu_StartGame" } else { "UI_Menu_Click" });
+                        Some(act)
+                    }
+                    What::Subtitles => {
+                        self.settings.subtitles = !self.settings.subtitles;
+                        self.changed();
+                        None
+                    }
+                    What::Full => {
+                        self.settings.full = !self.settings.full;
+                        self.changed();
+                        None
+                    }
+                }
+            }
+        }
+    }
+
+    fn open(&mut self, page: Page) {
+        let mut sheet = self.sheet(page);
+        // Au clavier, la première ligne est choisie d'avance.
+        sheet.chosen = Some(0).filter(|_| self.aim.is_none());
+        self.sheets.push(sheet);
+    }
+
+    fn changed(&mut self) {
+        noise::flat("UI_Menu_Change");
+        let mut sheets = std::mem::take(&mut self.sheets);
+        sheets.iter_mut().for_each(|s| self.fill(s));
+        self.sheets = sheets;
+    }
+
+    /// Un pas de 1/60 s : la frise avance, la lumière suit la souris ou la ligne choisie.
+    pub fn step(&mut self, art: &Art, screen: (f32, f32)) {
+        let length = art.size(Pic::Left).0 + art.size(Pic::Right).0;
+        self.drift = (self.drift + 0.4) % length;
+        let scale = screen.0 / 1920.0;
+        let row = self.top().chosen.unwrap_or(0);
+        let to = self.aim.or_else(|| self.rows(art, screen).get(row).map(|r| (r.0 / scale, r.1 / scale))).unwrap_or(self.light);
+        self.light = (self.light.0 + (to.0 - self.light.0) * 0.1, self.light.1 + (to.1 - self.light.1) * 0.1);
+    }
+
+    /// Où est la lumière, en pixels.
+    pub fn light(&self, screen: (f32, f32)) -> (f32, f32) {
+        let scale = screen.0 / 1920.0;
+        (self.light.0 * scale, self.light.1 * scale)
+    }
+
+    /// Centre et hauteur de chaque ligne (UpdateMenuEntryLocations).
+    fn rows(&self, art: &Art, screen: (f32, f32)) -> Vec<(f32, f32, f32)> {
+        let Some(sheet) = self.sheets.last() else { return vec![] };
+        let scale = screen.0 / 1920.0;
+        let high = |e: &Entry| scale * if e.large { art.big.0.line * 1.5 } else { art.small.0.line };
+        let total: f32 = sheet.entries.iter().map(high).sum();
+        let mut y = screen.1 / 2.0 - total / 2.0;
+        sheet.entries.iter().map(|e| {
+            let row = (WIDTH * sheet.wide * scale * 0.54, y, high(e));
+            y += row.2;
+            row
+        }).collect()
+    }
+
+    fn row(&self, art: &Art, screen: (f32, f32), (x, y): (f32, f32)) -> Option<usize> {
+        let sheet = self.sheets.last()?;
+        let inside = x < WIDTH * sheet.wide * screen.0 / 1920.0;
+        let rows = self.rows(art, screen);
+        rows.iter().zip(&sheet.entries).position(|(r, e)| inside && e.what != What::Bar && (y - r.1).abs() <= r.2 / 2.0)
+    }
+
+    /// Frise, bandeau et lignes. `tint` : LastLevelColor.
+    pub fn draw(&self, art: &Art, screen: (f32, f32), tint: [f32; 3]) -> Vec<Quad> {
+        let Some(sheet) = self.sheets.last() else { return vec![] };
+        let (scale, height) = (screen.0 / 1920.0, screen.1);
+        let tint = [tint[0], tint[1], tint[2], 1.0];
+        let mut p = Painter { art, screen, quads: vec![] };
+        let wide = WIDTH * sheet.wide;
+        if self.popup {
+            p.fill([0.0, 0.0, screen.0, height], [0.0, 0.0, 0.0, 0.6]);
+        } else if !self.bare() {
+            let mut x = WIDTH - self.drift;
+            for pic in [Pic::Left, Pic::Right, Pic::Left] {
+                let (w, h) = art.size(pic);
+                p.pic(pic, [x * scale, 0.0, w * scale, h * scale], WHITE);
+                x += w;
+            }
+        }
+        p.fill([0.0, 0.0, wide * scale, height], tint);
+        let rows = self.rows(art, screen);
+        if let (Some(title), Some(first)) = (&sheet.title, rows.first()) {
+            let (w, h) = art.size(Pic::Select);
+            let (x, y) = (first.0, first.1 - 80.0 * scale);
+            p.pic(Pic::Select, [x - w / 2.0 * sheet.wide * scale, y - (h / 2.0 + 6.0).floor() * scale, w * sheet.wide * scale, h * scale], tint);
+            let size = (art.big.0.width(title), art.big.0.line);
+            p.text(&art.big, title, (x - size.0 / 2.0 * scale, y - size.1 / 2.0 * scale), WHITE);
+        }
+        for (i, (e, &(x, y, _))) in sheet.entries.iter().zip(&rows).enumerate() {
+            self.entry(&mut p, sheet, i, e, (x, y), tint);
+        }
+        let (start, end) = (art.size(Pic::Start).0, art.size(Pic::Side).0);
+        p.pic(Pic::Start, [0.0, 0.0, start * scale, height], tint);
+        p.pic(Pic::Side, [(wide - end) * scale, 0.0, end * scale, height], tint);
+        let middle = (wide * scale + screen.0) / 2.0;
+        if self.credits() {
+            p.block(self.words.team, (middle, height / 2.0), None);
+        } else if let Some(saved) = sheet.chosen.and_then(|c| sheet.entries[c].saved.as_ref()) {
+            let lines = [self.place(&saved.level), ago(saved.when, self.words)];
+            p.block(&lines.each_ref().map(String::as_str), (middle, height / 2.0), Some(tint));
+        }
+        p.quads
+    }
+
+    fn entry(&self, p: &mut Painter, sheet: &Sheet, i: usize, e: &Entry, (x, y): (f32, f32), tint: [f32; 4]) {
+        let (art, scale, chosen) = (p.art, p.screen.0 / 1920.0, sheet.chosen == Some(i));
+        if e.what == What::Bar {
+            let (w, h) = art.size(Pic::Bar);
+            let up = if i > 0 && sheet.entries[i - 1].large { h * 1.5 } else { h / 2.0 };
+            p.pic(Pic::Bar, [x - w / 2.0 * sheet.wide * scale, y - up * scale, w * sheet.wide * scale, h * scale], tint);
+            return;
+        }
+        if e.large && chosen {
+            let (w, h) = art.size(Pic::Select);
+            p.pic(Pic::Select, [x - w / 2.0 * scale, y - (h / 2.0 + 6.0) * scale, w * scale, h * scale], tint);
+        }
+        let font = if e.large { &art.big } else { &art.small };
+        let (width, line) = (font.0.width(&e.text), font.0.line);
+        let at = (x - width / 2.0 * scale, y - line / 2.0 * scale);
+        let color = if chosen { PALE } else { BLACK };
+        if let Some(rest) = e.text.strip_prefix('Q').filter(|_| e.large) {
+            // La queue du Q passe sous la lettre suivante.
+            p.text(font, "Q", at, color);
+            p.text(font, rest, (at.0 + 40.0 * scale, at.1), color);
+            return;
+        }
+        if e.large {
+            p.text(font, &e.text, (at.0 + 1.0, at.1 + 1.0), SLATE);
+        }
+        p.text(font, &e.text, at, color);
+        if !e.large && chosen {
+            let (w, h) = art.size(Pic::Arrow);
+            let (half, both) = (width * scale / 2.0, matches!(e.what, What::Volume(_)));
+            let left = [x - half - w * scale - 10.0, y - h / 2.0 * scale, w * scale, h * scale];
+            p.turned(Pic::Arrow, left, tint, both);
+            if both {
+                p.turned(Pic::Arrow, [x + half + 10.0, left[1], left[2], left[3]], tint, false);
+            }
+        }
+    }
+}
+
+/// Il y a combien de temps.
+fn ago(when: SystemTime, words: &Words) -> String {
+    let minutes = SystemTime::now().duration_since(when).map_or(0, |d| d.as_secs() / 60);
+    let [now, m, h, d] = words.moments;
+    match minutes {
+        0..=1 => now.to_string(),
+        2..=119 => format!("{minutes} {m}"),
+        120..=2879 => format!("{} {h}", minutes / 60),
+        _ => format!("{} {d}", minutes / 1440),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pic {
+    White,
+    Left,
+    Right,
+    Side,
+    Start,
+    Select,
+    Bar,
+    Arrow,
+    /// Taches, relief et coins sombres, étirés sur tout l'écran.
+    Surface,
+    Bump,
+    Vignette,
+    /// L'écran de chargement.
+    Loading,
+}
+
+const FILES: [&str; 11] = [
+    "ui-main-background01", "ui-main-background02", "ui-main-sidebox-white", "ui-main-sidebox-white-start", "ui-main-selectionbox-white", "ui-seperationbar-white",
+    "ui-selectionarrow-white", "menu-surface", "bumpmap", "vignette", "main-menu",
+];
+
+/// Images et polices du menu.
+pub struct Art {
+    pub textures: Vec<Texture>,
+    big: (Font, usize),
+    small: (Font, usize),
+}
+
+impl Art {
+    pub fn load(content: &Path) -> Result<Art, String> {
+        let mut textures = vec![Texture { width: 1, height: 1, rgba: vec![255; 4] }];
+        for file in FILES {
+            let name = format!("UI/Menu/{file}.xnb");
+            let path = crate::character::find(content, &name).ok_or_else(|| format!("{name} introuvable"))?;
+            let data = fs::read(path).map_err(|e| format!("{name} : {e}"))?;
+            textures.push(xnb::read_texture(&data).map_err(|e| format!("{name} : {e}"))?);
+        }
+        let mut font = |name: &str| load_font(content, name, &mut textures).ok_or_else(|| format!("{name} introuvable"));
+        let (big, small) = (font("Fonts/CapitalisTypOasis_32.xnb")?, font("Fonts/TimesNewRoman_28.xnb")?);
+        Ok(Art { textures, big, small })
+    }
+
+    fn size(&self, pic: Pic) -> (f32, f32) {
+        let t = &self.textures[pic as usize];
+        (t.width as f32, t.height as f32)
+    }
+
+    /// Une image étirée sur tout l'écran.
+    pub fn whole(&self, pic: Pic, screen: (f32, f32), shade: f32) -> Quad {
+        quad(BASE + pic as usize, [0.0, 0.0, screen.0, screen.1], [0.0, 0.0, 1.0, 1.0], screen, [shade; 4], Mode::Plain)
+    }
+
+    /// LoadingScreen, sans ses conseils.
+    pub fn loading(&self, screen: (f32, f32), words: &Words) -> Vec<Quad> {
+        let mut p = Painter { art: self, screen, quads: vec![self.whole(Pic::Loading, screen, 1.0)] };
+        p.block(&[words.loading], (screen.0 / 2.0, screen.1 / 2.0), None);
+        p.quads
+    }
+}
+
+struct Painter<'a> {
+    art: &'a Art,
+    screen: (f32, f32),
+    quads: Vec<Quad>,
+}
+
+impl Painter<'_> {
+    fn turned(&mut self, pic: Pic, place: [f32; 4], color: [f32; 4], flip: bool) {
+        let uv = if flip { [1.0, 0.0, -1.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] };
+        self.quads.push(quad(BASE + pic as usize, place, uv, self.screen, color, Mode::Plain));
+    }
+
+    fn pic(&mut self, pic: Pic, place: [f32; 4], color: [f32; 4]) {
+        self.turned(pic, place, color, false);
+    }
+
+    /// Couleur prémultipliée.
+    fn fill(&mut self, place: [f32; 4], color: [f32; 4]) {
+        self.pic(Pic::White, place, color);
+    }
+
+    fn text(&mut self, font: &(Font, usize), text: &str, at: (f32, f32), color: [f32; 4]) {
+        self.quads.extend(font.0.write(text, at, self.screen, self.screen.0 / 1920.0, BASE + font.1, color, Mode::Plain));
+    }
+
+    /// Des lignes centrées, dans un cadre s'il a une couleur ; sans cadre, en clair.
+    fn block(&mut self, lines: &[&str], (x, y): (f32, f32), frame: Option<[f32; 4]>) {
+        let (art, scale) = (self.art, self.screen.0 / 1920.0);
+        let font = &art.small;
+        let wide = lines.iter().map(|l| font.0.width(l)).fold(0.0, f32::max);
+        let (w, h, line) = ((wide + 80.0) * scale, (font.0.line * lines.len() as f32 + 40.0) * scale, font.0.line * scale);
+        if let Some(tint) = frame {
+            for (out, color) in [(9.0, tint), (6.0, BLACK), (3.0, tint)] {
+                let out = out * scale;
+                self.fill([x - w / 2.0 - out, y - h / 2.0 - out, w + 2.0 * out, h + 2.0 * out], color);
+            }
+        }
+        let color = if frame.is_some() { BLACK } else { PALE };
+        for (i, text) in lines.iter().enumerate() {
+            let at = (x - font.0.width(text) / 2.0 * scale, y - h / 2.0 + 20.0 * scale + line * i as f32);
+            self.text(font, text, at, color);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn art() -> Art {
+        let plain = || Texture { width: 100, height: 20, rgba: vec![] };
+        Art { textures: (0..14).map(|_| plain()).collect(), big: (Font::blank(40.0), 12), small: (Font::blank(30.0), 13) }
+    }
+
+    fn texts(menu: &Menu) -> Vec<&str> {
+        menu.sheets.last().unwrap().entries.iter().filter(|e| e.what != What::Bar).map(|e| e.text.as_str()).collect()
+    }
+
+    const SCREEN: (f32, f32) = (1920.0, 1080.0);
+
+    #[test]
+    fn accueil_sans_partie() {
+        let (art, mut menu) = (art(), Menu::new(None, 1, false, HashMap::new(), Settings::default()));
+        assert_eq!(texts(&menu), ["Campaign", "Options", "Credits", "Quit"]);
+        menu.press(Press::Step(1), &art, SCREEN);
+        assert_eq!(menu.press(Press::Confirm, &art, SCREEN), Some(Act::New(1)));
+        // Échap demande confirmation, puis « No » ramène à l'accueil.
+        assert_eq!(menu.press(Press::Back, &art, SCREEN), None);
+        assert_eq!(texts(&menu), ["Yes", "No"]);
+        assert_eq!(menu.press(Press::Confirm, &art, SCREEN), Some(Act::Quit));
+        menu.press(Press::Step(1), &art, SCREEN);
+        assert_eq!(menu.press(Press::Confirm, &art, SCREEN), None);
+        assert_eq!(menu.sheets.len(), 1);
+    }
+
+    #[test]
+    fn reglages_a_la_souris() {
+        let (art, mut menu) = (art(), Menu::new(None, 1, true, HashMap::new(), Settings::default()));
+        menu.open(Page::Options);
+        let rows = menu.rows(&art, SCREEN);
+        menu.press(Press::Click(rows[1].0 - 30.0, rows[1].1), &art, SCREEN);
+        menu.press(Press::Click(rows[3].0, rows[3].1), &art, SCREEN);
+        // Hors du bandeau ou sur un trait, rien n'est choisi.
+        menu.press(Press::Click(1500.0, rows[3].1), &art, SCREEN);
+        menu.press(Press::Click(rows[4].0, rows[4].1), &art, SCREEN);
+        assert_eq!(menu.settings, Settings { volumes: [100, 90, 100], subtitles: true, full: false });
+        assert_eq!(Settings::read(&menu.settings.write()), menu.settings);
+        assert_eq!(Settings::read("musique 250\nvoix ?\nautre 3"), Settings::default());
+        assert_eq!(texts(&menu)[1], "Music:  90%");
+    }
+}

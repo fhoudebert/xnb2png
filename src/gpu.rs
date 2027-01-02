@@ -1,6 +1,7 @@
 //! Rendu wgpu : un appel de dessin par os, mélange alpha prémultiplié comme XNA.
 use wgpu::util::DeviceExt;
 use xnb2png::level::Lighting;
+use xnb2png::menu;
 use xnb2png::scene::{Mode, Vertex};
 use xnb2png::xnb::Texture;
 
@@ -18,6 +19,9 @@ pub struct Gpu {
     double: wgpu::RenderPipeline,
     format: wgpu::TextureFormat,
     images: Vec<wgpu::BindGroup>,
+    /// Images du menu, numérotées à partir de menu::BASE.
+    extra: Vec<wgpu::BindGroup>,
+    relief: Option<Relief>,
     sampler: wgpu::Sampler,
     tint: wgpu::Buffer,
     tint_group: wgpu::BindGroup,
@@ -103,15 +107,25 @@ impl Gpu {
             layout: &tint_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: tint.as_entire_binding() }],
         });
-        let mut gpu = Gpu { device, queue, background: BACKGROUND, pipeline, add, multiply, double, format, images: Vec::new(), sampler, tint, tint_group };
+        let mut gpu = Gpu { device, queue, background: BACKGROUND, pipeline, add, multiply, double, format, images: Vec::new(), extra: Vec::new(), relief: None, sampler, tint, tint_group };
         gpu.set_textures(textures);
         Ok(gpu)
     }
 
     /// Remplace les textures (changement de niveau).
     pub fn set_textures(&mut self, textures: &[Texture]) {
+        self.images = self.upload(textures);
+    }
+
+    /// Les images du menu, qui restent d'un niveau à l'autre.
+    pub fn set_menu(&mut self, textures: &[Texture]) {
+        self.extra = self.upload(textures);
+        self.relief = Some(Relief::new(&self.device, self.format));
+    }
+
+    fn upload(&self, textures: &[Texture]) -> Vec<wgpu::BindGroup> {
         let layout = self.pipeline.get_bind_group_layout(0);
-        self.images = textures
+        textures
             .iter()
             .map(|image| {
                 let texture = self.device.create_texture_with_data(
@@ -139,7 +153,7 @@ impl Gpu {
                     ],
                 })
             })
-            .collect();
+            .collect()
     }
 
     /// Couleur de remplacement des parties vertes (None : couleurs d'origine).
@@ -192,7 +206,7 @@ impl Gpu {
     }
 
     fn bound<'a>(&'a self, quads: &[(usize, [Vertex; 6])]) -> Vec<(&'a wgpu::BindGroup, [Vertex; 6])> {
-        quads.iter().map(|(i, v)| (&self.images[*i], *v)).collect()
+        quads.iter().map(|(i, v)| (i.checked_sub(menu::BASE).map_or_else(|| &self.images[*i], |i| &self.extra[i]), *v)).collect()
     }
 
     /// Scène seule, sans éclairage.
@@ -244,8 +258,39 @@ impl Gpu {
         (view, group)
     }
 
-    /// Dessine hors écran et relit les pixels RGBA (pour les vérifications).
-    pub fn capture(&self, (width, height): (u32, u32), quads: &[(usize, [Vertex; 6])], light: Option<&Lighting>, over: &[(usize, [Vertex; 6])]) -> Vec<u8> {
+    /// ScreenEffects.Draw : le mur peint de l'accueil, éclairé de biais. `marks` : taches, relief et coins sombres.
+    pub fn draw_wall(&self, target: &wgpu::TextureView, size: (u32, u32), scene: &[(usize, [Vertex; 6])], marks: [(usize, [Vertex; 6]); 3], light: (f32, f32)) {
+        let Some(relief) = &self.relief else { return };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let [surface, bump, dark] = marks;
+        let color = |r, g, b| Some(wgpu::Color { r, g, b, a: 1.0 });
+        let (wall, normals, corners, lit) = (self.light_map(size), self.light_map(size), self.light_map(size), self.light_map(size));
+        let plain = |quads: &[(usize, [Vertex; 6])]| vec![(&self.pipeline, self.bound(quads))];
+        self.pass(&mut encoder, &wall.0, color(0.0, 0.0, 0.0), &[plain(scene), plain(&[surface])].concat());
+        self.pass(&mut encoder, &normals.0, color(128.0 / 255.0, 128.0 / 255.0, 1.0), &plain(&[bump]));
+        self.pass(&mut encoder, &corners.0, color(0.5, 0.5, 0.5), &plain(&[dark]));
+        let full = [size.0 as f32, size.1 as f32];
+        let look = [full[0], full[1], light.0, light.1, 0.0, 0.0, 0.0, 0.0];
+        relief.pass(&self.device, &mut encoder, &relief.light, &lit.0, [&wall.0, &normals.0], look);
+        // ScreenShader : deux fois le produit, le gris moyen ne change rien.
+        self.pass(&mut encoder, &lit.0, None, &[(&self.double, vec![(&corners.1, fullscreen())])]);
+        let half = (size.0.div_ceil(2), size.1.div_ceil(2));
+        let (a, b) = (self.light_map(half), self.light_map(half));
+        let along = |x: f32, y: f32| [full[0], full[1], 0.0, 0.0, x / half.0 as f32, y / half.1 as f32, 0.0, 0.0];
+        relief.pass(&self.device, &mut encoder, &relief.extract, &a.0, [&lit.0; 2], along(0.0, 0.0));
+        relief.pass(&self.device, &mut encoder, &relief.blur, &b.0, [&a.0; 2], along(1.0, 0.0));
+        relief.pass(&self.device, &mut encoder, &relief.blur, &a.0, [&b.0; 2], along(0.0, 1.0));
+        relief.pass(&self.device, &mut encoder, &relief.combine, target, [&a.0, &lit.0], along(0.0, 0.0));
+        self.queue.submit([encoder.finish()]);
+    }
+
+    /// Scène éclairée, relue (pour les vérifications).
+    pub fn capture(&self, size: (u32, u32), quads: &[(usize, [Vertex; 6])], light: Option<&Lighting>, over: &[(usize, [Vertex; 6])]) -> Vec<u8> {
+        self.read_back(size, |target| self.draw_lit(target, size, quads, light, over))
+    }
+
+    /// Dessine hors écran et relit les pixels RGBA.
+    pub fn read_back(&self, (width, height): (u32, u32), paint: impl Fn(&wgpu::TextureView)) -> Vec<u8> {
         let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -258,7 +303,7 @@ impl Gpu {
             view_formats: &[],
                         texture_binding_view_dimension: None,
         });
-        self.draw_lit(&texture.create_view(&Default::default()), (width, height), quads, light, over);
+        paint(&texture.create_view(&Default::default()));
         // Chaque ligne d'une copie vers un tampon doit être alignée sur 256 octets.
         let row = (width * 4).next_multiple_of(256);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -281,6 +326,70 @@ impl Gpu {
         self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("attente du GPU");
         let data = buffer.slice(..).get_mapped_range().expect("tampon non projeté");
         data.chunks(row as usize).flat_map(|l| l[..width as usize * 4].to_vec()).collect()
+    }
+}
+
+/// Les effets de l'écran d'accueil (relief.wgsl).
+struct Relief {
+    light: wgpu::RenderPipeline,
+    extract: wgpu::RenderPipeline,
+    blur: wgpu::RenderPipeline,
+    combine: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+}
+
+impl Relief {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Relief {
+        let shader = device.create_shader_module(wgpu::include_wgsl!("relief.wgsl"));
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
+        let image = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
+        let uniform = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[entry(0, image), entry(1, image), entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)), entry(3, uniform)],
+        });
+        let shape = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        let build = |name| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&shape),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vertex"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some(name), compilation_options: Default::default(), targets: &[Some(format.into())] }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let linear = wgpu::FilterMode::Linear;
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: linear, min_filter: linear, ..Default::default() });
+        Relief { light: build("relief"), extract: build("extract"), blur: build("blur"), combine: build("combine"), layout, sampler }
+    }
+
+    fn pass(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, target: &wgpu::TextureView, [first, second]: [&wgpu::TextureView; 2], look: [f32; 8]) {
+        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&look), usage: wgpu::BufferUsages::UNIFORM });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(first) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(second) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: uniform.as_entire_binding() },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
     }
 }
 

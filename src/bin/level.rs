@@ -8,6 +8,7 @@
 //! I pour lancer l'arme en main, 1 armes, 2 flèches, 3 bombes, 4 fioles, C pour fabriquer, V pour choisir l'armure visible, N pour le carnet (billets et objectifs), Q pour changer de bouclier, F pour boire un nectar. L : éclairage.
 //! Pendant un dialogue : E, Entrée, Espace ou clic pour la suite, Haut et Bas pour choisir, Échap pour passer les répliques.
 //! Un piège ou une mine en main : J ou clic gauche le pose, I ou clic du milieu le lance.
+//! Sans nom de niveau : l’écran d’accueil. Échap : menu de pause.
 //! F5 : enregistrer la partie, F9 : reprendre la dernière ; --continue la reprend dès le lancement.
 #[path = "../gpu.rs"]
 #[allow(dead_code)]
@@ -37,6 +38,7 @@ use xnb2png::inventory::{Inventory, Potion, Tab, Ware};
 use xnb2png::level::{self, Camera, Level, Signal};
 use xnb2png::loot::{Dice, Gain, Loot, Spill};
 use xnb2png::memory::Memory;
+use xnb2png::menu::{self, Act, Art, Menu, Pic, Settings};
 use xnb2png::movers::Motion;
 use xnb2png::music::{Mood, Score, Soundtrack};
 use xnb2png::noise::{self, Bank, Noise, Throat};
@@ -2107,6 +2109,8 @@ struct Options {
     mute: bool,
     /// --subtitles : ce que les personnages disent au passage s'écrit aussi (Ingame Subtitles).
     subtitles: bool,
+    /// --menu down,ok : gestes rejoués dans le menu avant une capture.
+    menu: Option<String>,
 }
 
 /// Ce qui suit le niveau en cours.
@@ -2114,6 +2118,8 @@ enum Next {
     Travel { to: String, door: String },
     /// Reprend cette partie.
     Resume(Save),
+    /// Retourne à l'accueil.
+    Home,
 }
 
 /// Graine du butin : fixe pour un script, afin de le rejouer à l'identique.
@@ -2131,6 +2137,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
     };
     let saves = value("--saves").map(|d| Shelf::new(PathBuf::from(d)));
     let sound = value("--sound").map(PathBuf::from);
+    let menu = value("--menu");
     let (capture, script) = (value("--capture").map(PathBuf::from), value("--script"));
     let at = value("--at").and_then(|v| v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))));
     let carried: Vec<String> = [value("--weapon"), value("--shield")].into_iter().flatten().collect();
@@ -2155,6 +2162,11 @@ fn options() -> Result<Options, Box<dyn Error>> {
     // Un script n'écrit que là où on le lui demande.
     let shelf = saves.or_else(|| Shelf::home().filter(|_| script.is_none()));
     let resume = match (&args[..], &shelf) {
+        // Sans niveau : l'écran d'accueil.
+        ([_], _) if !resuming => {
+            args.push(String::new());
+            None
+        }
         ([content], Some(shelf)) if resuming => {
             let save = shelf.latest(Path::new(content))?;
             args.push(save.level.clone());
@@ -2163,7 +2175,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
         _ => None,
     };
     let [content, name] = &args[..] else {
-        return Err("usage : level <Content> <niveau> [--play] [--player] [--collisions] [--hostile] [--subtitles] [--at <x>,<y>] [--weapon <classe>] [--shield <classe>] [--item <classe>[:<nombre>]] [--coins <n>] [--recipe <classe>] [--know \"<mot> <mot>\"] [--saves <dossier>] [--capture <sortie.png>]\n        level <Content> --continue".into());
+        return Err("usage : level <Content>\n        level <Content> <niveau> [--play] [--player] [--collisions] [--hostile] [--subtitles] [--at <x>,<y>] [--weapon <classe>] [--shield <classe>] [--item <classe>[:<nombre>]] [--coins <n>] [--recipe <classe>] [--know \"<mot> <mot>\"] [--saves <dossier>] [--capture <sortie.png>]\n        level <Content> --continue".into());
     };
     let content = PathBuf::from(content);
     let mut keep = resume.as_ref().map_or_else(Keep::default, |s| s.keep.clone());
@@ -2187,7 +2199,7 @@ fn options() -> Result<Options, Box<dyn Error>> {
             _ => eprintln!("{item} ne se porte pas"),
         }
     }
-    Ok(Options { sound, mute, subtitles, content, name: name.clone(), capture, collisions, at_player, playing, script, keep, hostile, at, lights, shelf, resume })
+    Ok(Options { sound, mute, subtitles, menu, content, name: name.clone(), capture, collisions, at_player: at_player || name.is_empty(), playing: playing || name.is_empty(), script, keep, hostile, at, lights, shelf, resume })
 }
 
 /// La première scène : la partie à reprendre, ou le niveau demandé.
@@ -2206,8 +2218,13 @@ fn arrival(scene: &Scene, keep: &Keep, crouched: bool) -> Save {
     Save { level: scene.name.clone(), position: at, facing_left, crouched, keep: keep.clone() }
 }
 
-/// Quick Save : enregistre la partie et la renvoie, si c'est permis.
+/// Quick Save.
 fn quick_save(shelf: Option<&Shelf>, scene: &mut Scene, play: &Play, crowd: Option<&Crowd>, keep: &mut Keep) -> Option<Save> {
+    save_game(shelf.map(|s| (s, None)), scene, play, crowd, keep)
+}
+
+/// Enregistre la partie et la renvoie, si c'est permis ; sous un numéro, ou parmi les parties rapides.
+fn save_game(shelf: Option<(&Shelf, Option<u32>)>, scene: &mut Scene, play: &Play, crowd: Option<&Crowd>, keep: &mut Keep) -> Option<Save> {
     if !play.fighter.alive() || play.rising.is_some() {
         return None;
     }
@@ -2218,7 +2235,7 @@ fn quick_save(shelf: Option<&Shelf>, scene: &mut Scene, play: &Play, crowd: Opti
     // Un événement à retardement ne se perd pas dans la partie.
     scene.story.wait(&mut keep.saga, f32::INFINITY);
     let save = scene.save(play, crowd, keep);
-    match shelf.map(|s| s.put("rapide", &save)) {
+    match shelf.map(|(s, n)| n.map_or_else(|| s.put("rapide", &save), |n| s.keep(n, &save))) {
         Some(Ok(path)) => {
             println!("{}", path.display());
             scene.say("Game Saved");
@@ -2455,27 +2472,257 @@ fn capture(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
     top.extend(interface);
     let light = options.lights.then(|| scene.level.lighting(&camera, screen));
     println!("{} éléments dessinés", quads.len());
+    if let Some(script) = &options.menu {
+        let art = Art::load(&options.content)?;
+        gpu.set_menu(&art.textures);
+        let mut menu = Menu::new(options.shelf.clone(), 1, true, place_names(&options.content), Settings::default());
+        rehearse(&mut menu, &art, script, screen);
+        let [r, g, b, _] = scene.level.color;
+        top.extend(menu.draw(&art, screen, [r, g, b]));
+    }
+    write_png(path, &gpu.capture(CAPTURE, &quads, light.as_ref(), &top))
+}
+
+/// Le fichier des réglages, à côté des parties.
+const SETTINGS: &str = "reglages.conf";
+/// Ce que met LoadingScreen après l'introduction.
+const OPENING: &str = "village-act1";
+
+fn keep_settings(shelf: Option<&Shelf>, settings: &Settings) {
+    if let Some(Err(e)) = shelf.map(|s| s.write_note(SETTINGS, &settings.write())) {
+        eprintln!("réglages non écrits : {e}");
+    }
+}
+
+fn place_names(content: &Path) -> HashMap<String, String> {
+    let xml = find(content, "Settings/Singleplayer.xml").and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+    map_names(&xml).into_iter().map(|(file, name)| (file.to_lowercase(), name)).collect()
+}
+
+/// La fenêtre et ce qui y dessine.
+struct Stage {
+    /// Avant la fenêtre : elle doit disparaître la première.
+    surface: wgpu::Surface<'static>,
+    window: sdl3::video::Window,
+    adapter: wgpu::Adapter,
+    gpu: Gpu,
+    format: wgpu::TextureFormat,
+    config: Option<wgpu::SurfaceConfiguration>,
+}
+
+impl Stage {
+    /// L'image à peindre ; None si la fenêtre n'en a pas pour l'instant.
+    fn frame(&mut self, (width, height): (u32, u32)) -> Result<Option<wgpu::SurfaceTexture>, Box<dyn Error>> {
+        if self.config.as_ref().is_none_or(|c| (c.width, c.height) != (width, height)) {
+            let mut c = self.surface.get_default_config(&self.adapter, width, height).ok_or("surface non gérée")?;
+            c.format = self.format;
+            c.present_mode = wgpu::PresentMode::Fifo;
+            self.surface.configure(&self.gpu.device, &c);
+            self.config = Some(c);
+        }
+        Ok(match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Some(frame),
+            _ => {
+                std::thread::sleep(std::time::Duration::from_millis(16));
+                self.config = None;
+                None
+            }
+        })
+    }
+}
+
+fn apply(settings: &Settings, stage: &mut Stage, desk: &mut Option<sound::Desk>) {
+    desk.iter_mut().for_each(|d| d.levels = settings.volumes.map(|v| v as f32 / 100.0));
+    if stage.window.fullscreen_state() == sdl3::video::FullscreenType::Off && settings.full || !settings.full && stage.window.fullscreen_state() != sdl3::video::FullscreenType::Off {
+        if let Err(e) = stage.window.set_fullscreen(settings.full) {
+            eprintln!("plein écran : {e}");
+        }
+    }
+}
+
+/// Ce que veut dire un événement pour un menu.
+fn menu_press(event: &Event, density: f32) -> Option<menu::Press> {
+    use menu::Press;
+    Some(match event {
+        Event::KeyDown { scancode: Some(key), repeat, .. } => match key {
+            Scancode::Up | Scancode::W => Press::Step(-1),
+            Scancode::Down | Scancode::S => Press::Step(1),
+            Scancode::Left | Scancode::A => Press::Side(-1),
+            Scancode::Right | Scancode::D => Press::Side(1),
+            Scancode::Return | Scancode::KpEnter | Scancode::Space | Scancode::E if !repeat => Press::Confirm,
+            Scancode::Escape if !repeat => Press::Back,
+            _ => return None,
+        },
+        Event::MouseMotion { x, y, .. } => Press::Point(x * density, y * density),
+        Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => Press::Click(x * density, y * density),
+        Event::MouseButtonDown { mouse_btn: MouseButton::Right, .. } => Press::Back,
+        _ => return None,
+    })
+}
+
+/// Une partie prête à jouer.
+struct Begun {
+    scene: Scene,
+    keep: Keep,
+    crouched: bool,
+    last_save: Save,
+    slot: u32,
+}
+
+/// L'écran d'accueil.
+struct Hall<'a> {
+    options: &'a Options,
+    art: &'a Art,
+    names: &'a HashMap<String, String>,
+}
+
+/// BrushColors : « Orange ».
+const ORANGE: [f32; 3] = [226.0 / 255.0, 113.0 / 255.0, 43.0 / 255.0];
+
+impl Hall<'_> {
+    /// Accueille le joueur jusqu'à ce qu'une partie commence ; None s'il s'en va.
+    fn welcome(&self, stage: &mut Stage, events: &mut sdl3::EventPump, desk: &mut Option<sound::Desk>, band: &mut Soundtrack, settings: &mut Settings) -> Result<Option<Begun>, Box<dyn Error>> {
+        stage.window.set_title("Apotheon")?;
+        loop {
+            let Some(act) = self.wait(stage, events, desk, band, settings)? else { return Ok(None) };
+            let size = stage.window.size_in_pixels();
+            if let Some(frame) = stage.frame((size.0.max(1), size.1.max(1)))? {
+                let screen = (size.0 as f32, size.1 as f32);
+                stage.gpu.draw(&frame.texture.create_view(&Default::default()), &self.art.loading(screen, &menu::ENGLISH));
+                stage.gpu.queue.present(frame);
+            }
+            match self.begin(act) {
+                Ok(begun) => {
+                    stage.window.set_title(&format!("Apotheon - {}", begun.scene.name))?;
+                    return Ok(Some(begun));
+                }
+                Err(e) => eprintln!("Impossible de commencer : {e}"),
+            }
+        }
+    }
+
+    fn begin(&self, act: Act) -> Result<Begun, Box<dyn Error>> {
+        let content = &self.options.content;
+        match act {
+            Act::Open(slot, path) => {
+                let save = Shelf::open(&path, content)?;
+                let scene = Scene::resume(content, &save, seed())?;
+                Ok(Begun { scene, keep: save.keep.clone(), crouched: save.crouched, last_save: save, slot })
+            }
+            Act::New(slot) => {
+                let keep = self.options.keep.clone();
+                let scene = Scene::load(content, OPENING, None, &keep, seed())?;
+                let last_save = arrival(&scene, &keep, false);
+                Ok(Begun { scene, keep, crouched: false, last_save, slot })
+            }
+            _ => Err("rien à commencer".into()),
+        }
+    }
+
+    /// Le menu, jusqu'au choix d'une partie.
+    fn wait(&self, stage: &mut Stage, events: &mut sdl3::EventPump, desk: &mut Option<sound::Desk>, band: &mut Soundtrack, settings: &mut Settings) -> Result<Option<Act>, Box<dyn Error>> {
+        let shelf = self.options.shelf.as_ref();
+        let mut menu = Menu::new(shelf.cloned(), 1, false, self.names.clone(), *settings);
+        let (mut last, mut late) = (Instant::now(), 0.0_f32);
+        loop {
+            let size = stage.window.size_in_pixels();
+            let screen = (size.0 as f32, size.1 as f32);
+            let density = screen.0 / stage.window.size().0.max(1) as f32;
+            for event in events.poll_iter() {
+                if matches!(event, Event::Quit { .. }) {
+                    return Ok(None);
+                }
+                match menu_press(&event, density).and_then(|p| menu.press(p, self.art, screen)) {
+                    Some(Act::Quit) => return Ok(None),
+                    Some(act @ (Act::New(_) | Act::Open(..))) => return Ok(Some(act)),
+                    _ => {}
+                }
+            }
+            if menu.settings != *settings {
+                *settings = menu.settings;
+                apply(settings, stage, desk);
+                keep_settings(shelf, settings);
+            }
+            late = (late + last.elapsed().as_secs_f32()).min(0.25);
+            last = Instant::now();
+            while late >= STEP {
+                late -= STEP;
+                menu.step(self.art, screen);
+                let noises = noise::drain();
+                if let Some(desk) = desk {
+                    band.home(desk, if menu.credits() { "Aristesia" } else { "Menu" });
+                    desk.step(noises, (0.0, 0.0), false, 1.0);
+                }
+            }
+            if size.0 == 0 || size.1 == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                continue;
+            }
+            let Some(frame) = stage.frame(size)? else { continue };
+            self.paint(&menu, &stage.gpu, &frame.texture.create_view(&Default::default()), size);
+            stage.gpu.queue.present(frame);
+        }
+    }
+
+    fn paint(&self, menu: &Menu, gpu: &Gpu, target: &wgpu::TextureView, size: (u32, u32)) {
+        let screen = (size.0 as f32, size.1 as f32);
+        let marks = [Pic::Surface, Pic::Bump, Pic::Vignette].map(|p| self.art.whole(p, screen, if p == Pic::Vignette { 1.0 } else { 0.9 }));
+        gpu.draw_wall(target, size, &menu.draw(self.art, screen, ORANGE), marks, menu.light(screen));
+    }
+}
+
+/// Rejoue les gestes de --menu : down, up, left, right, ok, back, ou un nombre de pas à attendre.
+fn rehearse(menu: &mut Menu, art: &Art, script: &str, screen: (f32, f32)) {
+    use menu::Press;
+    for word in script.split(',') {
+        let press = match word {
+            "down" => Press::Step(1),
+            "up" => Press::Step(-1),
+            "left" => Press::Side(-1),
+            "right" => Press::Side(1),
+            "ok" => Press::Confirm,
+            "back" => Press::Back,
+            _ => {
+                (0..word.parse().unwrap_or(1)).for_each(|_| menu.step(art, screen));
+                continue;
+            }
+        };
+        if let Some(act) = menu.press(press, art, screen) {
+            println!("{act:?}");
+        }
+    }
+}
+
+/// L'accueil, dans une image.
+fn capture_home(options: &Options, path: &Path) -> Result<(), Box<dyn Error>> {
+    let (art, names) = (Art::load(&options.content)?, place_names(&options.content));
+    let screen = (CAPTURE.0 as f32, CAPTURE.1 as f32);
+    let mut menu = Menu::new(options.shelf.clone(), 1, false, names.clone(), Settings::default());
+    rehearse(&mut menu, &art, options.menu.as_deref().unwrap_or("60"), screen);
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let mut gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8Unorm, &[], wgpu::AddressMode::Repeat)?;
+    gpu.set_menu(&art.textures);
+    let hall = Hall { options, art: &art, names: &names };
+    write_png(path, &gpu.read_back(CAPTURE, |target| hall.paint(&menu, &gpu, target, CAPTURE)))
+}
+
+fn write_png(path: &Path, pixels: &[u8]) -> Result<(), Box<dyn Error>> {
     let mut enc = png::Encoder::new(fs::File::create(path)?, CAPTURE.0, CAPTURE.1);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
-    enc.write_header()?.write_image_data(&gpu.capture(CAPTURE, &quads, light.as_ref(), &top))?;
+    enc.write_header()?.write_image_data(pixels)?;
     Ok(())
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
     let options = options()?;
     if let Some(path) = &options.capture {
-        return capture(&options, path);
+        return if options.name.is_empty() { capture_home(&options, path) } else { capture(&options, path) };
     }
     let content = &options.content;
-    let mut scene = first(&options, seed())?;
-    let mut keep = options.keep.clone();
-    let mut crouched = options.resume.as_ref().is_some_and(|s| s.crouched);
-    // Ce qu'on reprend après une mort : la dernière partie enregistrée, ou l'entrée du niveau.
-    let mut last_save = arrival(&scene, &keep, crouched);
-
     let sdl = sdl3::init()?;
-    let window = sdl.video()?.window("Apotheon - niveau", 1280, 720).position_centered().resizable().high_pixel_density().build()?;
+    let window = sdl.video()?.window("Apotheon", 1280, 720).position_centered().resizable().high_pixel_density().build()?;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     // Sûr : la surface est déclarée après la fenêtre, donc détruite avant elle.
     let surface = unsafe { instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::from_display_and_window(&window, &window)?)? };
@@ -2485,13 +2732,11 @@ fn run() -> Result<(), Box<dyn Error>> {
     }))?;
     let formats = surface.get_capabilities(&adapter).formats;
     let format = formats.iter().copied().find(|f| !f.has_srgb_suffix()).ok_or("pas de format non sRGB")?;
-    let mut gpu = Gpu::new(&adapter, format, &scene.level.textures, wgpu::AddressMode::Repeat)?;
+    let gpu = Gpu::new(&adapter, format, &[], wgpu::AddressMode::Repeat)?;
+    let mut stage = Stage { surface, window, adapter, gpu, format, config: None };
     let mut events = sdl.event_pump()?;
-    let mut config: Option<wgpu::SurfaceConfiguration> = None;
     let (mut collisions, mut follow) = (options.collisions, options.at_player);
     let mut lights = options.lights;
-    // Le viseur remplace la flèche du système tant qu'on joue.
-    sdl.mouse().show_cursor(!options.playing);
     let mut band = Soundtrack::default();
     // Sans carte son, le jeu reste muet, et se joue quand même.
     let mut desk = (options.playing && !options.mute).then(|| sound::Desk::load(content, dialogue::folder(content).as_deref(), seed()));
@@ -2506,10 +2751,38 @@ fn run() -> Result<(), Box<dyn Error>> {
     // À droite de Tab : « Q » ou « A » selon le clavier.
     let shield_key = Keycode::from_scancode(Scancode::Q, Mod::empty(), false).map_or_else(|| "Q".to_string(), |k| k.name().to_uppercase());
 
+    // Les images du menu : sans elles, on joue quand même un niveau demandé, et Échap quitte.
+    let art = Art::load(content).map_err(|e| eprintln!("menu : {e}")).ok();
+    if let Some(art) = &art {
+        stage.gpu.set_menu(&art.textures);
+    }
+    let names = place_names(content);
+    let mut settings = options.shelf.as_ref().and_then(|s| s.note(SETTINGS)).map_or_else(Settings::default, |t| Settings::read(&t));
+    apply(&settings, &mut stage, &mut desk);
+    let mut slot = 1;
+    let mut hall = art.as_ref().map(|art| Hall { options: &options, art, names: &names });
+    let (mut scene, mut keep, mut crouched, mut last_save);
+    if options.name.is_empty() {
+        let hall = hall.as_mut().ok_or("images du menu absentes : donner un niveau")?;
+        sdl.mouse().show_cursor(true);
+        let Some(begun) = hall.welcome(&mut stage, &mut events, &mut desk, &mut band, &mut settings)? else { return Ok(()) };
+        Begun { scene, keep, crouched, last_save, slot } = begun;
+    } else {
+        scene = first(&options, seed())?;
+        keep = options.keep.clone();
+        crouched = options.resume.as_ref().is_some_and(|s| s.crouched);
+        // Ce qu'on reprend après une mort : la dernière partie enregistrée, ou l'entrée du niveau.
+        last_save = arrival(&scene, &keep, crouched);
+    }
+
     // Un tour de cette boucle par niveau visité.
     'level: loop {
+        // Le viseur remplace la flèche du système tant qu'on joue.
+        sdl.mouse().show_cursor(!options.playing);
+        let shelf = options.shelf.as_ref().map(|s| s.slot(slot));
         desk.iter_mut().for_each(sound::Desk::clear);
-        scene.show(&mut gpu);
+        scene.show(&mut stage.gpu);
+        stage.gpu.set_textures(&scene.level.textures);
         scene.shield_key.clone_from(&shield_key);
         let size = body_size(&scene);
         // Le joueur est sorti de la scène : ramasser un objet la modifie.
@@ -2519,7 +2792,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         if let Some(play) = play.as_mut().filter(|_| crouched) {
             play.crouch();
         }
-        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile, scene.level.paths.clone()).bathed(scene.level.pools.clone()).voiced(options.subtitles, seed()));
+        let mut crowd = hero.as_ref().map(|h| Crowd::new(h, &npcs, options.hostile, scene.level.paths.clone()).bathed(scene.level.pools.clone()).voiced(options.subtitles || settings.subtitles, seed()));
         let mut fades = Fades::default();
         let mut camera: Option<Camera> = None;
         let mut zoomed = 1.0;
@@ -2531,9 +2804,20 @@ fn run() -> Result<(), Box<dyn Error>> {
         let (mut pointer, mut moved, mut swipe, mut mouse) = ((0.0_f32, 0.0_f32), (0.0_f32, 0.0_f32), 0.0_f32, false);
         let (mut click, mut wheel) = (false, 0);
         let mut last = Instant::now();
+        // Le menu ouvert par-dessus la partie, et le temps qu'il a à rattraper.
+        let (mut pause, mut idle): (Option<Menu>, f32) = (None, 0.0);
         let next = 'frames: loop {
-            let density = window.size_in_pixels().0 as f32 / window.size().0.max(1) as f32;
+            let density = stage.window.size_in_pixels().0 as f32 / stage.window.size().0.max(1) as f32;
+            let mut asked = None;
             for event in events.poll_iter() {
+                if let (Some(menu), Some(art), false) = (&mut pause, &art, matches!(event, Event::Quit { .. })) {
+                    if let Event::MouseMotion { x, y, .. } = event {
+                        pointer = (x * density, y * density);
+                    }
+                    let (w, h) = stage.window.size_in_pixels();
+                    asked = menu_press(&event, density).and_then(|p| menu.press(p, art, (w as f32, h as f32))).or(asked);
+                    continue;
+                }
                 match event {
                     Event::MouseMotion { x, y, xrel, yrel, .. } => {
                         pointer = (x * density, y * density);
@@ -2584,6 +2868,10 @@ fn run() -> Result<(), Box<dyn Error>> {
                     Event::KeyDown { scancode: Some(Scancode::_4), repeat: false, .. } => switch = Some(Tab::Item),
                     Event::KeyDown { scancode: Some(Scancode::Q), repeat: false, .. } => switch = Some(Tab::Shield),
                     Event::KeyDown { scancode: Some(Scancode::F), repeat: false, .. } => thirsty = true,
+                    Event::KeyDown { scancode: Some(Scancode::Escape), .. } if play.is_some() && art.is_some() => {
+                        pause = Some(Menu::new(options.shelf.clone(), slot, true, names.clone(), settings));
+                        noise::flat("UI_Menu_Click");
+                    }
                     Event::Quit { .. } | Event::KeyDown { scancode: Some(Scancode::Escape), .. } => break 'level,
                     Event::KeyDown { scancode: Some(Scancode::Home), .. } => (camera, follow) = (None, false),
                     Event::KeyDown { scancode: Some(Scancode::P), repeat: false, .. } => (camera, follow) = (None, true),
@@ -2593,15 +2881,49 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
             }
             let now = Instant::now();
-            let dt = now.duration_since(last).as_secs_f32();
+            let real = now.duration_since(last).as_secs_f32();
             last = now;
 
-            let (width, height) = window.size_in_pixels();
+            if let Some(menu) = pause.as_ref().filter(|m| m.settings != settings) {
+                settings = menu.settings;
+                apply(&settings, &mut stage, &mut desk);
+                keep_settings(options.shelf.as_ref(), &settings);
+                crowd.iter_mut().for_each(|c| c.captions = options.subtitles || settings.subtitles);
+            }
+            match asked {
+                None => {}
+                Some(Act::Quit) => break 'level,
+                Some(Act::Home) => break 'frames Next::Home,
+                Some(Act::Open(_, path)) => match Shelf::open(&path, content) {
+                    Ok(save) => break 'frames Next::Resume(save),
+                    Err(e) => scene.say(&format!("{} : {e}", path.display())),
+                },
+                Some(Act::Save(n)) => {
+                    pause = None;
+                    if let Some(save) = play.as_ref().and_then(|p| save_game(shelf.as_ref().map(|s| (s, Some(n))), &mut scene, p, crowd.as_ref(), &mut keep)) {
+                        last_save = save;
+                    }
+                }
+                Some(Act::Resume | Act::New(_)) => pause = None,
+            }
+
+            let (width, height) = stage.window.size_in_pixels();
             if width == 0 || height == 0 {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 continue;
             }
             let screen = (width as f32, height as f32);
+            // Le jeu attend pendant qu'on est au menu ; la musique, elle, continue.
+            let dt = if pause.is_some() { 0.0 } else { real };
+            if let (Some(menu), Some(art), Some(play)) = (&mut pause, &art, &play) {
+                idle = (idle + real).min(0.25);
+                while idle >= STEP {
+                    idle -= STEP;
+                    menu.step(art, screen);
+                    let noises = noise::drain();
+                    desk.iter_mut().for_each(|d| d.step(noises.clone(), play.body.position, play.under_water(), 0.0));
+                }
+            }
             zoomed = if camera.is_none() { 1.0 } else { zoomed };
             let view = camera.get_or_insert_with(|| start(&scene.level, hero.as_ref(), screen, follow));
             let keys = events.keyboard_state();
@@ -2622,17 +2944,17 @@ fn run() -> Result<(), Box<dyn Error>> {
                 if scene.autosave && play.fighter.alive() && (play.titanic() || scene.refuses(play, crowd.as_ref()).is_none()) {
                     scene.autosave = false;
                     last_save = scene.save(play, crowd.as_ref(), &keep);
-                    if let Some(Err(e)) = options.shelf.as_ref().map(|s| s.put("auto", &last_save)) {
+                    if let Some(Err(e)) = shelf.as_ref().map(|s| s.put("auto", &last_save)) {
                         scene.say(&format!("Partie non écrite : {e}"));
                     }
                 }
                 if std::mem::take(&mut quick) {
-                    if let Some(save) = quick_save(options.shelf.as_ref(), &mut scene, play, crowd.as_ref(), &mut keep) {
+                    if let Some(save) = quick_save(shelf.as_ref(), &mut scene, play, crowd.as_ref(), &mut keep) {
                         last_save = save;
                     }
                 }
                 if std::mem::take(&mut reprise) {
-                    match options.shelf.as_ref().map(|s| s.latest(content)) {
+                    match shelf.as_ref().map(|s| s.latest(content)) {
                         Some(Ok(save)) => break 'frames Next::Resume(save),
                         Some(Err(e)) => {
                             eprintln!("{e}");
@@ -2733,7 +3055,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     break 'frames Next::Resume(last_save.clone());
                 }
                 if reload {
-                    gpu.set_textures(&scene.level.textures);
+                    stage.gpu.set_textures(&scene.level.textures);
                 }
                 view.center = scene.center(play.position());
                 view.zoom *= scene.zoom / std::mem::replace(&mut zoomed, scene.zoom);
@@ -2769,21 +3091,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             let zoom = i8::from(held(Scancode::PageUp)) - i8::from(held(Scancode::PageDown));
             view.zoom = (view.zoom * 2.0_f32.powf(f32::from(zoom) * dt)).clamp(0.02, 8.0);
 
-            if config.as_ref().is_none_or(|c| (c.width, c.height) != (width, height)) {
-                let mut c = surface.get_default_config(&adapter, width, height).ok_or("surface non gérée")?;
-                c.format = format;
-                c.present_mode = wgpu::PresentMode::Fifo;
-                surface.configure(&gpu.device, &c);
-                config = Some(c);
-            }
-            let frame = match surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-                _ => {
-                    std::thread::sleep(std::time::Duration::from_millis(16));
-                    config = None;
-                    continue;
-                }
-            };
+            let Some(frame) = stage.frame((width, height))? else { continue };
             let mut quads = scene.level.build(view, screen, collisions, &dynamic);
             // Comme dans le jeu, les particules passent sous la carte de lumière.
             quads.extend(scene.particles.draw(view, screen));
@@ -2793,17 +3101,30 @@ fn run() -> Result<(), Box<dyn Error>> {
                 add_speech(&mut top, &scene, crowd.as_ref(), view, screen);
                 add_bubble(&mut top, &scene, hint, play.position().1 - size.1 / 2.0 * level::UNIT, view, screen);
                 top.extend(scene.interface(play, crowd.as_ref(), &keep, fades, view, screen));
-                if let Some(hud) = scene.hud.as_ref().filter(|_| mouse || scene.panel.is_some()) {
+                if let (Some(menu), Some(art)) = (&pause, &art) {
+                    let [r, g, b, _] = scene.level.color;
+                    top.extend(menu.draw(art, screen, [r, g, b]));
+                }
+                if let Some(hud) = scene.hud.as_ref().filter(|_| mouse || scene.panel.is_some() || pause.is_some()) {
                     let ranged = play.gear.arms.ranged || play.fighter.aiming().is_some();
-                    let kind = if scene.panel.is_some() { Pointer::Menu } else if ranged { Pointer::Ranged } else { Pointer::Melee };
+                    let kind = if scene.panel.is_some() || pause.is_some() { Pointer::Menu } else if ranged { Pointer::Ranged } else { Pointer::Melee };
                     top.extend(hud.pointer(kind, pointer, screen));
                 }
             }
             let light = lights.then(|| scene.level.lighting(view, screen));
-            gpu.draw_lit(&frame.texture.create_view(&Default::default()), (width, height), &quads, light.as_ref(), &top);
-            gpu.queue.present(frame);
+            stage.gpu.draw_lit(&frame.texture.create_view(&Default::default()), (width, height), &quads, light.as_ref(), &top);
+            stage.gpu.queue.present(frame);
         };
+        if let (Next::Home, Some(hall)) = (&next, &mut hall) {
+            desk.iter_mut().for_each(sound::Desk::clear);
+            sdl.mouse().show_cursor(true);
+            let Some(begun) = hall.welcome(&mut stage, &mut events, &mut desk, &mut band, &mut settings)? else { break 'level };
+            drop((play, crowd));
+            Begun { scene, keep, crouched, last_save, slot } = begun;
+            continue;
+        }
         let (loaded, wanted) = match &next {
+            Next::Home => break 'level,
             Next::Travel { to, door } => {
                 scene.conclude(crowd.as_mut(), &mut keep);
                 keep.levels.extend([scene.remember(crowd.as_ref(), false)]);
@@ -2819,15 +3140,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                 } else {
                     crouched = false;
                     last_save = arrival(&arrived, &keep, false);
-                    if let Some(Err(e)) = options.shelf.as_ref().map(|s| s.put("auto", &last_save)) {
+                    if let Some(Err(e)) = shelf.as_ref().map(|s| s.put("auto", &last_save)) {
                         arrived.say(&format!("Partie non écrite : {e}"));
                     }
                     // Mourir aussitôt ne condamne pas à recommencer blessé.
                     (last_save.keep.health, last_save.keep.armor) = (None, None);
                 }
-                window.set_title(&format!("Apotheon - {}", arrived.name))?;
+                stage.window.set_title(&format!("Apotheon - {}", arrived.name))?;
                 scene = arrived;
-                gpu.set_textures(&scene.level.textures);
             }
             // Niveau absent : on reste où l'on est.
             Err(e) => {

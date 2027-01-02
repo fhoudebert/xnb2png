@@ -364,6 +364,18 @@ d’origine les marchands et leur stock, les gardes et objets marqués Respawn, 
 tant que leur épreuve n’est pas finie.
 Dans le jeu, les gardes reviennent aussi sans changer de niveau, une fois loin de la caméra ; pas ici.
 
+## Accueil et menu
+`level <Content>`, sans nom de niveau, ouvre l’écran d’accueil : Continue, Campaign, Options, Credits, Quit. Flèches ou souris pour choisir, Entrée ou clic
+pour valider, gauche et droite pour un volume, Échap pour revenir. En jeu, Échap ouvre le menu de pause : enregistrer sous un numéro, reprendre une partie,
+régler, retourner à l’accueil ; la partie attend, la musique continue.
+src/menu.rs reprend MenuScreen.cs avec les images de `Content/UI/Menu` ; src/relief.wgsl traduit les shaders qui éclairent le mur (relief, lumière qui suit la
+souris ou la ligne choisie, coins sombres, halo). Une partie commence à village-act1. Trois emplacements ne se mélangent pas : le premier est le dossier des
+parties, les autres `emplacement2` et `emplacement3`. Les réglages sont dans `reglages.conf`, à côté.
+Tous les mots du menu tiennent dans la table `ENGLISH` : une autre langue sera une table de plus.
+Écarts : ni Online ni Local ; les vidéos d’introduction et du générique ne sont pas jouées ; les confirmations s’affichent dans le bandeau ; derrière le menu de
+pause, le jeu est assombri au lieu d’être flou. Absents : Set Controls, manette, résolution, difficulté, vignettes des parties.
+`--menu down,ok,60`, avec `--capture`, rejoue des gestes (down, up, left, right, ok, back, ou un nombre de pas à attendre).
+
 ## Parties enregistrées
 F5 enregistre, F9 reprend la partie la plus récente, `level <Content> --continue` aussi dès le lancement.
 Chaque changement de niveau enregistre de lui-même. Comme dans le jeu, trois parties de chaque sorte tournent
@@ -374,7 +386,6 @@ Ce sont des fichiers texte (src/save.rs), dans `$XDG_DATA_HOME/apotheon-rust` (d
 ou dans le dossier donné par `--saves` ; les parties du jeu d’origine ne sont ni lues ni touchées. Un fichier abîmé est
 signalé et on essaie le précédent. Comme dans le jeu, les gardes reviennent quand on reprend une partie.
 Les événements qui demandent une sauvegarde l’obtiennent, une fois le combat fini. Les parties d’avant les déclencheurs se relisent.
-Absents : menu des parties, vignettes.
 
 ## Reste à faire
 Reste de l’IA de combat, éclats des objets cassés, cordes, autres scénarios de niveau, brosses polygonales, couleur du niveau, fissures, échelle des
