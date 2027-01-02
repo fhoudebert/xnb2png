@@ -28,6 +28,8 @@ pub struct Waypoint {
 pub struct Walker {
     pub flies: bool,
     pub jumps: bool,
+    /// Il prend aussi les échelles et les corniches.
+    pub climbs: bool,
 }
 
 #[derive(Default)]
@@ -35,6 +37,8 @@ pub struct Graph {
     pub points: Vec<Waypoint>,
     /// (point joint, en sautant) de chaque point ; les liens à gravir n'y sont pas.
     ways: Vec<Vec<(usize, bool)>>,
+    /// Points que l'on joint en grimpant.
+    rungs: Vec<Vec<usize>>,
 }
 
 pub fn distance(a: Vec2, b: Vec2) -> f32 {
@@ -73,7 +77,9 @@ impl Graph {
             let links = p.links.iter().filter(|l| !p.climbs.contains(l)).filter_map(|l| Some((*ranks.get(l)?, p.jumps.contains(l))));
             links.filter(|(to, _)| points[*to].flying == p.flying).collect()
         });
-        Graph { ways: ways.collect(), points }
+        let ways = ways.collect();
+        let rungs = points.iter().map(|p| p.links.iter().filter(|l| p.climbs.contains(l)).filter_map(|l| ranks.get(l).copied()).collect()).collect();
+        Graph { ways, rungs, points }
     }
 
     pub fn ways(&self, i: usize) -> &[(usize, bool)] {
@@ -83,6 +89,11 @@ impl Graph {
     /// Va-t-on de `from` à `to` en sautant ?
     pub fn leaps(&self, from: usize, to: usize) -> bool {
         self.ways[from].iter().any(|(i, jump)| *i == to && *jump)
+    }
+
+    /// Faut-il grimper pour aller de `from` à `to` ?
+    pub fn climbs(&self, from: usize, to: usize) -> bool {
+        self.rungs[from].contains(&to) || (!self.leaps(from, to) && self.steep(from, to))
     }
 
     /// Points d'un oiseau : ceux du ciel, s'il y en a.
@@ -99,7 +110,7 @@ impl Graph {
     /// CanUseWaypoint.
     fn usable(&self, i: usize, who: Walker) -> bool {
         let p = &self.points[i];
-        p.flying == self.skyward(who.flies) && !p.water && (who.flies || (!p.hard && (who.jumps || !p.auto_jump)))
+        p.flying == self.skyward(who.flies) && !p.water && (who.flies || who.climbs || (!p.hard && (who.jumps || !p.auto_jump)))
     }
 
     pub fn open(&self, who: Walker) -> impl Iterator<Item = usize> + '_ {
@@ -136,7 +147,8 @@ impl Graph {
                 best = i;
                 break;
             }
-            for &(to, _) in self.ways[i].iter().filter(|(to, jump)| self.usable(*to, who) && (who.flies || *jump || !self.steep(i, *to))) {
+            let rungs = self.rungs[i].iter().filter(|_| who.climbs).map(|to| (*to, true));
+            for (to, _) in self.ways[i].iter().copied().chain(rungs).filter(|(to, jump)| self.usable(*to, who) && (who.flies || who.climbs || *jump || !self.steep(i, *to))) {
                 let total = score + distance(self.points[i].at, self.points[to].at);
                 if total < cost[to] {
                     (cost[to], back[to]) = (total, i);
@@ -168,13 +180,13 @@ mod tests {
     #[test]
     fn chemin_le_plus_court() {
         let g = graph();
-        let walker = Walker { flies: false, jumps: true };
+        let walker = Walker { flies: false, jumps: true, climbs: false };
         let ids = |path: Vec<usize>| path.into_iter().map(|i| g.points[i].id).collect::<Vec<_>>();
         assert_eq!(ids(g.route((1.0, 0.0), (41.0, 0.0), walker, &[])), [1, 2, 4]);
         // Aucun lien ne mène au dernier point : on s'arrête au plus près.
         assert_eq!(ids(g.route((1.0, 0.0), (61.0, 0.0), walker, &[])), [1, 2, 4]);
         assert!(g.leaps(1, 3) && !g.leaps(0, 1));
         // Un oiseau s'en tient au ciel.
-        assert_eq!(ids(g.route((1.0, 0.0), (41.0, 0.0), Walker { flies: true, jumps: true }, &[])), [6]);
+        assert_eq!(ids(g.route((1.0, 0.0), (41.0, 0.0), Walker { flies: true, jumps: true, climbs: false }, &[])), [6]);
     }
 }

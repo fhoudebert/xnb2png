@@ -142,6 +142,17 @@ struct Scene {
     autosave: bool,
     /// Dernier point sûr (LastOngroundWaypointPosition), là où un scénario rattrape les chutes.
     haven: Option<(f32, f32)>,
+    /// Où le joueur monte quand les dieux l'emportent : niveau, étiquette d'arrivée et durée.
+    rise: Option<(String, String, f32)>,
+    /// Une divinité va paraître : dans combien de temps, et où.
+    burst: Option<(f32, Vec2)>,
+    /// Niveau et arrivée où un scénario l'envoie.
+    exit: Option<(String, String)>,
+    /// Obscurité de l'écran, de 0 à 1.
+    shade: f32,
+    /// Depuis quand on est entré dans le niveau, et d'où l'on vient.
+    since: f32,
+    last: String,
     shield_key: String,
     /// Équipements déjà chargés, par classe.
     outfits: HashMap<String, Equipment>,
@@ -155,7 +166,12 @@ impl Scene {
         let mut level = Level::load(content, name)?;
         let mut hero = level.hero.take();
         if let (Some(hero), Some((last, door))) = (&mut hero, from) {
-            if let Some(position) = doors::arrival(&level.portals, last, door) {
+            // StartpointTag : une porte de ce numéro, une étiquette, sinon une porte qui vient de là. « Start » : rien de tout cela.
+            let exact = level.portals.iter().any(|p| p.door_id == door && matches!(&p.leads, Leads::Level(to) if to.eq_ignore_ascii_case(last)));
+            let tag = level.place(door).filter(|_| !exact && !door.is_empty()).map(|(x, y)| (x * level::UNIT, y * level::UNIT));
+            if door.eq_ignore_ascii_case("start") {
+                hero.placed = true;
+            } else if let Some(position) = tag.or_else(|| doors::arrival(&level.portals, last, door)) {
                 hero.spawn.position = position;
                 hero.placed = true;
             }
@@ -207,7 +223,7 @@ impl Scene {
         let kept = memory.map(|m| &m.stocks);
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), autosave: false, haven: None, shield_key: "Q".to_string() };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), shield_key: "Q".to_string() };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -288,8 +304,12 @@ impl Scene {
     /// Ce que l'on a pris sert aussi l'histoire ; un billet se lit aussitôt.
     fn follow(&mut self, content: &Path, keep: &mut Keep) {
         for (id, classfile) in std::mem::take(&mut self.picked) {
-            if let Some(event) = Cue::load(content, &classfile).taken {
+            let cue = Cue::load(content, &classfile);
+            if let Some(event) = cue.taken {
                 self.story.run(&mut keep.saga, &event, None);
+            }
+            if let Some((map, tag)) = cue.rise {
+                self.rise = Some((map, tag, 2.0));
             }
             if let Some(id) = id {
                 self.whisper(&mut keep.saga, id);
@@ -333,6 +353,11 @@ impl Scene {
         // Avant les rencontres : qui est là, et qui a déjà quitté la scène ?
         self.fulfil(crowd.as_deref_mut(), keep);
         if let Some(crowd) = crowd.as_deref_mut() {
+            for (who, event) in std::mem::take(&mut crowd.arrivals) {
+                if !event.is_past(|c| self.story.holds(&keep.saga, Some(who), c)) {
+                    self.story.run(&mut keep.saga, &event, Some(who));
+                }
+            }
             for (who, event) in std::mem::take(&mut crowd.dirges) {
                 self.story.run(&mut keep.saga, &event, Some(who));
             }
@@ -353,11 +378,26 @@ impl Scene {
         }
     }
 
-    /// Les scénarios (LevelScripts) qui commandent des mobiles.
-    fn stage(&mut self, play: &mut Play, crowd: Option<&Crowd>, keep: &Keep) {
+    /// Les scénarios (LevelScripts) portés.
+    fn stage(&mut self, play: &mut Play, crowd: Option<&mut Crowd>, keep: &mut Keep, input: Input) {
+        self.since += STEP;
+        let name = self.name.to_lowercase();
+        if name.starts_with("village-") || name == "agora-gate" {
+            self.stage_village(&name, play, keep, input);
+        }
+        self.ascend(play);
+        if let Some((left, at)) = self.burst.take() {
+            if left > 0.0 {
+                self.burst = Some((left - STEP, at));
+            } else {
+                self.particles.trigger("divine-burst", at, None);
+                self.story.add(&mut keep.saga, "HeraVisible");
+            }
+        }
+        let crowd = crowd.as_deref();
         let known = |word: &str| self.story.holds(&keep.saga, None, word);
         let level = &mut self.level;
-        match self.name.to_lowercase().as_str() {
+        match name.as_str() {
             // Chaque levier arrête une roue et ouvre son passage ; les anneaux les imitent.
             "acropolis-lemnos" => {
                 for n in 1..=4 {
@@ -393,6 +433,142 @@ impl Scene {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Village.cs, VillageAct2.cs, VillageAct3.cs et OlympusGates.cs.
+    fn stage_village(&mut self, name: &str, play: &mut Play, keep: &mut Keep, input: Input) {
+        let knows = |scene: &Scene, keep: &Keep, word: &str| scene.story.holds(&keep.saga, None, word);
+        // Les leçons s'effacent une fois suivies.
+        let lessons: &[(&str, bool)] = &match name {
+            "village-act1" => [
+                ("wall1", input.jump),
+                ("wall4", knows(self, keep, "FirstRaiderKilled")),
+                ("wall5", knows(self, keep, "objectives-shown")),
+                ("wall6", input.down && input.jump),
+            ],
+            "village-act1-blacksmith" => [("wall1", input.shield), ("", false), ("", false), ("", false)],
+            "village-act1-hunter" => [("wall1", play.gear.missile.is_some()), ("wall2", knows(self, keep, "hunterdoor")), ("", false), ("", false)],
+            _ => [("", false); 4],
+        };
+        for (word, _) in lessons.iter().filter(|l| l.1) {
+            if !knows(self, keep, word) {
+                self.story.add(&mut keep.saga, word);
+            }
+        }
+        let here = play.body.position;
+        let fire = match name {
+            "village-act1" => knows(self, keep, "tyrantkilled") && (!knows(self, keep, "HeraVisible") || knows(self, keep, "EndFire")),
+            "village-act3" => self.since < 3.0 && self.last.eq_ignore_ascii_case("agora-gate"),
+            "agora-gate" => {
+                let came = |from: &str| self.since < 3.0 && self.last.eq_ignore_ascii_case(from);
+                let [zeus, third, second, act2, first] = ["ExitZeus", "Act3-start", "Act2-end", "Act2-start", "Act1-end"].map(|w| knows(self, keep, w));
+                let at_fire = self.level.place("EndFire").is_some_and(|f| (f.0 - here.0).hypot(f.1 - here.1) < 4.0);
+                if zeus {
+                    if at_fire && !knows(self, keep, "EndVillage") {
+                        self.story.add_world(&mut keep.saga, "EndVillage");
+                        self.leave("village-zeus", "Start");
+                    }
+                    true
+                } else if third {
+                    if !knows(self, keep, "ToZeus") {
+                        self.story.add_world(&mut keep.saga, "ToZeus");
+                    }
+                    came("village-act3")
+                } else if second {
+                    if at_fire {
+                        self.leave("village-act3", "Start");
+                    }
+                    true
+                } else if act2 {
+                    came("village-act2")
+                } else if first {
+                    // CFunc : la foudre de Zeus jette le joueur au bas de l'Olympe.
+                    if knows(self, keep, "ZeusAttack") && self.exit.is_none() {
+                        self.shade = (self.shade + STEP / 1.5).min(1.0);
+                        if self.shade >= 1.0 {
+                            self.story.add(&mut keep.saga, "ZeusHitPlayer");
+                            self.story.drop_level("ZeusAttack");
+                            self.leave("village-act2", "start");
+                        }
+                    }
+                    true
+                } else {
+                    came("village-act1")
+                }
+            }
+            _ => false,
+        };
+        if matches!(name, "village-act1" | "village-act3" | "agora-gate") {
+            self.level.light("EndFire", fire);
+            if let Some(at) = self.level.place("EndFire").filter(|_| fire) {
+                self.particles.trigger("fire-magic", at, Some(self.since));
+            }
+        }
+        // Les dieux dont on parle paraissent sur le mur : le dernier mot dit l'emporte.
+        let gods: &[(&str, &[&str])] = match name {
+            "village-act1" => &[("BrushFadeDone", &[]), ("ApolloBrush", &["apollo"]), ("ArtemisBrush", &["artemis"]), ("DemeterBrush", &["demeter"]), ("ZeusFade", &[]), ("ZeusBrush", &["zeus"])],
+            "village-act2" => &[("DoneBrushes", &[]), ("AthenaBrush", &["athena"]), ("AresBrush", &["ares"]), ("PoseidonBrush", &["poseidon"])],
+            _ => &[],
+        };
+        if !gods.is_empty() {
+            let now = gods.iter().find(|(word, _)| knows(self, keep, word));
+            for tag in gods.iter().flat_map(|g| g.1) {
+                self.level.paint(tag, now.is_some_and(|n| n.1.contains(tag)), now.is_none());
+            }
+        }
+        match name {
+            "village-act1" => {
+                if knows(self, keep, "HeraVisible") && !knows(self, keep, "oracle-finished") {
+                    // PlayerKneel : à genoux, puis debout, une seule fois.
+                    if !knows(self, keep, "PlayerStopKneel") {
+                        play.strike_pose("prone-front-kneel");
+                    } else if !knows(self, keep, "kneeled") {
+                        self.story.add(&mut keep.saga, "kneeled");
+                        play.strike_pose("prone-front-recover-b");
+                    }
+                }
+                if knows(self, keep, "PlayerRise") && self.rise.is_none() {
+                    self.rise = Some(("Agora-gate".to_string(), "Start".to_string(), 5.0));
+                    self.story.add_world(&mut keep.saga, "achi-Tutorial");
+                    keep.bag.remove("Keys/village-boat-captainkey", 1);
+                }
+            }
+            "village-act2" => {
+                if !knows(self, keep, "HitGround") && play.grounded() {
+                    self.story.add(&mut keep.saga, "HitGround");
+                }
+                if self.talking.is_none() && knows(self, keep, "Act2-start PlayerRise") && self.rise.is_none() {
+                    self.rise = Some(("Agora-gate".to_string(), "Start".to_string(), 5.0));
+                }
+            }
+            "village-act3" if knows(self, keep, "Act3-start") && !knows(self, keep, "village-act3-done") => {
+                self.story.add(&mut keep.saga, "village-act3-done");
+                self.leave("Agora-gate", "Start");
+            }
+            _ => {}
+        }
+    }
+
+    /// Switchmap.
+    fn leave(&mut self, map: &str, tag: &str) {
+        self.exit = Some((map.to_string(), tag.to_string()));
+    }
+
+    /// DivineRise : le joueur monte, l'écran s'assombrit, et il arrive ailleurs.
+    fn ascend(&mut self, play: &mut Play) {
+        let Some((map, tag, wait)) = self.rise.clone().filter(|_| self.exit.is_none() && play.fighter.alive()) else {
+            if self.exit.is_none() && play.rising.is_none() && !(self.shade > 0.0 && self.talking.is_some()) {
+                self.shade = (self.shade - STEP / 0.5).max(0.0);
+            }
+            return;
+        };
+        let time = *play.rising.get_or_insert(0.0);
+        self.panel = None;
+        self.particles.trigger("divine-glow", play.body.position, Some(time));
+        self.shade = ((time - wait + 1.0) / 1.0).clamp(0.0, 1.0);
+        if time > wait {
+            self.leave(&map, &tag);
         }
     }
 
@@ -482,6 +658,7 @@ impl Scene {
                     crowd.iter_mut().for_each(|c| c.remove(&name));
                 }
                 Deed::Kill(name) => crowd.iter_mut().for_each(|c| c.kill(&name)),
+                Deed::Pose(who, name) => self.burst = crowd.as_deref_mut().and_then(|c| c.strike_pose(who, &name)).or(self.burst),
                 Deed::Alone(who) => crowd.iter_mut().for_each(|c| c.alone(who)),
                 Deed::Forfeit(word) => {
                     let given: Vec<(String, usize)> = keep.bag.stacks.iter().filter(|s| s.ware.forfeit.as_ref() == Some(&word)).map(|s| (s.ware.classfile.clone(), s.count())).collect();
@@ -498,7 +675,7 @@ impl Scene {
             let (story, saga) = (&self.story, &keep.saga);
             self.level.veil(|c| story.holds(saga, None, c));
             if let Some(crowd) = crowd {
-                crowd.heed(|who, c| story.holds(saga, Some(who), c));
+                crowd.heed(|who, c| story.holds(saga, Some(who), c), |name| self.level.place(name));
             }
         }
     }
@@ -752,6 +929,11 @@ fn over(scene: &Scene, camera: &Camera, screen: (f32, f32)) -> Vec<(usize, [Vert
     let mut quads = scene.level.fullbright(camera, screen);
     quads.extend(scene.particles.draw(camera, screen));
     quads.extend(scene.overlay.map(vignette));
+    if scene.shade > 0.0 {
+        let (image, mut veil) = vignette(scene.level.white);
+        veil.iter_mut().for_each(|v| v.color = [0.0, 0.0, 0.0, scene.shade]);
+        quads.push((image, veil));
+    }
     quads
 }
 
@@ -932,7 +1114,11 @@ fn open_craft(content: &Path, scene: &mut Scene, keep: &Keep) {
 }
 
 /// Carnet : billets ramassés et objectifs en cours.
-fn open_journal(content: &Path, scene: &mut Scene, keep: &Keep) {
+fn open_journal(content: &Path, scene: &mut Scene, keep: &mut Keep) {
+    // MapScreen : le carnet tient lieu de carte, où se lisent les objectifs.
+    if !scene.story.holds(&keep.saga, None, "objectives-shown") {
+        scene.story.add_world(&mut keep.saga, "objectives-shown");
+    }
     let panel = Panel::journal(&keep.bag);
     for offer in &panel.offers {
         scene.catalog.learn(content, &offer.classfile);
@@ -1181,7 +1367,7 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
     for gain in scene.loot.update(&scene.level.solids, alive.then(|| (play.body.position, play.size()))) {
         receive(play, keep, fades, gain);
     }
-    scene.stage(play, crowd.as_deref(), keep);
+    scene.stage(play, crowd.as_deref_mut(), keep, input);
     scene.level.watch(Some(play.body.position));
     scene.level.animate(STEP);
     let carried = std::mem::take(&mut scene.level.carried);
@@ -1435,7 +1621,7 @@ fn arrival(scene: &Scene, keep: &Keep, crouched: bool) -> Save {
 
 /// Quick Save : enregistre la partie et la renvoie, si c'est permis.
 fn quick_save(shelf: Option<&Shelf>, scene: &mut Scene, play: &Play, crowd: Option<&Crowd>, keep: &mut Keep) -> Option<Save> {
-    if !play.fighter.alive() {
+    if !play.fighter.alive() || play.rising.is_some() {
         return None;
     }
     if let Some(reason) = scene.refuses(play, crowd) {
@@ -1543,7 +1729,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                         "save" => _ = quick_save(options.shelf.as_ref(), &mut scene, &play, crowd.as_ref(), &mut keep),
                         "load" => loading = Some(options.shelf.as_ref().ok_or("load demande --saves")?.latest(content)?),
                         "wear" => open_wardrobe(content, &mut scene, &keep),
-                        "journal" => open_journal(content, &mut scene, &keep),
+                        "journal" => open_journal(content, &mut scene, &mut keep),
                         "say" => reply(&mut scene, Reply::Next),
                         "skip" => reply(&mut scene, Reply::Skip),
                         "next" | "prev" if scene.panel.is_none() => reply(&mut scene, Reply::Step(if action == "next" { 1 } else { -1 })),
@@ -1573,6 +1759,7 @@ fn run_script(options: &Options, mut scene: Scene) -> Result<Shot, Box<dyn Error
                         Action::None => {}
                     }
                 }
+                travel = travel.or_else(|| scene.exit.take());
                 if travel.is_some() || loading.is_some() {
                     break;
                 }
@@ -1803,7 +1990,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     open_wardrobe(content, &mut scene, &keep);
                 }
                 if std::mem::take(&mut journal) && play.fighter.alive() {
-                    open_journal(content, &mut scene, &keep);
+                    open_journal(content, &mut scene, &mut keep);
                 }
                 // SaveGame d'un événement : sans un mot, et sauf en plein combat.
                 if scene.autosave && play.fighter.alive() && scene.refuses(play, crowd.as_ref()).is_none() {
@@ -1905,6 +2092,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                         Action::Travel { to, door } => break 'frames Next::Travel { to, door },
                         Action::None => {}
                     }
+                }
+                if let Some((to, door)) = scene.exit.take() {
+                    break 'frames Next::Travel { to, door };
                 }
                 if play.fighter.death.as_ref().is_some_and(|d| play.fighter.time > d.at + RETRY_DELAY) {
                     break 'frames Next::Resume(last_save.clone());

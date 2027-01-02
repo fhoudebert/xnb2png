@@ -7,6 +7,7 @@ pub mod crowd;
 pub mod dialogue;
 pub mod doors;
 pub mod equipment;
+pub mod errands;
 pub mod font;
 pub mod game;
 pub mod hud;

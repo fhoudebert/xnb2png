@@ -1,5 +1,6 @@
 //! Fiches Content/Characters et couleurs Content/Settings/Colors.xml.
 use crate::inventory::path;
+use crate::errands::Follow;
 use crate::story::{Fight, Part};
 use crate::trade::{Line, Offer};
 use roxmltree::Document;
@@ -277,6 +278,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         for xml in [Some(xml.as_str()), base.as_deref()].into_iter().flatten() {
             if let Ok(doc) = Document::parse(xml.trim_start_matches('\u{feff}')) {
                 part.fights.extend(Fight::list(doc.root_element()));
+                part.follows.extend(Follow::list(doc.root_element()));
             }
         }
         if let Ok(doc) = Document::parse(xml.trim_start_matches('\u{feff}')) {

@@ -330,7 +330,7 @@ pub fn limbs<'a>(assets: &Human, look: &Look, stance: &Stance<'a>, position: (f3
 const SUMMONED: &str = "spawned/sentry_friend";
 
 /// Animations du joueur et des personnages ; celles qui manquent sont ignorées.
-const ANIMATIONS: [&str; 70] = [
+const ANIMATIONS: [&str; 75] = [
     "base-stand", "walk", "run", "jump-up", "jump-down", "climb", "climb-idle", "crouch-idle", "crouch-walk",
     "idle", "idle-spear", "walk-spear", "torso-shield-block", "torso-shield-bash", "torso-meleethrust-charge",
     "torso-meleethrust-release", "torso-meleethrust-release-spear", "torso-meleethrust-charge-spear", "sprint",
@@ -345,6 +345,7 @@ const ANIMATIONS: [&str; 70] = [
     "torso-blockstun", "torso-item-drink", "torso-item-repair", "torso-onfire", "place-trap", "death-quick01", "death-quick02",
     "torso-meleeup-charge", "torso-meleeup-release", "torso-meleeup-charge-hands", "torso-meleeup-release-hands",
     "torso-meleedown-charge", "torso-meleedown-release", "torso-meleedown-charge-hands", "torso-meleedown-release-hands",
+    "divine_rise", "divine_inair", "prone-front-kneel", "prone-front-recover-b", "thetis_rise",
 ];
 
 /// De quoi dessiner et animer les sentinelles ou une sorte d'animaux.

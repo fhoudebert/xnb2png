@@ -30,6 +30,8 @@ const MAX_CLIMB_DOWN: f32 = 6.0;
 /// Indices dans Hero::anims (voir actors::HERO_ANIMATIONS).
 /// UseAnimation des pièges.
 const PLACE: &str = "place-trap";
+/// Force qui emporte le joueur vers l'Olympe.
+const LIFT: f32 = 500.0;
 const STAND: usize = 0;
 const WALK: usize = 1;
 const RUN: usize = 2;
@@ -109,6 +111,10 @@ pub struct Play<'a> {
     pub gear: Equipment,
     /// Usure de l'arme depuis la dernière lecture.
     pub wear: f32,
+    /// Il monte vers l'Olympe, depuis ce temps.
+    pub rising: Option<f32>,
+    /// Geste imposé par un scénario, et le temps qu'il lui reste.
+    pose: Option<(&'static str, f32)>,
     /// Poussée reçue, appliquée au pas suivant.
     pub push: (f32, f32),
 }
@@ -159,7 +165,8 @@ impl<'a> Play<'a> {
             placing: None,
             gear: Equipment::default(),
             wear: 0.0,
-            push: (0.0, 0.0),
+            push: (0.0, 0.0),            rising: None,
+            pose: None,
         })
     }
 
@@ -328,6 +335,13 @@ impl<'a> Play<'a> {
         self.time += STEP;
         // Mort, il ne répond plus ; en garde ou en frappant, il marche.
         let mut input = if self.fighter.alive() { input } else { Input::default() };
+        if let Some(time) = self.rising {
+            return self.ascend(time);
+        }
+        self.pose = self.pose.map(|(name, left)| (name, left - STEP)).filter(|p| p.1 > 0.0);
+        if self.pose.is_some() {
+            input = Input::default();
+        }
         // L'alacrité laisse courir en frappant.
         input.walk |= self.fighter.busy() && !self.fighter.under(Potion::Dexterity);
         input.walk |= self.fighter.snared();
@@ -450,9 +464,33 @@ impl<'a> Play<'a> {
         if let Some(place) = self.hero.animation(PLACE).filter(|_| self.placing.is_some()) {
             (next, self.pace) = (place, 1.0);
         }
+        if let Some(pose) = self.pose.and_then(|(name, _)| self.hero.animation(name)).filter(|_| self.on_ground) {
+            (next, self.pace) = (pose, 1.0);
+        }
         self.animation.transition_to(next, 0.1);
         (input.up, input.down) = tilt;
         self.upper_body(solids, input);
+    }
+
+    /// DivineRise : il quitte le sol et traverse tout, sans pesanteur.
+    fn ascend(&mut self, time: f32) {
+        self.rising = Some(time + STEP);
+        self.body.force = (0.0, -self.body.weight() - if time > 0.5 { LIFT } else { 0.0 });
+        self.body.step(&[], STEP);
+        let slow = 1.0 / (1.0 + STEP * 4.0);
+        self.body.velocity = (self.body.velocity.0 * slow, self.body.velocity.1 * slow);
+        (self.on_ground, self.wall) = (false, 0.0);
+        let start = self.hero.moves().duration("divine_rise") + 0.1;
+        if let Some(next) = self.hero.animation(if time < start { "divine_rise" } else { "divine_inair" }) {
+            self.animation.transition_to(next, 0.1);
+        }
+        self.pace = 1.0;
+        self.upper_body(&[], Input::default());
+    }
+
+    /// SetCustomAnimation.
+    pub fn strike_pose(&mut self, name: &'static str) {
+        self.pose = Some((name, self.hero.moves().duration(name)));
     }
 
     fn upper_body(&mut self, solids: &[Solid], input: Input) {
