@@ -1,6 +1,10 @@
 # Scènes bonus : ce qui est possible
 
-Analyse faite sur les fichiers du jeu et sur l'état du portage. Rien de ce qui suit n'est encore dans le programme, sauf ce qui est marqué « essayé ».
+Analyse faite sur les fichiers du jeu et sur l'état du portage.
+
+**Fait** : le dossier `Bonus` et son entrée de menu, et le duel d'Achille et d'Hector (voir le README). Le décor de Troie (rempart, tours, porte Scée, ville, citadelle, ciel, sources)
+est dessiné par `Bonus/troie.py`, d'après l'ambiance des images fournies, sans rien en reprendre. Il est en gris et se teinte : la même ville servira de nuit pour le cheval.
+**Pas encore** : les images isolées des personnages (la tête du Minotaure), un éditeur.
 
 ## En bref
 - Les quatre scènes de l'Iliade sont faisables avec les dessins, les gestes et les sons existants. **Le duel d'Achille et d'Hector marche déjà** : deux fiches XML suffisent, sans une ligne de Rust.

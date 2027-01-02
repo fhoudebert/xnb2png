@@ -1,4 +1,5 @@
 //! Écran d'accueil et menu de pause (MenuScreen.cs, MenuEntry.cs et Start.MainMenu).
+use crate::bonus;
 use crate::font::{quad, Font};
 use crate::combat::Difficulty;
 use crate::hud::load_font;
@@ -27,6 +28,7 @@ pub struct Words {
     campaign: &'static str,
     options: &'static str,
     credits: &'static str,
+    bonus: &'static str,
     quit: &'static str,
     load: &'static str,
     new: &'static str,
@@ -95,6 +97,7 @@ pub const ENGLISH: Words = Words {
     campaign: "Campaign",
     options: "Options",
     credits: "Credits",
+    bonus: "Bonus",
     quit: "Quit",
     load: "Load Game",
     new: "New Game",
@@ -161,6 +164,7 @@ pub const FRENCH: Words = Words {
     campaign: "Campagne",
     options: "Options",
     credits: "Générique",
+    bonus: "Bonus",
     quit: "Quitter",
     load: "Charger",
     new: "Commencer",
@@ -308,6 +312,8 @@ pub enum Act {
     Resume,
     /// Nouvelle partie dans cet emplacement.
     New(u32),
+    /// Une de nos scènes, de ce rang dans la liste.
+    Bonus(usize),
     /// Cette partie, de cet emplacement.
     Open(u32, PathBuf),
     /// Enregistrer sous ce numéro.
@@ -335,6 +341,7 @@ pub enum Press {
 enum Page {
     Main,
     Campaign,
+    Bonus,
     NewSlot,
     LoadSlot,
     Load(u32),
@@ -463,12 +470,19 @@ impl Menu {
                 let last = self.latest();
                 let campaign = if last.is_some() { What::Go(Page::Campaign) } else { What::Do(Act::New(1)) };
                 list.extend(last.map(|(n, s)| entry(w.go_on, true, What::Do(Act::Open(n, s.path)))));
-                list.extend([entry(w.campaign, true, campaign), entry(w.options, true, What::Go(Page::Options)), entry(w.credits, true, What::Go(Page::Credits)), entry(w.quit, true, What::Go(Page::Sure(Act::Quit)))]);
+                list.extend([entry(w.campaign, true, campaign)]);
+                list.extend((!bonus::scenes().is_empty()).then(|| entry(w.bonus, true, What::Go(Page::Bonus))));
+                list.extend([entry(w.options, true, What::Go(Page::Options)), entry(w.credits, true, What::Go(Page::Credits)), entry(w.quit, true, What::Go(Page::Sure(Act::Quit)))]);
             }
             Page::Campaign => {
                 let used: Vec<u32> = (1..=SLOTS).filter(|n| !self.saves(*n).is_empty()).collect();
                 let load = if let [only] = used[..] { Page::Load(only) } else { Page::LoadSlot };
                 list.extend([entry(w.load, true, What::Go(load)), entry(w.new, true, What::Go(Page::NewSlot)), back(true)]);
+            }
+            Page::Bonus => {
+                (title, wide) = (Some(w.bonus.to_string()), 1.25);
+                list.extend(bonus::scenes().iter().enumerate().map(|(i, s)| entry(tr(&s.title), false, What::Do(Act::Bonus(i)))));
+                list.extend([bar(), back(false)]);
             }
             Page::NewSlot => {
                 (title, wide) = (Some(w.select.to_string()), 1.25);
@@ -485,7 +499,7 @@ impl Menu {
                 list.extend([bar(), back(false)]);
             }
             Page::Load(slot) => {
-                (title, wide) = (Some(format!("{} {}", w.slot, w.numbers[(*slot as usize - 1).min(2)])), 1.25);
+                (title, wide) = (Some(w.numbers.get(*slot as usize - 1).map_or_else(|| w.bonus.to_string(), |n| format!("{} {n}", w.slot))), 1.25);
                 list.extend(self.saves(*slot).into_iter().map(|s| Entry { text: format!("{} - {}", self.kind(&s.name), self.place(&s.level)), large: false, what: What::Do(Act::Open(*slot, s.path.clone())), saved: Some(s) }));
                 list.extend([bar(), back(false)]);
             }
@@ -678,7 +692,7 @@ impl Menu {
                         if let Act::New(slot) = act {
                             self.settings.hardness[(slot as usize - 1).min(2)] = self.fresh;
                         }
-                        noise::flat(if matches!(act, Act::New(_) | Act::Open(..)) { "UI_Menu_StartGame" } else { "UI_Menu_Click" });
+                        noise::flat(if matches!(act, Act::New(_) | Act::Bonus(_) | Act::Open(..)) { "UI_Menu_StartGame" } else { "UI_Menu_Click" });
                         Some(act)
                     }
                     What::Subtitles => {

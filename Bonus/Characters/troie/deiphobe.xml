@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<!-- Athéna, sous les traits du frère d'Hector. -->
+<CharacterClass>
+  <Name>Deiphobus | Déiphobe</Name>
+  <RandomSkins><string>ares\warrior06</string></RandomSkins>
+  <Health>1000</Health>
+  <Team>4</Team>
+  <AIType>CULTIST</AIType>
+  <CharacterColor>Red</CharacterColor>
+  <SoundClass>SoldierA</SoundClass>
+  <DefaultItems>
+    <string>Weapons\doru</string>
+    <string>Shields\Hoplon</string>
+  </DefaultItems>
+</CharacterClass>

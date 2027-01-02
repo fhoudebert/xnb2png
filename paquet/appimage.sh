@@ -1,5 +1,5 @@
 #!/bin/bash
-# Construit Apotheon-x86_64.AppImage : le programme et son icône, sans aucun fichier du jeu.
+# Construit Apotheon-x86_64.AppImage : le programme, son icône et nos scènes bonus, sans aucun fichier du jeu.
 #   paquet/appimage.sh [icône.png]      (par défaut paquet/apotheon.png, que git ignore)
 set -euo pipefail
 ici=$(cd "$(dirname "$0")" && pwd)
@@ -28,6 +28,8 @@ install -Dm644 "$ici/apotheon.desktop" "$dossier/apotheon.desktop"
 install -Dm644 "$ici/apotheon.desktop" "$dossier/usr/share/applications/apotheon.desktop"
 install -Dm644 "$icone" "$dossier/apotheon.png"
 install -Dm644 "$icone" "$dossier/usr/share/icons/hicolor/512x512/apps/apotheon.png"
+mkdir -p "$dossier/usr/share/apotheon"
+cp -r "$projet/Bonus" "$dossier/usr/share/apotheon/Bonus"
 ln -s apotheon.png "$dossier/.DirIcon"
 ln -s usr/bin/apotheon "$dossier/AppRun"
 

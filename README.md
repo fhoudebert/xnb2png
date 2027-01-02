@@ -15,7 +15,7 @@ bibliothèques Steam (Flatpak compris) et les dossiers de GOG. Faute de mieux, i
 marchent aussi : `apotheon --continue`, `apotheon <dossier du jeu> Agora --play`.
 Le script construit `target/Apotheon-x86_64.AppImage` : le programme et son icône, sans aucun fichier du jeu. L’icône se range dans `paquet/apotheon.png`, que git
 ignore. Il télécharge appimagetool et son amorce au premier passage. Une AppImage ne tourne que sur un système au moins aussi récent que celui qui l’a construite.
-L’étude des scènes bonus est dans `BONUS.md`.
+L’étude des scènes bonus est dans `BONUS.md` ; celles qui se jouent sont dans `Bonus` (voir plus bas).
 
 ## Commandes
     cargo run --release -- <dossier_xnb> <dossier_png>
@@ -402,6 +402,28 @@ Trois sources, dans `src/langue.rs` et `src/menu.rs` :
 `tr` et `phrase` traduisent au moment d’afficher : le reste du code, les parties enregistrées et les déclencheurs gardent les noms anglais. Un texte sans
 traduction s’affiche tel quel. La traduction vient des textes du jeu : comme le reste, elle est pour un usage privé.
 La police des titres n’a pas d’accents : `Font::accent` les dessine à l’ouverture.
+
+## Stèles
+Devant une stèle (SIGNPOST), E ouvre sa citation antique, son image et sa source (SignpostInteract, MessageBoxScreen) ; E, Entrée, Échap ou un clic la
+referme, et le jeu attend. Le texte français est une traduction de la version anglaise du jeu. Code : `src/steles.rs`.
+Écart : le cadre et l’image grandissent avec l’écran. À essayer : `level <Content> Agora --play --at 850,-344`.
+
+## Scènes bonus
+L’accueil a une entrée « Bonus » dès qu’un dossier `Bonus` est trouvé : variable `APOTHEON_BONUS`, à côté de Content, du programme ou du projet, ou dans l’AppImage.
+Il a la forme de Content, et `find` y regarde d’abord : une fiche, un niveau, une image (PNG au lieu de XNB) ou un objet s’y ajoutent sans toucher au jeu.
+Rien n’y vient du jeu ; il s’y réfère seulement par ses noms.
+
+- `scenes.txt` : la liste, avec le titre et ce que le joueur emporte ;
+- `Settings/Bonus.xml` : les `<Map>` (nom, musique) ;
+- `Dialog/*.txt` : des conversations en clair (le format est décrit dans `src/dialogue.rs`) ;
+- `troie.py` : dessine le décor et écrit le niveau (demande Pillow).
+
+Tout texte peut porter les deux langues : `anglais | français`. Les parties de ces scènes vont dans `emplacement4`, à part de l’histoire.
+
+**Achille et Hector** (Iliade, XXII ; `src/bin/level/troie.rs`). Hector fuit trois fois autour des murailles pendant que les archers tirent du rempart : ne pas
+s’arrêter. Le décor se répète tous les 300 unités, et le joueur revient au début sans que rien ne se voie. Puis vient le duel, Déiphobe qui n’est pas
+Déiphobe, et un choix à la fin. La lance de Pélée revient en main après chaque lancer (DisqusReturn), ce qui vaut aussi pour le disque d’Hermès.
+À essayer : `level <Content> troie-duel --play`, ou directement le duel : `--know "course treve" --at 228,-54`.
 
 ## Vidéos
 Une nouvelle partie s’ouvre sur `Content/Videos/opening_720p.ogv`. Échap, B ou un clic droit propose de la passer. Si `credits_720p.ogv` est là aussi, Credits et la

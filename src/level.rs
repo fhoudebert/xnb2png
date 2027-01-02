@@ -17,6 +17,7 @@ use crate::objects::{self, State};
 use crate::scene::{Mode, Vertex};
 use crate::movers::{Motion, Rig, Stop};
 use crate::spawners::Spawner;
+use crate::steles::Stele;
 use crate::story::{Cue, Event, Gate};
 use crate::tdict::{self, Bounds};
 use crate::xnb::{self, Texture};
@@ -394,6 +395,7 @@ pub struct Level {
     pub pools: Vec<Pool>,
     pub boats: Vec<Boat>,
     pub compass: Option<Compass>,
+    pub steles: Vec<Stele>,
     pub ambients: Vec<Ambient>,
     /// LIGHTNINGAREA et FALLZONE : centre et demi-dimensions.
     pub storms: Vec<(Vec2, Vec2)>,
@@ -582,6 +584,7 @@ fn cast(level: &str) -> Vec<(String, (String, String, String, String, usize))> {
         "village-end" => vec![one(NIKANDREOS, "STATIONARY", 1), one(NEWBORN, "STATIONARY", 1)],
         "zeus-palace" => vec![one(WATCHMAN, "COMBAT", 3)],
         "sea-hub" => vec![one("sea\\thetis_fish", "STATIONARY", 1)],
+        "troie-duel" => vec![one("troie\\deiphobe", "STATIONARY", 1), one("troie\\hector-glaive", "COMBAT", 1)],
         _ => vec![],
     }
 }
@@ -659,12 +662,13 @@ impl Piece {
 struct Parser<'a> {
     hums: Vec<Hum>,
     rooms: Vec<Room>,
-    /// Les deux derniers niveaux : leurs murs invisibles comptent.
+    /// Les deux derniers niveaux, et le nôtre : leurs murs invisibles comptent.
     finale: bool,
     content: &'a Path,
     pools: Vec<Pool>,
     boats: Vec<Boat>,
     compass: Option<Compass>,
+    steles: Vec<Stele>,
     ambients: Vec<Ambient>,
     storms: Vec<(Vec2, Vec2)>,
     falls: Vec<(Vec2, Vec2)>,
@@ -1076,6 +1080,9 @@ impl Parser<'_> {
         let wearable = (inventory::collectable(class) || coins || meal || mends) && layer == GAME;
         let contents: Vec<String> = child(e, "ObjectsContained").into_iter().flat_map(|o| o.children()).filter_map(|s| s.text()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect();
         let helm = class.kind() == "COMPASS";
+        // « signpost01 », sans texte, n'est qu'un décor.
+        let quote = class.text("ItemInfo").filter(|t| class.kind() == "SIGNPOST" && layer == GAME && !t.trim().is_empty());
+        let quote = quote.map(|t| [t, class.text("Signature").unwrap_or(""), class.text("SignTextureName").unwrap_or("")].map(|t| t.trim().to_string()));
         // OFunc.Break.
         let breaks = class.text("BreakSoundEffect").filter(|s| !s.is_empty()).map_or_else(
             || {
@@ -1197,6 +1204,9 @@ impl Parser<'_> {
                 self.add_solid(part, position, rotation, Kind::Hull, false);
             }
         }
+        if let Some([text, signature, picture]) = quote {
+            self.steles.push(Stele { id, position, size: bounds, text, signature, picture, image: None });
+        }
         if helm {
             self.compass = Some(Compass { id, position, size: bounds });
             if let Some(rider) = self.riders.get_mut(&id) {
@@ -1240,6 +1250,12 @@ impl Parser<'_> {
 fn bed(solids: &[Solid], at: Vec2) -> Option<f32> {
     let under = solids.iter().filter(|s| s.kind == Kind::Plain).filter_map(|s| s.shape.entry(at, (at.0, at.1 + 15.0)));
     under.filter(|(_, n)| n.1 < -0.3).map(|(t, _)| at.1 + 15.0 * t).min_by(f32::total_cmp)
+}
+
+/// Les <Map> du jeu, puis celles de nos scènes.
+pub fn maps(content: &Path) -> String {
+    let read = |name| find(content, name).and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+    read("Settings/Singleplayer.xml") + &read("Settings/Bonus.xml")
 }
 
 /// Ce que dit Singleplayer.xml d'un niveau, dans cette balise.
@@ -1294,7 +1310,7 @@ impl Level {
         };
         let colors_xml = String::from_utf8(read("Settings/Colors.xml")?)?;
         // BaseLevel : plusieurs coins de mer partagent le même niveau.
-        let maps = read("Settings/Singleplayer.xml").ok().and_then(|d| String::from_utf8(d).ok()).unwrap_or_default();
+        let maps = maps(content);
         let base = map_field(&maps, name, "BaseLevel").unwrap_or_else(|| name.to_string());
         let xml = String::from_utf8(read(&format!("Levels/{base}.xml"))?)?;
         let xml = with_prefabs(content, xml.trim_start_matches('\u{feff}'), name, map_field(&maps, name, "SeaReverseBoat").as_deref() == Some("true"))?;
@@ -1304,11 +1320,12 @@ impl Level {
         let mut parser = Parser {
             hums: Vec::new(),
             rooms: Vec::new(),
-            finale: matches!(name.to_lowercase().as_str(), "village-zeus" | "village-end"),
+            finale: matches!(name.to_lowercase().as_str(), "village-zeus" | "village-end" | "troie-duel"),
             content,
             pools: Vec::new(),
             boats: Vec::new(),
             compass: None,
+            steles: vec![],
             ambients: Vec::new(),
             storms: Vec::new(),
             falls: Vec::new(),
@@ -1589,7 +1606,7 @@ impl Level {
         for (pool, (class, mood, own, state, n)) in stock {
             for _ in 0..n {
                 let id = -100 - placed.len() as i32;
-                placed.push(Placed { class: class.clone(), id, position: (0.0, 0.0), facing_left: false, skinfile: None, state: state.clone(), size: (0.0, 0.0), rotation: 0.0, items: vec![], respawn: false, mood: mood.clone(), tag: None, disabled: false, own: own.clone(), pool: Some(pool.clone()) });
+                placed.push(Placed { class: class.clone(), id, position: (0.0, 0.0), facing_left: false, skinfile: None, state: state.clone(), size: (0.0, 0.0), rotation: 0.0, items: vec![], respawn: false, mood: mood.clone(), tag: class.strip_prefix("troie\\").map(str::to_string), disabled: false, own: own.clone(), pool: Some(pool.clone()) });
             }
         }
         let (npcs, hero) = {
@@ -1613,7 +1630,7 @@ impl Level {
         for hum in &mut hums {
             hum.room = rooms.iter().position(|r| r.holds(hum.at));
         }
-        Ok(Level { hums, rooms, pools: parser.pools, boats: parser.boats, compass: parser.compass, ambients: parser.ambients, storms: parser.storms, falls: parser.falls, slabs: parser.slabs, fountains: parser.fountains, pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![], suns: parser.suns, poised: parser.poised, dropped: vec![], havoc: false, picked: false, vandal: false, refills: vec![] })
+        Ok(Level { hums, rooms, pools: parser.pools, boats: parser.boats, compass: parser.compass, steles: parser.steles, ambients: parser.ambients, storms: parser.storms, falls: parser.falls, slabs: parser.slabs, fountains: parser.fountains, pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![], suns: parser.suns, poised: parser.poised, dropped: vec![], havoc: false, picked: false, vandal: false, refills: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -2612,6 +2629,7 @@ impl Level {
                 continue;
             }
             self.items.iter_mut().filter(|o| o.id == load.id).for_each(|o| o.position = spot);
+            self.steles.iter_mut().filter(|o| o.id == load.id).for_each(|o| o.position = spot);
             self.compass.iter_mut().filter(|o| o.id == load.id).for_each(|o| o.position = spot);
             self.chests.iter_mut().filter(|o| o.id == load.id).for_each(|o| o.position = spot);
             self.portals.iter_mut().filter(|o| o.id == load.id).for_each(|o| o.position = spot);

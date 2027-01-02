@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<!-- Troyen sur le rempart : il tire tant qu'Hector court. -->
+<CharacterClass>
+  <Name>Trojan | Troyen</Name>
+  <RandomSkins>
+    <string>guard-light02</string>
+    <string>guard-light04</string>
+    <string>guard-light06</string>
+  </RandomSkins>
+  <Health>60</Health>
+  <Team>4</Team>
+  <AIType>CULTIST</AIType>
+  <CharacterColor>Red</CharacterColor>
+  <SoundClass>SoldierC</SoundClass>
+  <DefaultItems><string>Weapons\bow</string></DefaultItems>
+  <CharacterActions>
+    <CharacterAction>
+      <IsTriggered>course</IsTriggered>
+      <IsNotTriggered>treve</IsNotTriggered>
+      <AIType>PLAYER</AIType>
+      <OnFocusAIState>COMBAT</OnFocusAIState>
+      <Focus>true</Focus>
+      <Attack>true</Attack>
+      <FocusDistance>42</FocusDistance>
+      <FocusLostDistance>50</FocusLostDistance>
+      <IgnoreLOS>true</IgnoreLOS>
+    </CharacterAction>
+  </CharacterActions>
+</CharacterClass>

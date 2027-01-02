@@ -1,0 +1,2 @@
+# Une scène par ligne : niveau ; titre anglais | français ; ce que le joueur emporte (objet ou objet:nombre)
+troie-duel ; Achilles and Hector | Achille et Hector ; Weapons/lance-pelee Weapons/xiphos-champion Shields/Aspis Armor/head-heroic Armor/torso-muscle Armor/arms-heroic Armor/legs-heroic Consumables/PotionHealth:3

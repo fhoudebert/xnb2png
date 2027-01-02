@@ -195,7 +195,26 @@ pub fn open(file: &[u8]) -> io::Result<(Vec<String>, Vec<u8>)> {
     Ok((readers, r.data.to_vec()))
 }
 
+/// Une image de notre dossier Bonus : PNG, 8 bits par canal ; l'alpha est prémultiplié, comme dans les XNB.
+fn read_png(file: &[u8]) -> io::Result<Texture> {
+    let mut decoder = png::Decoder::new(io::Cursor::new(file));
+    decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info()?;
+    let mut data = vec![0; reader.output_buffer_size().ok_or_else(|| bad("PNG trop grand"))?];
+    let info = reader.next_frame(&mut data)?;
+    let step = info.color_type.samples();
+    let rgba = data[..info.buffer_size()].chunks_exact(step).flat_map(|p| {
+        let a = p[step - 1];
+        let c = |v: u8| (u16::from(v) * u16::from(a) / 255) as u8;
+        if step == 4 { [c(p[0]), c(p[1]), c(p[2]), a] } else { [c(p[0]), c(p[0]), c(p[0]), a] }
+    }).collect();
+    Ok(Texture { width: info.width, height: info.height, rgba })
+}
+
 pub fn read_texture(file: &[u8]) -> io::Result<Texture> {
+    if file.starts_with(b"\x89PNG") {
+        return read_png(file);
+    }
     let (readers, body) = open(file)?;
     if !readers.first().is_some_and(|n| n.contains("Texture2DReader")) {
         return Err(bad("ce XNB ne contient pas une texture 2D"));

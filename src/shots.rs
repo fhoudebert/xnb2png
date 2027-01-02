@@ -23,6 +23,8 @@ const FUSE: f32 = 2.0;
 #[derive(Clone, Debug)]
 pub struct Ammo {
     pub classfile: String,
+    /// DisqusReturn : il revient dans la main de celui qui l'a lancé.
+    returns: bool,
     /// Vitesse de départ, en unités par seconde.
     pub speed: f32,
     damage: f32,
@@ -172,6 +174,7 @@ impl Ammo {
             after_hit,
             spawns: class.text("CharactersSpawnOnRemove.string").map(|c| c.trim().replace('\\', "/")),
             trap,
+            returns: class.flag("DisqusReturn"),
             closed: None,
             height: h,
             burst: effect("ExplosionParticleEffect").unwrap_or_else(|| "explosion-small".to_string()),
@@ -276,6 +279,8 @@ enum State {
     Resting,
     /// Planté dans un personnage : son rang, et l'écart à son centre.
     Carried(usize, Vec2),
+    /// Il revient vers le joueur, à travers tout.
+    Homing,
 }
 
 struct Shot {
@@ -305,6 +310,10 @@ pub struct Cue {
     pub age: Option<f32>,
 }
 
+/// Vitesse d'une arme qui revient, et l'âge où elle fait demi-tour en vol. Le jeu applique une force : ici, l'allure est constante.
+const HOMING: f32 = 75.0;
+const RECALL: f32 = 1.5;
+
 #[derive(Default)]
 pub struct Shots {
     list: Vec<Shot>,
@@ -312,6 +321,8 @@ pub struct Shots {
     pub cues: Vec<Cue>,
     /// Où poser une sentinelle du joueur.
     pub kits: Vec<(String, Vec2)>,
+    /// Ce qui revient dans la main du joueur, et son usure.
+    pub back: Vec<(Ware, f32)>,
     /// Ce qui vient de se briser : classe et lieu.
     pub smashed: Vec<(String, Vec2)>,
 }
@@ -373,6 +384,11 @@ impl Shots {
         any
     }
 
+    /// Tout se décale d'autant : le joueur vient de faire un tour complet du décor.
+    pub fn shift(&mut self, x: f32) {
+        self.list.iter_mut().for_each(|s| s.position.0 += x);
+    }
+
     /// Ceux de cette classe qui volent ou gisent encore.
     pub fn about(&self, class: &str) -> usize {
         self.list.iter().filter(|s| s.launch.ammo.classfile.contains(class)).count()
@@ -429,6 +445,23 @@ impl Shots {
                     None => shot.until = 0.0,
                 },
                 State::Resting => {}
+                State::Homing => {
+                    if let Some(play) = play.as_deref().filter(|p| p.fighter.alive()) {
+                        let to = (play.body.position.0 - shot.position.0, play.body.position.1 - 1.0 - shot.position.1);
+                        let far = to.0.hypot(to.1);
+                        if far < 2.5 {
+                            shot.until = 0.0;
+                            self.back.extend(shot.launch.ware.take());
+                        } else {
+                            shot.position = (shot.position.0 + to.0 / far * HOMING * STEP, shot.position.1 + to.1 / far * HOMING * STEP);
+                            shot.rotation += 15.0 * STEP;
+                        }
+                    }
+                }
+            }
+            let landed = matches!(shot.state, State::Resting | State::Carried(..));
+            if shot.launch.ammo.returns && shot.launch.owner == Owner::Player && ((landed && shot.age > 0.5) || shot.age > RECALL) && !matches!(shot.state, State::Homing) {
+                (shot.state, shot.until) = (State::Homing, f32::MAX);
             }
             if shot.launch.ammo.trap == Some(Trap::Kit) && matches!(shot.state, State::Resting) {
                 shot.until = 0.0;
@@ -750,7 +783,7 @@ mod tests {
         Ammo { clash: String::new(), thud: "", hum: String::new(), bang: None, hiss: None,
             classfile: String::new(), speed: 200.0, damage: 12.0, slow: 50.0, fast: 200.0, stick: 30.0, bounce: 0.3, spins: false, damping: 1.0, floats: false, forced: false, keeps: false, godsbane: false,
             length: 2.5, punch: 1.0, shield_damage: 1.0, fire: false, vanishes: false, number: 1, explosion: None, on_impact: false, after_hit: None, spawns: None, trap: None,
-            closed: None, height: 1.0, burst: String::new(), bite: None, flame: None, lit_in_hand: false, shatters: None,
+            returns: false, closed: None, height: 1.0, burst: String::new(), bite: None, flame: None, lit_in_hand: false, shatters: None,
         }
     }
 

@@ -1,6 +1,6 @@
 //! Conversations du dossier Dialog (DialoguePipeline.Dialogue) : des branches de répliques, reliées par des
 //! carrefours où le joueur choisit la suite. Un carrefour inconnu (DLG_END, DLG_NULL) clôt la conversation.
-use crate::character::find;
+use crate::character::{find, overlaid};
 use crate::langue::tr;
 use crate::xnb::{self, bad, Reader};
 use std::collections::HashMap;
@@ -129,8 +129,56 @@ pub fn folder(content: &Path) -> Option<PathBuf> {
     [beside, Some(content)].into_iter().flatten().find_map(|p| find(p, "Dialog"))
 }
 
-/// Une conversation, d'après le champ Dialog d'une fiche.
+/// Nos conversations, en clair :
+///
+///     = accueil               une branche ; la première ouvre la conversation
+///     0 Halt! | Halte !       une réplique, et qui la dit (CharacterID)
+///     + gardes-payés          un déclencheur, une fois la branche dite
+///     > Pay | Payer -> payer  un choix, et la branche où il mène
+fn script(text: &str) -> Dialogue {
+    let speak = |t: &str| tr(t).trim().to_string();
+    let mut talk = Dialogue::default();
+    let mut previews = Vec::new();
+    let mut name = String::new();
+    for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.starts_with('#')) {
+        let (mark, rest) = line.split_once(' ').unwrap_or((line, ""));
+        if mark == "=" {
+            name = rest.trim().to_string();
+            if talk.start.is_empty() {
+                talk.start.clone_from(&name);
+            }
+            let end = Branch { lines: vec![], hub: "DLG_END".to_string(), preview: String::new(), consequences: vec![], preconditions: vec![] };
+            talk.branches.insert(name.clone(), end);
+            continue;
+        }
+        let Some(branch) = talk.branches.get_mut(&name) else { continue };
+        match mark {
+            "+" => branch.consequences.push((format!("trigger {}", rest.trim()), String::new())),
+            ">" => {
+                let Some((text, to)) = rest.rsplit_once("->") else { continue };
+                branch.hub = format!("hub-{name}");
+                let list = talk.hubs.entry(branch.hub.clone()).or_default();
+                list.push((list.len() as i32, to.trim().to_string()));
+                previews.push((to.trim().to_string(), speak(text)));
+            }
+            _ => {
+                branch.lines.push(i.to_string());
+                let line = Line { who: mark.parse().unwrap_or(0), sounds: vec![], text: speak(rest), duration: 0.0, animation: String::new(), start: 0, then: String::new(), speed: 0.8, command: String::new() };
+                talk.lines.insert(i.to_string(), line);
+            }
+        }
+    }
+    for (to, text) in previews {
+        talk.branches.get_mut(&to).into_iter().for_each(|b| b.preview.clone_from(&text));
+    }
+    talk
+}
+
+/// Une conversation, d'après le champ Dialog d'une fiche. « bonus/… » : l'une des nôtres, dans Bonus/Dialog.
 pub fn load(folder: &Path, name: &str) -> Option<Dialogue> {
+    if let Some(ours) = name.strip_prefix("bonus/") {
+        return fs::read_to_string(overlaid()?.join(format!("Dialog/{ours}.txt"))).ok().map(|t| script(&t));
+    }
     let path = find(folder, &format!("{name}.xnb"))?;
     let data = fs::read(&path).ok()?;
     let mut dialogue = read(&data).map_err(|e| eprintln!("{} : {e}", path.display())).ok()?;
@@ -412,6 +460,19 @@ mod tests {
         let mut chat = Chat::new(sample(), None, None);
         chat.skip();
         chat.select(-1);
+        chat.press();
+        assert_eq!((chat.state, chat.words.as_slice()), (State::Over, &["halte".to_string(), "fuite".to_string()][..]));
+    }
+
+    #[test]
+    fn conversation_en_clair() {
+        let talk = script("# Aux portes\n= debut\n0 Halt! | Halte !\n+ halte\n> Pay | Payer -> payer\n> Flee | Fuir -> fuir\n= payer\n2 Good.\n= fuir\n+ fuite");
+        let mut chat = Chat::new(talk, None, None);
+        chat.press();
+        assert_eq!(chat.spoken(), ["Halt!"]);
+        chat.press();
+        assert_eq!((chat.state, chat.choices.len(), chat.choices[1].1.as_str()), (State::Choosing, 2, "Flee"));
+        chat.select(1);
         chat.press();
         assert_eq!((chat.state, chat.words.as_slice()), (State::Over, &["halte".to_string(), "fuite".to_string()][..]));
     }

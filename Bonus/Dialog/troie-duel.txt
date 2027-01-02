@@ -1,0 +1,34 @@
+# Achille et Hector. 0 : Hector ; 2 : Déiphobe, c'est-à-dire Athéna.
+= debut
+0 Achilles. From the wall, my father begs me to come inside. | Achille. Du haut du rempart, mon père me supplie de rentrer.
+0 But my pride has cost us our army. I would be ashamed before all Troy. | Mais mon orgueil nous a coûté notre armée. J'aurais honte devant tout Ilion.
+0 Your bronze shines like a fire... and my heart fails me. | Ton bronze brille comme un incendie... et le cœur me manque.
+
+= sources
+2 Brother! Let us stand and face him together. | Mon frère ! Tenons bon, et faisons-lui face ensemble.
+0 Deiphobus! You alone dared to leave the walls for me. | Déiphobe ! Toi seul as osé quitter les murs pour moi.
+0 I will run no more, son of Peleus. Let us swear it before the gods: the winner gives back the body. | Je ne fuirai plus, fils de Pélée. Jurons-le devant les dieux : le vainqueur rendra le corps.
+> There are no oaths between lions and men. | Entre les lions et les hommes, il n'est pas de serment. -> lions
+> Patroclus was given no oath. | Patrocle n'a pas eu droit à un serment. -> patrocle
+= lions
+0 Then let bronze decide. | Alors, que le bronze décide.
+= patrocle
+0 He died sword in hand. I will do no less. | Il est mort les armes à la main. Je ne ferai pas moins.
+
+= trompe
+0 Deiphobus! A spear, quickly! | Déiphobe ! Une lance, vite !
+0 ...No one. My brother is safe behind the walls. It was Athena. | ...Personne. Mon frère est à l'abri derrière les murs. C'était Athéna.
+0 So death is here. At least I shall not fall without a deed that men will tell. | Voici donc la mort. Que du moins je ne tombe pas sans un exploit que les hommes raconteront.
+
+= fin
+0 By your life, by your parents... do not leave me to the dogs beside your ships. | Par ta vie, par tes parents... ne me laisse pas aux chiens, près de vos navires.
+0 Give my body back to Troy. | Rends mon corps à Troie.
+> Priam shall have his son. | Priam aura son fils. -> rendre
+> Dogs and birds shall have you. | Tu seras aux chiens et aux oiseaux. -> refuser
+= rendre
+0 Then you are greater than your anger... | Alors, tu es plus grand que ta colère...
++ rendu
++ HectorMeurt
+= refuser
+0 Beware the day when Paris and Apollo strike you down, at the Scaean Gates... | Prends garde au jour où Pâris et Apollon t'abattront, aux portes Scées...
++ HectorMeurt

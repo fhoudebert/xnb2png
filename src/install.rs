@@ -67,6 +67,19 @@ pub fn search(data: Option<&Path>) -> Option<PathBuf> {
     places(&beside, set("HOME").as_deref()).iter().find_map(|p| within(p))
 }
 
+/// Le dossier de nos scènes : la variable APOTHEON_BONUS, à côté de Content, du programme ou du projet, dans l'AppImage, ou ici.
+pub fn bonus(content: &Path) -> Option<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let program = std::env::current_exe().ok();
+    let beside = |p: &Path| p.parent().map(|d| d.join("Bonus"));
+    let shared = program.as_deref().and_then(|p| Some(p.parent()?.parent()?.join("share/apotheon/Bonus")));
+    let here = std::env::current_dir().ok().map(|d| d.join("Bonus"));
+    // cargo range le programme dans target/release, deux dossiers sous le projet.
+    let project = program.as_deref().and_then(|p| Some(p.ancestors().nth(3)?.join("Bonus")));
+    let all = [set("APOTHEON_BONUS"), beside(content), program.as_deref().and_then(beside), shared, here, project];
+    all.into_iter().flatten().find(|p| p.join("scenes.txt").is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,39 @@
+<?xml version="1.0"?>
+<GameObjectClass>
+  <Displayname>Spear of Peleus | Lance de Pélée</Displayname>
+  <DisplaynamePlural>Spears of Peleus | Lances de Pélée</DisplaynamePlural>
+  <Classname>lance-pelee</Classname>
+  <SoundClass>Javelin</SoundClass>
+  <HitSoundClass>Spears</HitSoundClass>
+  <ItemInfo>Cut on Mount Pelion by Chiron, heavy and strong: no other Achaean could wield it. -Comes back to the hand after every throw. | Coupée sur le mont Pélion par Chiron, lourde et forte : nul autre Achéen ne pouvait la manier. -Revient dans la main après chaque lancer.</ItemInfo>
+  <Price>200</Price>
+  <StrikeTime>0.15</StrikeTime>
+  <InventoryWeight>9</InventoryWeight>
+  <UpgradeType>SPEAR</UpgradeType>
+  <MaxInventory>1</MaxInventory>
+  <Type>WEAPON</Type>
+  <Strength>10000</Strength>
+  <DisqusReturn>true</DisqusReturn>
+  <WeaponAIType>MELEETHROW</WeaponAIType>
+  <AnimationClass>spear</AnimationClass>
+  <InventoryType>WEAPON</InventoryType>
+  <ChargeUpMultiply>1.5</ChargeUpMultiply>
+  <ChargeUpMultiplyThrow>1</ChargeUpMultiplyThrow>
+  <Texture>Weapons\\spear02</Texture>
+  <HudTextureName>inv-spear</HudTextureName>
+  <Restitution>0.5</Restitution>
+  <Solid>true</Solid>
+  <Width>0.5</Width>
+  <Height>4</Height>
+  <Density>0.2</Density>
+  <ProjSpread>0.05</ProjSpread>
+  <ProjStickVelocity>50</ProjStickVelocity>
+  <ProjMaxDamageVelocity>100</ProjMaxDamageVelocity>
+  <ProjMinDamageVelocity>25</ProjMinDamageVelocity>
+  <MaxDamage>30</MaxDamage>
+  <ProjLaunchForce>3000</ProjLaunchForce>
+  <MoveBicepB>true</MoveBicepB>
+  <WeaponHitOffset>15</WeaponHitOffset>
+  <UsePushFrame>1</UsePushFrame>
+  <UsePushForce>10</UsePushForce>
+</GameObjectClass>

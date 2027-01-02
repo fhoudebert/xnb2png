@@ -30,6 +30,7 @@ const PHRASES: &[(&str, &str)] = &[
     ("E  Switch On", "E  Actionner"),
     ("E  Switch Off", "E  Relâcher"),
     ("E  Use Compass", "E  Consulter la boussole"),
+    ("E  Read", "E  Lire"),
     ("E  Trade", "E  Commercer"),
     ("E  Talk", "E  Parler"),
     ("E  Ride", "E  Monter en selle"),
@@ -205,7 +206,11 @@ fn french(text: &str) -> Option<&'static str> {
 }
 
 /// Ce texte dans la langue du joueur ; tel quel s'il n'a pas de traduction.
+/// Les textes de nos scènes portent les deux langues : « anglais | français ».
 pub fn tr(text: &str) -> &str {
+    if let Some((english, french)) = text.split_once(" | ") {
+        return if Langue::now() == Langue::French { french } else { english }.trim();
+    }
     if Langue::now() == Langue::English {
         return text;
     }

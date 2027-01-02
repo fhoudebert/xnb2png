@@ -1,0 +1,10 @@
+<!-- Les <Map> de nos scènes, sur le modèle de Settings/Singleplayer.xml -->
+<Maps>
+  <Map>
+    <Name>The Walls of Troy | Les murailles de Troie</Name>
+    <FileName>troie-duel</FileName>
+    <Section>Bonus</Section>
+    <MusicCue>GazeOfAres</MusicCue>
+    <NoFollowerSpawning>true</NoFollowerSpawning>
+  </Map>
+</Maps>

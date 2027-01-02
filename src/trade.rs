@@ -237,6 +237,8 @@ pub enum Desk {
     Gift,
     /// Billets ramassés : on les relit.
     Journal,
+    /// Stèle, de rang `owner` : on la lit, puis on la referme.
+    Stele,
 }
 
 /// Liste ouverte à l'écran : le joueur y choisit au lieu de bouger.
@@ -315,7 +317,7 @@ impl Panel {
             Desk::Buy if offer.recipe => Some(article.recipe_price),
             Desk::Buy => Some(article.price),
             Desk::Sell => article.resale,
-            Desk::Craft | Desk::Chest | Desk::Gift | Desk::Wear | Desk::Journal => None,
+            Desk::Craft | Desk::Chest | Desk::Gift | Desk::Wear | Desk::Journal | Desk::Stele => None,
         }
     }
 
@@ -325,7 +327,7 @@ impl Panel {
         match self.desk {
             Desk::Buy => !article.unported && self.price(offer, catalog).is_some_and(|p| p <= purse.coins),
             Desk::Craft => !article.unported && article.needs.iter().all(|(name, n)| bag.count(name) >= *n),
-            Desk::Sell | Desk::Chest | Desk::Gift | Desk::Journal => true,
+            Desk::Sell | Desk::Chest | Desk::Gift | Desk::Journal | Desk::Stele => true,
             Desk::Wear => bag.worn().any(|w| w == offer.classfile),
         }
     }
@@ -349,7 +351,7 @@ impl Panel {
             return Some(refused(phrase("Max {} {}", &[&article.ware.max.max(1).to_string(), &article.ware.plural])));
         }
         let text = match self.desk {
-            Desk::Wear | Desk::Journal => String::new(),
+            Desk::Wear | Desk::Journal | Desk::Stele => String::new(),
             Desk::Sell => {
                 bag.remove(&offer.classfile, 1);
                 purse.coins += price;

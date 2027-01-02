@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 use xnb2png::actors::{self, Fixed, Hero, Npc};
+use xnb2png::bonus;
 use xnb2png::combat;
 use xnb2png::crowd::Crowd;
 use xnb2png::dialogue::{self, Chat, State};
@@ -38,6 +39,7 @@ use xnb2png::film::Film;
 use xnb2png::font::{self, Font};
 use xnb2png::game::{Input, Play};
 use xnb2png::hud::{self, Fades, Hud, Pointer, Quad};
+use xnb2png::install;
 use xnb2png::inventory::{Inventory, Potion, Tab, Ware};
 use xnb2png::keys::{Grip, Knob, Verb};
 use xnb2png::langue::{phrase, tr, Langue};
@@ -58,6 +60,7 @@ use xnb2png::sentry;
 use xnb2png::shots::{Launch, Owner, Shots};
 use xnb2png::skin::Skin;
 use xnb2png::sound;
+use xnb2png::steles;
 use xnb2png::story::{Cue, Deed, Saga, Story, Talk};
 use xnb2png::trade::{self, Line, Catalog, Desk, Offer, Panel};
 use xnb2png::traps;
@@ -87,6 +90,8 @@ mod hades;
 mod sea;
 #[path = "level/zeus.rs"]
 mod zeus;
+#[path = "level/troie.rs"]
+mod troie;
 
 /// Un marchand : son nom, ses marchandises et, s'il vend des progressions, laquelle et jusqu'à quel niveau.
 struct Shop {
@@ -217,6 +222,7 @@ struct Scene {
     storm: zeus::Storm,
     /// Et celui du dernier combat.
     finale: finale::Finale,
+    troie: troie::Troie,
     /// World.SlowMo : 1 au pas normal.
     slow: f32,
     /// Camera.TargetZoom.
@@ -276,7 +282,7 @@ impl Scene {
             }
         }
         println!("{name} : {} textures ; non affichés : {:?}", level.textures.len(), level.skipped);
-        let maps = find(content, "Settings/Singleplayer.xml").and_then(|p| fs::read_to_string(p).ok()).map_or_else(Vec::new, |xml| map_names(&xml));
+        let maps = map_names(&level::maps(content));
         // DrawGameText : TimesNewRoman 22, ou la police de dialogue à défaut.
         let font = ["Fonts/TimesNewRoman_22.xnb", "dialogueFont.xnb", "font.xnb"].iter().find_map(|name| hud::load_font(content, name, &mut level.textures));
         let hud = Hud::load(content, &mut level.textures).map_err(|e| eprintln!("interface : {e}")).ok();
@@ -293,7 +299,7 @@ impl Scene {
                 None
             }
         });
-        let xml = find(content, "Settings/Singleplayer.xml").and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+        let xml = level::maps(content);
         let memory = keep.levels.get(&name.to_lowercase()).filter(|m| !forgets(&xml, name, m));
         if let Some(memory) = memory {
             level.recall(memory);
@@ -329,8 +335,15 @@ impl Scene {
         let kept = memory.map(|m| &m.stocks);
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
+        for stele in &mut level.steles {
+            let picture = find(content, &format!("{}.xnb", stele.picture.replace('\\', "/"))).and_then(|p| fs::read(p).ok()).and_then(|d| xnb::read_texture(&d).ok());
+            if let Some(picture) = picture {
+                stele.image = Some((level.textures.len(), (picture.width as f32, picture.height as f32)));
+                level.textures.push(picture);
+            }
+        }
         let tide = if level.compass.is_some() { sea::charts(content, name, keep, &mut level.textures) } else { Default::default() };
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), snap: None, look: None, autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), slow: 1.0, zoom: 1.0, voiced: false, uttering: vec![], score: Score::read(&xml, name), tune: memory.and_then(|m| m.music.clone()), intense: false, triumph: 0.0, battle: 0.0, whim: Dice::new(seed ^ 1), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), tags: ["1", "2", "3", "4", "Q"].map(String::from), taught: ["C", "N"].map(String::from), pad: false };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), snap: None, look: None, autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), troie: Default::default(), slow: 1.0, zoom: 1.0, voiced: false, uttering: vec![], score: Score::read(&xml, name), tune: memory.and_then(|m| m.music.clone()), intense: false, triumph: 0.0, battle: 0.0, whim: Dice::new(seed ^ 1), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), tags: ["1", "2", "3", "4", "Q"].map(String::from), taught: ["C", "N"].map(String::from), pad: false };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -576,6 +589,8 @@ impl Scene {
             self.stage_zeus(content, &name, play, crowd.as_deref_mut(), keep);
         } else if name.starts_with("ares") {
             self.stage_ares(&name, play, crowd.as_deref_mut(), keep);
+        } else if name == "troie-duel" {
+            self.stage_troie(play, crowd.as_deref_mut(), keep);
         }
         if let Some(crowd) = crowd.as_deref_mut() {
             let (story, saga) = (&self.story, &keep.saga);
@@ -1129,7 +1144,11 @@ impl Scene {
         if let Some(crowd) = crowd {
             quads.extend(hud.champions(&crowd.champions(), screen));
         }
-        if let Some(panel) = &self.panel {
+        if let Some(panel) = self.panel.as_ref().filter(|p| p.desk == Desk::Stele) {
+            if let (Some(stele), Some(font)) = (self.level.steles.get(panel.owner), &self.font) {
+                quads.extend(steles::draw(stele, font, self.level.white, self.level.color, screen));
+            }
+        } else if let Some(panel) = &self.panel {
             let shop = self.shops.get(panel.owner).map_or("", |s| &s.name);
             let (title, help) = match panel.desk {
                 Desk::Buy => (shop, "Up, Down: choose   Enter: buy   Tab: sell   Esc: close"),
@@ -1137,6 +1156,7 @@ impl Scene {
                 Desk::Craft => ("Crafting", "Up, Down: choose   Enter: craft   Esc: close"),
                 Desk::Wear => ("Armor", "Up, Down: choose   Enter: show this piece   Esc: close"),
                 Desk::Gift => (shop, "Up, Down: choose   Enter: accept   Esc: close"),
+                Desk::Stele => ("", ""),
                 Desk::Journal => ("Journal", "Up, Down: choose   Esc: close"),
                 Desk::Chest => ("Chest", "Up, Down: choose   Enter: take   Esc: close"),
             };
@@ -1153,7 +1173,7 @@ impl Scene {
             quads.extend(self.sea_map(&keep.saga, screen));
             quads.extend(hud.choices(&chart.choices, chart.chosen, screen));
         }
-        if self.note.1 > 0.0 && self.panel.as_ref().is_none_or(|p| p.desk != Desk::Journal) {
+        if self.note.1 > 0.0 && self.panel.as_ref().is_none_or(|p| !matches!(p.desk, Desk::Journal | Desk::Stele)) {
             quads.extend(hud.note(&self.note.0, self.note.1.min(1.0), screen));
         }
         quads
@@ -1259,6 +1279,9 @@ fn hint(scene: &Scene, crowd: Option<&Crowd>, play: &Play, size: (f32, f32), kee
     }
     if let Some(c) = level.compass.filter(|c| !scene.frozen && doors::overlaps(position, size, c.position, c.size)) {
         return Some((tr("E  Use Compass").to_string(), (c.position.0, c.position.1 - c.size.1 / 2.0 * level::UNIT)));
+    }
+    if let Some(s) = level.steles.iter().find(|s| doors::overlaps(position, size, s.position, s.size)) {
+        return Some((tr("E  Read").to_string(), (s.position.0, s.position.1 - s.size.1 / 2.0 * level::UNIT)));
     }
     let holds = |who, c: &str| scene.story.holds(&keep.saga, Some(who), c);
     if let Some((i, above)) = crowd.filter(|_| scene.talking.is_none()).and_then(|c| c.talker(units(position), holds)) {
@@ -1631,6 +1654,15 @@ fn unlock(scene: &mut Scene, keep: &mut Keep, id: i32, lock: &Lock) -> bool {
 fn press(content: &Path, scene: &mut Scene, play: &mut Play, keep: &mut Keep, fades: &mut Fades, press: Press) -> bool {
     let Some(mut panel) = scene.panel.take() else { return false };
     let mut reload = false;
+    if panel.desk == Desk::Stele {
+        // Toute réponse la referme.
+        if matches!(press, Press::Confirm | Press::Close) {
+            noise::flat("UI_Menu_Back");
+        } else {
+            scene.panel = Some(panel);
+        }
+        return false;
+    }
     match press {
         Press::Step(by) => {
             panel.step(by);
@@ -1757,8 +1789,8 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         if matches!(panel.desk, Desk::Buy | Desk::Sell) {
             fades.coins = 5.0;
         }
-        // L'atelier, la garde-robe et le carnet suspendent le jeu ; devant un marchand ou un coffre, il continue sans nous.
-        if matches!(panel.desk, Desk::Craft | Desk::Wear | Desk::Journal) {
+        // L'atelier, la garde-robe, le carnet et les stèles suspendent le jeu ; devant un marchand ou un coffre, il continue sans nous.
+        if matches!(panel.desk, Desk::Craft | Desk::Wear | Desk::Journal | Desk::Stele) {
             return false;
         }
         input = Input::default();
@@ -1790,6 +1822,15 @@ fn advance<'a>(content: &Path, scene: &mut Scene, play: &mut Play<'a>, mut crowd
         crowd.update(&scene.level.solids, Some(play));
     }
     scene.shots.update(&mut scene.level, Some(play), crowd.as_deref_mut());
+    for (ware, strength) in std::mem::take(&mut scene.shots.back) {
+        let name = ware.classfile.clone();
+        chime(&ware, play.body.position);
+        keep.bag.take_back(ware, strength);
+        if !play.fighter.busy() && keep.bag.current() == Tab::Weapon {
+            keep.bag.wield(&name);
+        }
+        scene.redress = true;
+    }
     for (classfile, at) in std::mem::take(&mut scene.level.dropped) {
         scene.let_fall(content, &classfile, at);
     }
@@ -1896,7 +1937,7 @@ fn listen(desk: &mut Option<sound::Desk>, band: &mut Soundtrack, scene: &mut Sce
     if scene.since < 1.0 {
         noises.retain(|n| !matches!(n, Noise::Cue { at: Some(_), bank, .. } if *bank != Bank::Voices));
     }
-    let paused = scene.panel.as_ref().is_some_and(|p| matches!(p.desk, trade::Desk::Craft | trade::Desk::Wear | trade::Desk::Journal));
+    let paused = scene.panel.as_ref().is_some_and(|p| matches!(p.desk, trade::Desk::Craft | trade::Desk::Wear | trade::Desk::Journal | trade::Desk::Stele));
     let (here, fighter, level) = (play.body.position, &play.fighter, scene.name.to_lowercase());
     let (hunted, seen, mut brawl) = crowd.map_or((false, false, false), |c| c.battle(here, &scene.level.solids));
     match level.as_str() {
@@ -2062,6 +2103,13 @@ fn interact(content: &Path, scene: &mut Scene, play: &mut Play, mut crowd: Optio
         scene.consult(&keep.saga);
         return Action::None;
     }
+    if let Some(i) = scene.level.steles.iter().position(|s| doors::overlaps(position, size, s.position, s.size)) {
+        let id = scene.level.steles[i].id;
+        scene.whisper(&mut keep.saga, id);
+        noise::flat("UI_Menu_Click");
+        scene.panel = Some(Panel::new(Desk::Stele, vec![], i));
+        return Action::None;
+    }
     if let Some(crowd) = crowd.as_deref_mut().filter(|_| scene.talking.is_none()) {
         let here = units(position);
         let (story, saga) = (&scene.story, &keep.saga);
@@ -2216,6 +2264,9 @@ fn options(mut args: Vec<String>) -> Result<Options, Box<dyn Error>> {
         return Err("usage : level <Content>\n        level <Content> <niveau> [--play] [--player] [--collisions] [--hostile] [--subtitles] [--langue fr|en] [--at <x>,<y>] [--weapon <classe>] [--shield <classe>] [--item <classe>[:<nombre>]] [--coins <n>] [--recipe <classe>] [--know \"<mot> <mot>\"] [--saves <dossier>] [--capture <sortie.png>]\n        level <Content> --continue".into());
     };
     let content = PathBuf::from(content);
+    if let Some(bonus) = install::bonus(&content) {
+        xnb2png::character::overlay(&content, bonus);
+    }
     let mut keep = resume.as_ref().map_or_else(Keep::default, |s| s.keep.clone());
     keep.purse.coins += coins;
     keep.saga.world.extend(known.split_whitespace().map(str::to_string));
@@ -2230,13 +2281,9 @@ fn options(mut args: Vec<String>) -> Result<Options, Box<dyn Error>> {
             None => eprintln!("{classfile} ne se porte pas"),
         }
     }
-    for item in &items {
-        let (classfile, number) = item.split_once(':').unwrap_or((item, "1"));
-        match (Ware::load(&content, classfile), number.parse::<usize>()) {
-            (Some((ware, _)), Ok(number)) => keep.bag.add(ware, number),
-            _ => eprintln!("{item} ne se porte pas"),
-        }
-    }
+    // Une scène bonus demandée par son nom vient avec son équipement.
+    let given = bonus::scenes().into_iter().find(|s| resume.is_none() && items.is_empty() && carried.is_empty() && s.level.eq_ignore_ascii_case(name));
+    keep.fill(&content, &given.map_or(items, |s| s.items));
     Ok(Options { sound, mute, langue, subtitles, menu, content, name: name.clone(), capture, collisions, at_player: at_player || name.is_empty(), playing: playing || name.is_empty(), script, keep, hostile, at, lights, shelf, resume })
 }
 
@@ -2543,8 +2590,7 @@ pub fn langue(shelf: Option<&Shelf>) -> Langue {
 }
 
 fn place_names(content: &Path) -> HashMap<String, String> {
-    let xml = find(content, "Settings/Singleplayer.xml").and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
-    map_names(&xml).into_iter().map(|(file, name)| (file.to_lowercase(), name)).collect()
+    map_names(&level::maps(content)).into_iter().map(|(file, name)| (file.to_lowercase(), name)).collect()
 }
 
 /// La fenêtre et ce qui y dessine.
@@ -2927,6 +2973,14 @@ impl Hall<'_> {
                 let last_save = arrival(&scene, &keep, false);
                 Ok(Begun { scene, keep, crouched: false, last_save, slot })
             }
+            Act::Bonus(i) => {
+                let wanted = bonus::scenes().into_iter().nth(i).ok_or("scène absente")?;
+                let mut keep = Keep::default();
+                keep.fill(content, &wanted.items);
+                let scene = Scene::load(content, &wanted.level, None, &keep, seed())?;
+                let last_save = arrival(&scene, &keep, false);
+                Ok(Begun { scene, keep, crouched: false, last_save, slot: bonus::SLOT })
+            }
             _ => Err("rien à commencer".into()),
         }
     }
@@ -2963,7 +3017,7 @@ impl Hall<'_> {
             for act in asked {
                 match act {
                     Act::Quit => return Ok(None),
-                    Act::New(_) | Act::Open(..) => return Ok(Some(act)),
+                    Act::New(_) | Act::Bonus(_) | Act::Open(..) => return Ok(Some(act)),
                     Act::Apply => fit(settings, stage),
                     Act::Credits => {
                         if !self.watch(stage, hands, desk, band, OUTRO, menu::words().skip_credits)? {
@@ -3307,7 +3361,7 @@ pub fn play(args: Vec<String>) -> Result<(), Box<dyn Error>> {
             match asked {
                 None => {}
                 Some(Act::Quit) => break 'level,
-                Some(Act::Home) => break 'frames Next::Home,
+                Some(Act::Home | Act::Bonus(_)) => break 'frames Next::Home,
                 Some(Act::Open(_, path)) => match Shelf::open(&path, content) {
                     Ok(save) => break 'frames Next::Resume(save),
                     Err(e) => scene.say(&format!("{} : {e}", path.display())),
@@ -3397,7 +3451,7 @@ pub fn play(args: Vec<String>) -> Result<(), Box<dyn Error>> {
                     // La souris choisit la ligne qu'elle survole ; un clic ailleurs ne fait rien.
                     let row = Hud::row_at(panel, pointer, screen).filter(|_| click || moved != (0.0, 0.0));
                     presses.extend(row.map(Press::Point));
-                    presses.extend(row.filter(|_| click).map(|_| Press::Confirm));
+                    presses.extend((click && (row.is_some() || panel.desk == Desk::Stele)).then_some(Press::Confirm));
                     presses.extend((wheel != 0).then_some(Press::Step(-wheel)));
                 } else if let Some(chart) = scene.tide.chart.as_mut() {
                     let row = scene.hud.as_ref().and_then(|h| h.choice_at(chart.choices.len(), pointer, screen)).filter(|_| click || moved != (0.0, 0.0));
@@ -3521,6 +3575,9 @@ pub fn play(args: Vec<String>) -> Result<(), Box<dyn Error>> {
                 }
                 if let Some((to, door)) = scene.exit.take() {
                     break 'frames Next::Travel { to, door };
+                }
+                if scene.troie.over && hall.is_some() {
+                    break 'frames Next::Home;
                 }
                 if scene.ended() && hall.is_some() && film_path(content, OUTRO).is_some() {
                     break 'frames Next::Credits;

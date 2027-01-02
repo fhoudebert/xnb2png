@@ -9,6 +9,7 @@ use roxmltree::Document;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Ce que la fiche dit d'un animal : allure et caractère.
 #[derive(Clone, Debug, PartialEq)]
@@ -289,8 +290,36 @@ const TRAITS: [&str; 74] = [
     "NoExtraHeadDamage", "NoBlockStun", "DisplayHealth", "NeverDisplayHealth", "TopHealthBar",
 ];
 
+/// Content, et le dossier Bonus qui le complète.
+static OVERLAY: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+
+/// Désormais, `find` cherche d'abord dans `bonus` ce qu'on lui demande sous `content`.
+pub fn overlay(content: &Path, bonus: PathBuf) {
+    _ = OVERLAY.set((content.to_path_buf(), bonus));
+}
+
+/// Le dossier Bonus, s'il y en a un pour ce jeu.
+pub fn bonus(content: &Path) -> Option<&'static Path> {
+    OVERLAY.get().filter(|(c, _)| c == content).map(|(_, b)| b.as_path())
+}
+
+/// Le dossier Bonus en service, quel que soit le jeu.
+pub fn overlaid() -> Option<&'static Path> {
+    OVERLAY.get().map(|(_, b)| b.as_path())
+}
+
 /// Retrouve `relative` sous `root` sans tenir compte de la casse : le jeu vient de Windows.
+/// Un fichier du dossier Bonus passe avant ; ses images y sont en PNG.
 pub fn find(root: &Path, relative: &str) -> Option<PathBuf> {
+    let extra = OVERLAY.get().and_then(|(content, bonus)| {
+        let root = bonus.join(root.strip_prefix(content).ok()?);
+        let picture = || search(&root, &format!("{}.png", relative.strip_suffix(".xnb")?));
+        search(&root, relative).or_else(picture).filter(|p| p.is_file())
+    });
+    extra.or_else(|| search(root, relative))
+}
+
+fn search(root: &Path, relative: &str) -> Option<PathBuf> {
     relative.split(['\\', '/']).filter(|p| !p.is_empty()).try_fold(root.to_path_buf(), |dir, part| {
         if part == ".." {
             return None;

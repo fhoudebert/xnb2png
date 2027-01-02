@@ -42,6 +42,19 @@ pub struct Keep {
     pub amnesty: f32,
 }
 
+impl Keep {
+    /// Met ces objets dans le sac : « classe » ou « classe:nombre ».
+    pub fn fill(&mut self, content: &Path, items: &[String]) {
+        for item in items {
+            let (classfile, number) = item.split_once(':').unwrap_or((item, "1"));
+            match (Ware::load(content, classfile), number.parse::<usize>()) {
+                (Some((ware, _)), Ok(number)) => self.bag.add(ware, number),
+                _ => eprintln!("{item} ne se porte pas"),
+            }
+        }
+    }
+}
+
 /// Une partie, à l'instant où elle est enregistrée.
 #[derive(Clone, Debug)]
 pub struct Save {

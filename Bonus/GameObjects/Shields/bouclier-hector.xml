@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<GameObjectClass>
+  <Displayname>Shield of Hector | Bouclier d'Hector</Displayname>
+  <InventoryGroup>OFFHAND</InventoryGroup>
+  <InventoryType>EQUIPMENT</InventoryType>
+  <Classname>Shield</Classname>
+  <Texture>Shields\\boeotian-star01</Texture>
+  <ItemInfo>Bronze over seven oxhides, rimmed with black leather. | Du bronze sur sept peaux de bœuf, bordé de cuir noir.</ItemInfo>
+  <HudTextureName>inv-shield-ajaxwall</HudTextureName>
+  <Type>SHIELD</Type>
+  <Solid>true</Solid>
+  <TextureGeom>true</TextureGeom>
+  <Strength>200</Strength>
+  <ShieldSize>LARGE</ShieldSize>
+  <IgnoreWeaponCollision>true</IgnoreWeaponCollision>
+  <Price>50</Price>
+</GameObjectClass>

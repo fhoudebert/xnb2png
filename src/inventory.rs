@@ -603,6 +603,16 @@ impl Inventory {
         }
     }
 
+    /// Prend en main ce qu'on vient de retrouver.
+    pub fn wield(&mut self, classfile: &str) {
+        if let Some(i) = self.find(classfile) {
+            self.weapon = i;
+            if self.stacks[i].ware.tab == Tab::Weapon {
+                self.melee = classfile.to_string();
+            }
+        }
+    }
+
     /// Le nectar de soin, s'il en reste : rang de la pile et points rendus.
     pub fn nectar(&self) -> Option<(usize, f32)> {
         self.stacks.iter().enumerate().find(|(_, s)| s.ware.tab == Tab::Item && s.ware.heal > 0.0).map(|(i, s)| (i, s.ware.heal))

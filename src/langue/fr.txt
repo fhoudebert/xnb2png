@@ -1312,6 +1312,41 @@ cd5141f1a71661f8 Tridents
 a2fd09f019c258dd Flèches de guerre
 4e83c023589e49c4 Poudres de loup
 
+# Stèles
+bb948e7df4b175a9 -Hésiode, Théogonie
+f45abfce494b0f7f -Hymne homérique 3, à Apollon Délien
+96bdf786ba626e7b -Pseudo-Apollodore, Bibliothèque
+4d75e86967ba1a80 -Hymne homérique 31, à Hélios
+97ec8b3173399ddd -Pseudo-Hygin, Fables, 203
+e8b44bab3463fa6d -Eschyle, fragment 282
+070ed81d92008ff2 -Hymne homérique 27, à Artémis
+7727a6154ad733ed -Hymne homérique 28, à Athéna
+2d9b9d2109e2d6be -Apollonios de Rhodes, Argonautiques
+0afdad21e8405bee -Euripide, Alceste
+cf3ba9c862fb3e97 -Hésiode, Théogonie
+483abfef7589212c -Hymne orphique à Déméter
+c26b69a5932a69dc -Hymne homérique 2, à Déméter
+bb5a04d0d6995b30 -Homère, Iliade
+ac04f8c92d26babd -Callimaque, Hymne 6, à Déméter
+adeb71c05aae678f -Euripide, Les Bacchantes
+e1f0788ea407a0fd -Hymne orphique 87, à Thanatos
+7b8629d16b4a6dec -Eschyle, Les Euménides
+25431de2a33c5c44 -Valérius Flaccus, Argonautiques
+6606a2909924c08b -Pausanias, Description de la Grèce
+ee646dcd3b047d99 -Hymne homérique 12, à Héra
+a543ca6362937be5 -Hymne homérique à Apollon
+c9a5488ddf2054bb -Hymne homérique 18, à Hermès
+01f17d1a87641519 -Oppien, De la chasse
+3b79a7fc378def6c -Héraclite
+a37f6074c87dc91b -Hymne homérique 5, à Aphrodite
+83a5398713ce994f -Homère, Odyssée
+94fe0e2ef411155d -Scholie à Homère, Iliade, I, 5
+a6503a5045afeb7e -Platon, Protagoras
+cf4fefa9d859a6f5 -Hymne homérique 22, à Poséidon
+08c8580843b81468 -Prométhée enchaîné
+ffb1aa6ea93300b2 -Philostrate l'Ancien, Images
+329535ec13a9e8b7 -Nonnos, Dionysiaques
+
 # Descriptions
 bd227b28607499c5 Un paquet de 10 flèches d'assassin : des flèches à lame qui font taire ceux qui ne voient rien venir.
 5dac9474003a897d Un faisceau de 5 flèches de chasse : de simples flèches de bois, parfaites pour abattre le gros gibier.
@@ -1386,6 +1421,62 @@ c09e22841c4e0b3f Grand bouclier. Résistance 50.
 5bc52c6f968e7c46 Un bouclier finement ouvragé, muni d'une dague, pour de redoutables coups de bouclier.
 1b0ccd0681499e2c Fait d'épaisses ronces, ce bouclier hérissé entaille quiconque ose le frapper. -Renvoie les dégâts au corps à corps.
 264bc324afccfd62 Béni par Hélios, ce bouclier éclatant répand la chaleur du soleil. -Donne un halo de lumière.
+
+# Stèles
+ac134559b017aed0 « Tel est, dès l'origine, l'honneur qu'elle possède, et la part qui lui échut parmi les hommes et les dieux immortels : les murmures des jeunes filles, les sourires et les tromperies, la douce jouissance, l'amour et la grâce. »
+2595fe32ecaa3aa3 « Quand Apollon traverse la maison de Zeus, les dieux tremblent devant lui, et tous se lèvent de leur siège à son approche, lorsqu'il tend son arc étincelant. »
+fd8b078c57c98cfd « Apollon tua aussi Marsyas, le fils d'Olympos. Celui-ci avait trouvé la flûte qu'Athéna avait jetée parce qu'elle lui déformait le visage, et il défia Apollon à la musique. Il fut convenu que le vainqueur ferait du vaincu ce qu'il voudrait. Pendant l'épreuve, Apollon joua de sa lyre à l'envers, et invita Marsyas à en faire autant. Marsyas en fut incapable, et Apollon l'emporta. Il acheva Marsyas en le pendant à un grand pin et en l'écorchant. »
+d6ac7200ca4e1827 « Hélios, le Soleil, mène son char ; il brille pour les hommes et les dieux immortels, et ses yeux lancent des regards perçants sous son casque d'or. »
+9fbccdf5317d4f1a « Zeus, craignant que les hommes n'apprennent d'Asclépios l'art de guérir et ne se secourent les uns les autres, le frappa de la foudre. Irrité, Apollon, père d'Asclépios, tua les Cyclopes qui avaient forgé la foudre de Zeus. Zeus l'aurait jeté au Tartare ; mais à la prière de Léto, mère d'Apollon, il lui ordonna de servir un mortel pendant une année. »
+9f640d36b4281ec0 « Comme Apollon poursuivait la vierge Daphné, fille du fleuve Pénée, elle implora la protection de Gaïa, qui l'accueillit et la changea en laurier. Apollon en cassa une branche et la posa sur sa tête. »
+cf2b709b345625f6 « Héra a élevé un fils violent qu'elle donna à Zeus : Arès, dieu irascible, difficile à gouverner, et dont l'esprit ne respectait personne. »
+20c12a9a8acd5689 « Je chante Artémis aux flèches d'or, qui excite les chiens, la vierge pure, chasseresse de cerfs, qui se plaît au tir à l'arc, la propre sœur d'Apollon à l'épée d'or. Par les monts ombreux et les cimes battues des vents, elle tend son arc d'or, toute à la joie de la chasse, et lance des traits cruels. Les sommets des hautes montagnes tremblent, et la forêt touffue résonne terriblement du cri des bêtes ; la terre frémit, et la mer poissonneuse aussi. »
+ee4c3412e2bdb231 « Zeus s'unit à Métis, qui prit bien des formes pour échapper à ses étreintes. Lorsqu'elle fut enceinte, Zeus prit les devants et l'avala, car la Terre avait dit qu'après la fille qu'elle portait alors, Métis aurait un fils qui serait le maître du ciel. Par crainte de cela, Zeus l'avala. Et quand vint l'heure de la naissance, Prométhée ou, selon d'autres, Héphaïstos frappa la tête de Zeus d'un coup de hache, et Athéna, tout armée, jaillit du sommet de son crâne, au bord du fleuve Triton. »
+030d06e90738f1c2 « Je commence par chanter Pallas Athéna, la glorieuse déesse aux yeux brillants, inventive, au cœur inflexible, vierge pure, gardienne des cités, vaillante, Tritogénie. Le sage Zeus la fit naître lui-même de sa tête auguste, parée d'armes guerrières d'or étincelant, et la crainte saisit tous les dieux à cette vue. »
+f25cfb054e442191 « Je jette dans les sillons, non le grain de Déméter, mais les dents d'un serpent terrible, qui poussent sous la forme d'hommes armés ; je les tue aussitôt, les fauchant de ma lance quand ils se dressent de tous côtés contre moi. »
+25e0f83543b24d69 « Je le vois, là, aux rames de sa petite barque, sur le lac : Charon, le passeur des morts, la main sur l'aviron, et voici qu'il m'appelle. "Qu'attends-tu ? Hâte-toi, tu nous retardes." Il me presse, plein de colère et d'impatience. »
+44f752f92107663f « Échidna enfanta la Chimère, qui soufflait un feu furieux, bête terrible et grande, rapide et forte. Elle avait trois têtes : l'une d'un lion au regard ardent, l'autre d'une chèvre, et la troisième d'un serpent, d'un puissant dragon. »
+cd62d92b7cf1f754 « Gaïa donna encore à Ouranos, le ciel, les Cyclopes à l'esprit orgueilleux, Brontès, Stéropès et l'opiniâtre Argès, qui offrirent le tonnerre à Zeus et forgèrent la foudre : en tout le reste ils étaient semblables aux dieux, mais un seul œil était placé au milieu de leur front. »
+02b042bca820eec3 « Déesse des semences et des fruits abondants, ô belle, la moisson et le battage sont ton souci constant... Nourrice de tous les mortels, toi qui la première mis au joug les bœufs de labour, et donnas aux hommes ce que réclame la nature, avec l'abondance et la félicité que tous désirent. »
+b2a97d06dfd2cdf0 « Alors elle fit venir sur la terre nourricière une année affreuse et cruelle pour les hommes : le sol ne laissait plus lever le grain, car Déméter couronnée de fleurs le tenait caché. Dans les champs, les bœufs tirèrent en vain bien des charrues courbes, et beaucoup d'orge blanche tomba sur la terre sans profit. Elle aurait ainsi détruit par la faim la race entière des hommes, et privé les habitants de l'Olympe de l'honneur glorieux des dons et des sacrifices [...], car elle avait juré de ne plus mettre le pied sur l'Olympe parfumé, et de ne laisser aucun fruit sortir du sol, avant d'avoir vu de ses yeux sa fille au beau visage. »
+ab6a452ca2199fd3 « Alors Diomède au puissant cri de guerre poussa contre Arès sa lance de bronze, et Pallas Athéna l'enfonça de toute sa force au bas du ventre, là où le ceignait sa ceinture. C'est là qu'il frappa, déchirant la belle chair, puis il retira la lance. Et Arès de bronze hurla aussi fort que crient neuf mille ou dix mille guerriers dans la bataille. »
+44e8e98304eb93c3 « Tout ce qui fâche Déméter fâche aussi Dionysos ; car Dionysos partage la colère de Déméter. »
+1b8731e33623301b « Deux divinités tiennent le premier rang chez les hommes : la déesse Déméter, qui est la terre, mais donne-lui le nom que tu voudras, nourrit les mortels d'aliments secs ; et celui qui vint ensuite, Dionysos, trouva de quoi l'égaler : la liqueur de la grappe, qu'il fit connaître aux mortels. Elle délivre de leur chagrin les malheureux, quand ils sont pleins du flot de la vigne ; elle leur donne le sommeil, oubli des peines du jour, et il n'est pas d'autre remède à leurs maux. »
+0c695c054605ea23 « Entends-moi, ô Mort, dont l'empire sans bornes s'étend aux races mortelles de toutes sortes. De toi dépend la part de temps qui nous est donnée : ton absence prolonge la vie, ta présence y met fin. »
+f62b3951d7472985 « Car Hadès est puissant, sous la terre, à demander des comptes aux mortels ; il observe toute chose et l'inscrit dans son esprit. »
+328d7afcfae55bdd « Les âmes des morts ne se dissolvent pas dans les vents, ni ne finissent en simples ossements : la colère demeure, et la peine persiste. »
+33cb108211360fc6 « Zeus entra dans le lit de Déméter la nourricière, et elle enfanta Perséphone aux bras blancs, qu'Hadès ravit à sa mère ; mais le sage Zeus la lui accorda. »
+51ce812ba1b5a629 « Zeus fit naître Athéna de sa propre tête. Héra en fut très irritée, et se querella avec son époux. À cause de cette dispute, elle enfanta, sans s'unir à Zeus porteur de l'égide, un fils glorieux, Héphaïstos, le plus habile de ses mains parmi tous les fils du Ciel. »
+7e0f8db5d5a3aad7 « À sa naissance, Héphaïstos fut précipité par Héra. Pour se venger, il lui envoya en cadeau un trône d'or aux liens invisibles. Dès qu'Héra s'y assit, elle fut prisonnière, et Héphaïstos ne voulut écouter aucun des autres dieux, sinon Dionysos, en qui il avait la plus grande confiance ; et Dionysos l'enivra, puis le ramena au ciel. »
+6252283e714ddf6c « Je chante Héra au trône d'or, que Rhéa enfanta. Reine des immortels, elle les surpasse tous en beauté : elle est la sœur et l'épouse de Zeus au tonnerre retentissant, la glorieuse que tous les bienheureux du vaste Olympe révèrent et honorent, à l'égal de Zeus qui se plaît à la foudre. »
+99df4ccc30db0346 « Aussitôt Héra, la souveraine aux yeux de vache, frappa la terre du plat de la main et dit : "Écoutez-moi, Terre, et toi, vaste Ciel là-haut, et vous, dieux Titans qui habitez sous la terre autour du grand Tartare, et de qui descendent les hommes et les dieux ! Écoutez-moi tous, et donnez-moi un enfant sans Zeus, qui ne lui soit en rien inférieur en force ! Qu'il l'emporte même sur lui autant que Zeus à la vaste vue l'emportait sur Cronos !" »
+254dace6dc1354c0 « Je chante Hermès du Cyllène, le meurtrier d'Argos, seigneur du Cyllène et de l'Arcadie riche en troupeaux, messager bienfaisant des dieux immortels. Il naquit de Maïa, la fille d'Atlas, unie à Zeus : une déesse timide. Elle fuyait toujours la foule des dieux bienheureux et vivait dans une grotte ombreuse, et là, le fils de Cronos rejoignait la nymphe aux belles tresses au cœur de la nuit, pendant que le doux sommeil retenait Héra aux bras blancs ; et nul n'en savait rien, ni dieu immortel, ni homme mortel. »
+51d9940054a36df6 « Aux Chevaux, plus qu'à toutes les créatures mortelles, l'habile Nature a donné une âme et un cœur subtils. Toujours ils reconnaissent leur cher cocher, ils hennissent en voyant leur glorieux cavalier, et ils pleurent longuement leur compagnon quand il tombe à la guerre. »
+370c8909c1a2f4e0 « Tout est un : divisé indivisé, créé incréé, mortel immortel, raison éternité, père fils, Dieu justice. »
+70cec3f33ca61a25 « Les Nymphes des montagnes à la poitrine profonde ne comptent ni parmi les mortels, ni parmi les immortels : elles vivent longtemps, mangent l'ambroisie et dansent gracieusement parmi les immortels. À leur naissance, des pins ou des chênes à haute cime sortent avec elles de la terre féconde, beaux arbres florissants qui se dressent sur les hautes montagnes. Mais quand approche le destin de la mort, d'abord ces beaux arbres sèchent sur place, l'écorce se flétrit tout autour, les rameaux tombent, et enfin la vie de la Nymphe et celle de l'arbre quittent ensemble la lumière du soleil. »
+bb82ebe765ffdc0f « Entendez-moi, Nymphes qui hantez les bois charmants, ou qui habitez cette belle montagne, les sources des fleuves et les prairies herbeuses. Je vous élèverai un autel sur une haute cime, en un lieu que l'on voit de loin, et je vous offrirai de riches sacrifices en toute saison. »
+312e38766594bab6 « Voilà les aînées des filles nées de Téthys et d'Océan, mais il en est bien d'autres encore : car elles sont trois mille, les filles d'Océan au pas léger, dispersées au loin, radieuses enfants parmi les déesses, et toutes veillent également sur la terre et sur les eaux dormantes et profondes. »
+002e2dc59eea16e1 « Zeus, du sommet de l'Olympe aux mille replis, ordonna à Thémis d'appeler tous les dieux à l'assemblée. Elle alla partout, et leur dit de gagner la maison de Zeus. Pas un Fleuve ne manqua, hormis Océan ; pas une des nymphes qui vivent dans les beaux bosquets, aux sources des fleuves et dans les prairies herbeuses, qui ne vînt. Tous, réunis dans la maison de Zeus assembleur de nuées, prirent place sous les portiques de pierre polie. »
+1baf4df544315cb0 « Le mont Olympe, où est, dit-on, la demeure des dieux, à jamais inébranlable. Ni les vents ne la secouent, ni la pluie ne la mouille, ni la neige n'y tombe ; mais l'air s'y déploie, clair et sans nuages, et une blancheur radieuse flotte au-dessus. C'est là que les dieux bienheureux se réjouissent tout le long de leurs jours. »
+891e688c90754609 « Il fut un temps où les tribus innombrables des hommes, si dispersées fussent-elles, accablaient la surface de la terre au sein profond. Zeus le vit, en eut pitié, et résolut dans son cœur avisé de soulager des hommes la terre nourricière, afin que le poids de la mort vidât le monde. »
+a1f94ea11828f2b5 « Il fut un temps où les dieux existaient seuls, et pas encore les créatures mortelles. Quand vint pour elles aussi le moment d'être créées, les dieux les façonnèrent de terre, de feu et de divers mélanges des deux, à l'intérieur de la terre ; et lorsqu'ils furent sur le point de les amener à la lumière, ils ordonnèrent à Prométhée et à Épiméthée de les équiper, et de distribuer à chacune les qualités qui lui convenaient. »
+f0b426d0ef87be9f « Nous sommes nombreux, habitants de l'Olympe, à avoir souffert par la main des hommes, en nous infligeant les uns aux autres des peines cruelles. Ainsi souffrit Arès, quand Otos et le puissant Éphialtès, les fils d'Aloée, le chargèrent de liens cruels ; treize mois, il resta enchaîné dans une jarre de bronze. Et Arès, insatiable de guerre, y aurait péri, si la marâtre des fils d'Aloée, la très belle Éribée, n'avait averti Hermès ; et Hermès déroba Arès, déjà à bout de forces, car ses liens terribles le domptaient. »
+2dd54636cdf81c27 « À Arès, perceur de boucliers, Aphrodite donna Phobos, la Terreur, et Deimos, la Crainte, dieux redoutables qui jettent le désordre dans les rangs serrés des hommes, dans la guerre glaçante, avec l'aide d'Arès, destructeur de villes. »
+fee65fb35788ec14 « Je commence par chanter Poséidon, le grand dieu qui ébranle la terre et la mer stérile, dieu des profondeurs, maître de l'Hélicon et de la vaste Ægées. Les dieux t'ont donné un double office, ô Ébranleur de la Terre : dompter les chevaux et sauver les navires ! Salut, Poséidon, soutien de la Terre, seigneur à la sombre chevelure ! Ô bienheureux, aie le cœur bienveillant, et viens en aide à ceux qui naviguent ! »
+3a01820c75c9349f « Poséidon rassembla les nuages et, saisissant son trident, bouleversa la mer ; il souleva toutes les rafales de tous les vents, et couvrit de nuées la terre et la mer à la fois ; et la nuit tomba du ciel. Ensemble s'abattirent le vent d'Est et le vent du Sud, le vent d'Ouest au souffle violent et le vent du Nord, né dans le ciel clair, roulant devant lui une vague énorme. »
+5fbce57429b17fef « Là, maintenant, sois insolent à ton aise, et continue d'arracher aux dieux leurs privilèges pour les donner à des êtres éphémères. »
+a1c1ddbd076642d8 « Dès que les puissances célestes se mirent en colère, et que la discorde se leva entre elles, les uns décidés à renverser Cronos de son trône pour que Zeus régnât enfin, les autres résolus, au contraire, à ce que Zeus ne commandât jamais aux dieux... »
+6ee9ac996385f393 « Sitôt assis sur le trône de son père, Zeus assigna aux divinités leurs divers privilèges, et leur répartit leurs pouvoirs. Mais des malheureux mortels il ne tint aucun compte : il voulait anéantir toute la race, et en créer une nouvelle à sa place. À ce dessein, nul n'osa s'opposer, sinon moi. Moi seul eus cette audace ; j'ai sauvé les mortels de descendre, foudroyés, dans la maison d'Hadès. »
+1f49ac15269d89e9 « Charmante est la fougue des Satyres quand ils dansent, et charmante leur bouffonnerie quand ils rient ; ils aiment la vie, ces nobles créatures, et soumettent à leur gré les Lydiennes par leurs adroites flatteries. Et ceci encore est vrai : ils sont robustes, ils ont le sang chaud, les oreilles saillantes, les reins maigres, sont malicieux en tout, et portent une queue de cheval. »
+1924d8029d12e680 « Les Satyres, secouant follement leur chevelure au vent, apprirent de Dionysos à fouler le raisin en dansant. Ils serrèrent sur l'épaule des peaux tachetées de faon, crièrent d'une seule voix le chant de Bacchos, et écrasèrent le fruit à force de bonds, en criant "Évohé !". Le vin jaillit dans les cuves pleines de grappes, les rigoles s'empourprèrent ; pressé par leurs pas alternés, le fruit bouillonna en jus rouge et en blanche écume. »
+1b6167d3efbaf856 « Quand Thétis eut de Pélée le petit Achille, elle voulut le rendre immortel ; et, à l'insu de Pélée, elle le cachait la nuit dans le feu, pour détruire la part mortelle que l'enfant tenait de son père, et le jour elle l'oignait d'ambroisie. Mais Pélée la guetta et, voyant l'enfant se tordre dans le feu, il poussa un cri ; et Thétis, empêchée d'accomplir son dessein, abandonna son fils nouveau-né et s'en retourna chez les Néréides. »
+4211ef8c298a5f0d « Il y a dans les thyrses une sauvagerie brutale : révère-la comme il faut. »
+15e60dc0fd162641 « D'Amphitrite et de Poséidon, l'Ébranleur retentissant de la Terre, naquit le grand Triton au vaste pouvoir ; il possède les profondeurs de la mer, et vit auprès de sa mère chérie et du seigneur son père dans leur maison d'or, dieu redoutable. »
+a51308fcdb131429 « Zeus, maître de l'éclair, appela tous les dieux immortels sur le grand Olympe, et déclara qu'à quiconque parmi les dieux combattrait avec lui contre les Titans, il n'ôterait pas ses droits, mais que chacun garderait l'office qu'il avait auparavant parmi les immortels ; et que le dieu qui, sous Cronos, était resté sans charge ni privilège, y serait élevé sous son règne, comme le veut la justice. »
+0aba0257ab0035e6 « L'homme irréfléchi comprend la voix de la Divinité aussi peu que l'enfant comprend l'homme. »
+49ff271dc390ee45 Zeus dit : « Héra, livrons-nous à l'amour et au plaisir d'être ensemble. Jamais encore ni déesse ni mortelle ne m'a inspiré une passion si forte que celle que j'ai pour toi en ce moment ; pas même quand j'aimais la femme d'Ixion, qui me donna Pirithoos, égal des dieux au conseil, ni Danaé aux fines chevilles, la fille d'Acrisios, qui me donna l'illustre héros Persée. Puis il y eut la fille de Phénix, mère de Minos et de Rhadamanthe ; il y eut Sémélé, et Alcmène à Thèbes, de qui j'eus Héraclès au cœur de lion, tandis que Sémélé fut mère de Bacchos, qui console les hommes. Il y eut encore la reine Déméter, et la belle Léto, et toi-même ; mais d'aucune je ne fus jamais si épris que je le suis de toi maintenant. »
+
+# Descriptions
 bf843ebad02cf757 Les graines du printemps, longtemps endormies sous la terre, ont besoin de la main d'une mère pour apporter prospérité et croissance.
 3c5051982bd8d1c4 Offerte à Apollon par Hermès enfant, qui la tailla dans une carapace de tortue, voici la première Lyre. Sa musique éthérée commande à la lumière du Soleil lui-même. -Répand toujours une douce lueur, même dans le noir complet.
 b247a4b695d41195 Tissée de tresses soyeuses, cette ceinture élégante porte le pouvoir de l'amour et du désir. Nul n'y résiste, une fois percé des traits d'Éros. -Permet d'user des Traits d'Éros pour charmer les ennemis.

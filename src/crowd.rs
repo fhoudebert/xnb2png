@@ -106,6 +106,8 @@ struct Foe<'a> {
     tasks: Vec<(usize, Vec2)>,
     /// Celui qu'il poursuit, et s'il y est arrivé.
     errand: Option<usize>,
+    /// Allure imposée par un scénario.
+    haste: Option<f32>,
     arrived: bool,
     /// Il peut suivre le joueur, et il le suit.
     leash: Option<Follow>,
@@ -1150,6 +1152,13 @@ impl<'a> Crowd<'a> {
         }
     }
 
+    /// Il court à cette vitesse, et non à celle de sa fiche.
+    pub fn haste(&mut self, class: &str, speed: Option<f32>) {
+        if let Some(i) = self.first(class) {
+            self.foes[i].haste = speed;
+        }
+    }
+
     /// Une bête court là (GoToOverride), à cette allure.
     pub fn lure(&mut self, class: &str, at: Option<Vec2>, pace: f32) {
         if let Some(beast) = self.first(class).and_then(|i| self.foes[i].beast.as_mut()) {
@@ -1849,6 +1858,7 @@ impl<'a> Foe<'a> {
             legs: Legs::new(npc.spawn.id),
             tasks: vec![],
             errand: None,
+            haste: None,
             arrived: false,
             leash: None,
             following: false,
@@ -2563,7 +2573,7 @@ impl<'a> Foe<'a> {
                 body.force.0 += way * npc.traits.wild.force.max(FORCE) * TUMBLE_FORCE;
             }
             let backing = (self.heading < 0.0) != self.facing_left;
-            let limit = if npc.traits.colossal { 15.0 } else if self.fighter.busy() || self.fighter.snared() || backing || !self.brisk || npc.traits.walks { WALK } else if npc.look.kind == Nature::Giant { npc.traits.wild.run.clamp(RUN, 30.0) * 0.8 } else { RUN * 0.8 };
+            let limit = if let Some(speed) = self.haste { speed } else if npc.traits.colossal { 15.0 } else if self.fighter.busy() || self.fighter.snared() || backing || !self.brisk || npc.traits.walks { WALK } else if npc.look.kind == Nature::Giant { npc.traits.wild.run.clamp(RUN, 30.0) * 0.8 } else { RUN * 0.8 };
             if let Some((tx, ty)) = self.ground.filter(|_| self.heading != 0.0 && body.velocity.0 * self.heading < limit) {
                 let force = npc.traits.wild.force.max(FORCE) * self.heading;
                 body.force = (body.force.0 + force * tx, body.force.1 + force * ty);
