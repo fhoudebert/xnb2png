@@ -1,4 +1,5 @@
 //! Touches, boutons de la souris et de la manette, et ce qu'ils commandent (Keybind.cs, ScreenManager.DefaultKeys).
+use crate::langue::tr;
 use sdl3::gamepad::Button;
 use sdl3::keyboard::{Keycode, Mod, Scancode};
 use sdl3::mouse::MouseButton;
@@ -204,6 +205,10 @@ impl Grip {
 
     /// KeyToString : le nom affiché, selon la disposition du clavier.
     pub fn label(self) -> String {
+        tr(&self.name()).to_string()
+    }
+
+    fn name(self) -> String {
         match self {
             Key(key) => {
                 // Sur un clavier français, les chiffres gardent leur nom.

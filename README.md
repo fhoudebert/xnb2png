@@ -383,10 +383,25 @@ régler, retourner à l’accueil ; la partie attend, la musique continue.
 src/menu.rs reprend MenuScreen.cs avec les images de `Content/UI/Menu` ; src/relief.wgsl traduit les shaders qui éclairent le mur (relief, lumière qui suit la
 souris ou la ligne choisie, coins sombres, halo). Une partie commence à village-act1. Trois emplacements ne se mélangent pas : le premier est le dossier des
 parties, les autres `emplacement2` et `emplacement3`. Les réglages sont dans `reglages.conf`, à côté.
-Tous les mots du menu tiennent dans la table `ENGLISH` : une autre langue sera une table de plus.
+Les mots du menu tiennent dans deux tables, `ENGLISH` et `FRENCH`.
 Écarts : ni Online ni Local ; les confirmations s’affichent dans le bandeau ; derrière le menu de
 pause, le jeu est assombri au lieu d’être flou. Absent : l’autel de l’Olympe qui change la difficulté.
 `--menu down,ok,60`, avec `--capture`, rejoue des gestes (down, up, left, right, ok, back, ou un nombre de pas à attendre).
+
+## Langue
+Le jeu s’affiche en anglais ou en français : ligne « Language » des options, même en pleine partie. Au premier lancement, la langue est celle du bureau
+(`LC_ALL`, `LC_MESSAGES`, `LANG`) ; `--langue fr` ou `--langue en` l’impose. Un `--capture` reste en anglais sans cette option. Les voix et les mots
+peints sur les murs (MOVE, SHIELD…) restent anglais.
+
+Trois sources, dans `src/langue.rs` et `src/menu.rs` :
+- `FRENCH`, les mots du menu ;
+- `PHRASES`, les textes écrits dans le code, anglais à gauche et français à droite, avec des trous `{}` ;
+- `src/langue/fr.txt`, les textes du jeu : dialogues, paroles au passage, lieux, objectifs, objets, personnages. Chaque ligne commence par l’empreinte du
+  texte anglais (FNV-1a de ses mots), ce qui évite de mettre l’original dans le dépôt. Pour corriger une traduction, changer le texte après l’empreinte.
+
+`tr` et `phrase` traduisent au moment d’afficher : le reste du code, les parties enregistrées et les déclencheurs gardent les noms anglais. Un texte sans
+traduction s’affiche tel quel. La traduction vient des textes du jeu : comme le reste, elle est pour un usage privé.
+La police des titres n’a pas d’accents : `Font::accent` les dessine à l’ouverture.
 
 ## Vidéos
 Une nouvelle partie s’ouvre sur `Content/Videos/opening_720p.ogv`. Échap, B ou un clic droit propose de la passer. Si `credits_720p.ogv` est là aussi, Credits et la

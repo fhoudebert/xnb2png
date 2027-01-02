@@ -19,6 +19,7 @@ pub mod hud;
 pub mod inventory;
 pub mod install;
 pub mod keys;
+pub mod langue;
 pub mod level;
 pub mod objects;
 pub mod particles;

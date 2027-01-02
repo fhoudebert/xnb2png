@@ -1,0 +1,1452 @@
+# Textes du jeu en français, chacun sous l'empreinte du texte anglais (langue::mark) : l'original n'est pas ici.
+# Traduction tirée d'Apotheon, pour un usage privé.
+
+# Dialogues
+65cb40a6014d12aa Le voilà ! La prime à qui prendra sa tête le premier !
+2cb6a37790e76b4e Toi ?! Tuez-le, et gardons la récompense pour nous !
+032da474db7584ba Hmm ? Oui... oui, entre donc.
+3ff237e74734c143 Ah, toutes mes excuses pour le désordre...
+504491a797f54f25 Il faudra que je dise aux Kourai de ranger un peu, oui.
+d9c5ef6b25e95e9f Hmm, vas-y, prends ce qu'il te faut.
+5afd205b26539e02 Ce n'est pas l'ouvrage lui-même qui compte, non, non.
+e7ccd9ee8b231582 C'est l'acte de le forger.
+55f35ce7e548840d C'est là que brûle l'étincelle.
+bdd2a75a09ab1d41 Par les Moires ! C'est toi, le parvenu qui dépouille les Dieux !
+37339d0d4295f8ff L'Olympe change, de nouveaux Dieux prendront la place des anciens !
+e4bb7613f64ace3b Mais Zeus restera toujours sur son trône d'or !
+f20863058a12cbb0 Je t'en prie, je ne fais que mon commerce. Je ne veux pas d'ennuis.
+b1476f1beddbdaa3 Tu combats les Dieux, hein ? Il te faut donc la meilleure armure qui soit !
+2c847b5a5cbbbf16 L'anarchie et le chaos...
+ff66892dfabb0938 J'aime ce que tu nous vends, l'ami. Laisse-moi t'aider à changer le monde.
+93c6b8bcecf16de9 J'ai des objets à vendre
+1afb7f901894acfc Haha, le vainqueur des Dieux !
+cb317b052d9f3678 Mais es-tu prêt pour un vrai défi ?
+bd1cba886eb61076 Eh là, je ne suis pas responsable de l'usage qu'on fait de ma marchandise !
+3ad5712251a0780a Psst ! Nikandréos ! Prends ceci...
+8a5f0573081ede72 Regarde un peu où tu tires !
+d4c89f32c5b0e730 Je regrette, mon cher, mais je ne reçois personne aujourd'hui.
+2bc52c607d16a430 Il reste de la place pour les présents et les offrandes, si tu veux en laisser.
+b6ef5f7c7bc21206 Prends seulement garde à ne rien renverser, mon cœur.
+d0eda351c98ac21e Qu'as-tu fait, espèce de balourd !?
+ee4c568192a6f8c7 Éros ! Envoie-moi ce porc rejoindre les autres pourceaux !
+2455fea019afd809 Attends ! Éros, attends...
+df8b2742aaa28da0 Mon cœur bat de compassion pour cette pauvre âme...
+d0669abbb1473711 Tu es humain... n'est-ce pas ? Je connais bien ton espèce.
+15df49e150d31935 Jadis, je pouvais faire aimer n'importe qui... même un mortel et un dieu.
+6798530ac274ab3e Zeus a fini par haïr ces unions. Il voyait dans les demi-dieux une menace pour son règne.
+c37b4537fc88e892 Mais c'est ma nature ! Les mortels m'adoreraient-ils si j'étais moins que ce que je suis ?
+993135bdacd14ea3 Zeus a maintenant ordonné la séparation des Dieux et des Hommes, et la mort de ton monde.
+8f0e2e535f6efc2b Que me restera-t-il quand il n'y aura plus personne à aimer sur terre ?
+80e06928d53538cc Je t'en prie, accepte ceci, ma Ceinture sacrée,
+ce665b3f2c646e97 où sont tissés mes pouvoirs de Beauté et de Désir.
+d884453e19060189 Un souvenir d'une Déesse à qui il ne reste plus un fidèle.
+36a898263e15df4c Oh ? Qui trouble le deuil de ma maison ?
+225ea47144afc63d Hélas, je ne puis plus faire de tels dons. Les champs des hommes resteront à jamais en friche.
+3af537238125b969 Zeus a séparé les cieux de la terre, les mortels des Dieux.
+3833663e985850ba Un mortel, venu réclamer mes moissons, je suppose.
+88efb7d1df4b6c7d Même si je brisais l'édit de Zeus, je ne détiens que la moitié du remède.
+208ee67e9c4be9dd Mon pouvoir est de mûrir ce qui a déjà germé.
+7f40ede6f1e6db9a Le pouvoir de la vie nouvelle... du printemps, je l'ai donné à ma précieuse fille, Perséphone.
+4b36a49145f2ea7b Elle règne loin sous terre, auprès d'Hadès, le Seigneur des Morts.
+40b3e438943a88b3 C'est là qu'elle restera, ainsi que Zeus l'ordonne.
+684b5ec8ab5c18b2 La douce caresse du printemps ne bénira plus jamais le sol.
+9cabf91bc2d99218 Te voilà revenu ?
+e25e08d7161c0df8 Et avec le don de Perséphone ?
+2540afbedf29c1dd Je compatis à ton malheur, Nikandréos, et je salue ton courage.
+64d2859927db6f35 Je ne souhaite pas voir mourir ton peuple comme Zeus l'a décrété.
+d9b516c78bc1d5af Une fois déjà, j'ai failli causer votre perte,
+f29c869337118977 et je n'en ai tiré que du remords.
+3996400bb86643a2 À sa modeste mesure... ceci rachètera peut-être mes torts.
+47ddf1e4338c90ec Avec les forces réunies du printemps et de la croissance,
+aec78abc7785505f va, et porte la vie aux terres où je ne puis aller !
+094e8e285bd3ead3 Hahaha ! Bienvenue à la fête, mon nouvel ami !
+ebd1fb9c7175a090 Tu m'as l'air d'un solide gaillard... que dirais-tu d'un petit concours de boisson ?
+c709eaeff7f3fcfa Remplis ta coupe de mon vin, bois et réjouis-toi !
+a645c5f5e1d39c49 Que la joie de l'ivresse dissipe les nuages de ces temps troublés !
+add83623335fbc9f Bois, pour tenir à distance le triste fantôme de la sobriété !
+8387214bd50e4a6d Si tu ne peux suivre le Thiase de Dionysos...
+67dd8d35e4bcf1e8 alors tu n'as pas ta place dans ces murs !
+dcd24685afc0489f Eh bien ! On dirait que tous les autres ont abusé du vin !
+ba7cc6ac4c04c844 Quel dommage... les oreilles indiscrètes auraient eu de quoi jaser.
+ce09e18ec47df4e6 Je sais qui tu es, et pourquoi tu es là, Nikandréos.
+2a57de23fc621d13 Les vignes de Dionysos rampent jusqu'aux confins du monde.
+e3348706be157c31 Zeus est un tyran et un sot de séparer les Dieux de la terre !
+2046b8b80ddd99f5 Ils sont nombreux, sur l'Olympe, à s'opposer en secret à son règne.
+d2567e17b5a3df6b Je continuerai à jouer les bouffons... pour apprendre ce que le vin fait dire.
+422477a3a3f04f85 Mais toi, tu es plus direct, je crois.
+376b79c2d105326f Tu attireras bientôt la colère de Zeus en personne, et toute aide te sera bonne.
+2fa1a24de46dfbb2 Je t'offre mon Canthare sacré, source de mon pouvoir.
+38203542586c3e88 Que le goût des jours heureux revienne à ton peuple.
+0b04732191fbb1f7 Haha ! Va, avec ma bénédiction, mon ami !
+2310c0fb99781db2 Par ordre de Zeus... Père des Dieux et des Hommes, Roi de la Montagne,
+3a48aaf950e2ad79 les Portes de l'Olympe sont ouvertes à toute divinité qui cherche refuge !
+e4f7495c733b28bc Vos domaines terrestres sont en ruine,
+476f38652492f834 mais Zeus vous accueille en sa demeure en ces temps de transition !
+0dbbabb4bc3b2d1d Une fois réglée la question des mortels,
+1f0f55f973d4bf9e vous serez tous libres de retourner sur terre !
+9b0a173fef8aaa53 Hôtes de Zeus, vous devez strictement observer ses Lois !
+926b52fb89c0ec07 La violence et le vol appelleront la Colère de l'Olympe !
+e6875c5b6dde310e Halte ! Tu as enfreint les Lois de l'Olympe !
+890f75a81964e2b3 Paie le tribut, ou soumets-toi au jugement de Zeus !
+e5b4800db6735943 Très sage. Nous t'aurons à l'œil.
+e9ac86258077815b Brandir ton arme.
+63079256d6fe5c8b Payer l'amende de 20 pièces.
+aaee22b09ecb4650 Le voilà, mon époux ! L'usurpateur !
+3c022aab279239e2 Si tu entends un cor, mieux vaut détaler.
+4b3753cde094f0b3 C'est que d'autres gardes arrivent.
+c6d0e785bb7218cf Avant, j'étais un dieu fleuve !
+2b6d7b99247aa3a0 Héra nous a tous déracinés, et elle n'est même pas fichue de nous loger !
+fccff5c62862eab9 J'ai failli me faire prendre par les gardes, aujourd'hui.
+a1131facca459c21 Ne les laisse pas te voir crocheter une serrure.
+5c315e29ac26d1e8 Les premiers invités sur l'Olympe ont pris toutes les belles maisons.
+d8938b3c431fea0d Nous, on a eu les égouts.
+63a7fa2728f6618f Il y a encore plus de réfugiés en bas.
+d1c11da15f110080 Je n'y descendrai pas, il y a trop de rats.
+20f8032c81478709 Les riches prétentieux d'en haut donnent de belles fêtes.
+d618d29db26b342e On devrait s'y inviter, un de ces jours.
+6cbafd01f82607f1 De toute façon, je n'ai jamais aimé cet Apollon.
+40c3f4f72804c8e6 Lui chaparder un peu de vin ne me gêne pas du tout.
+825385b3a601a536 Il paraît que quelqu'un a pris la tête du camp des squatteurs.
+57cb53c01d4309e2 On l'appelle le Capitaine.
+b0bb18e0104978cc Ne va pas dans les tunnels sans lumière.
+5c49b4a3e586ca90 On s'y perd vite.
+c297d31937c24f94 Moi, je ne cherche pas les ennuis avec ces gardes.
+54c331fe987b892a Ils t'embrochent pour une pomme volée.
+761a78dbcb902794 Apporte-moi les bonnes herbes, et je préparerai toutes les potions que tu voudras.
+5722d85426adfa72 Je crains de n'avoir plus de recettes à te vendre !
+ef3132b244576df5 Protège-toi avec une armure d'artisan olympien !
+9f271cfb1aeac38c Je crains que tu n'aies déjà la meilleure armure que je sache faire !
+847a8d64607ab8cb Il te faudra trouver meilleur forgeron que moi.
+3c30daa190653cfc Mon réseau peut te procurer à peu près tout... si tu y mets le prix.
+8b0fdddfaf0f2a7c Si tu trouves un objet rare, je l'ajouterai à mes marchandises.
+78b5115ec8dd5543 Huile-toi ! Aujourd'hui, tu t'entraînes avec le meilleur !
+499c4d9302b95b18 On dirait que c'est toi qui pourrais m'apprendre deux ou trois choses !
+ac56962c0a4525b0 Il te faudra un nouveau maître.
+79a09a9d9262c456 Tu cherches de quoi te défendre ? On n'est jamais trop prudent, de nos jours.
+217f1ec93a52a849 Merci, nous voilà libres de regagner les forêts de notre Dame !
+c23edf8a5e4792cd Présente cette fleur au Sanctuaire des Nymphes, et tu seras béni !
+80ff34582ff26e9e À genoux, intrus !
+d3179aa5e4a2728a J'ai vu cinq Âges des Hommes naître et s'éteindre.
+b5d58cae6191e39c Chaque génération plus corrompue que la précédente.
+2266f71a2069886a Je vous ai aimés, il y a longtemps...
+11c5bd06c14f384c Mais... comme vous êtes tombés bas...
+3c0a562ed74733cf Tu bafoues les Lois de l'Olympe !
+79ba10a494f1428f Tu oublies ta place dans l'univers !
+8715551804267a29 Pour vos fautes de mortels, je vous ai tourné le dos...
+d1b1ad7fca006ea4 J'espérais vous voir partir dans la dignité, comme ceux d'avant vous...
+49b75c8185a7d623 Mais au lieu de cela, tu craches à mes pieds !
+436e88e4765125da Tu as l'audace d'envahir mon royaume,
+931f3d0f52a1104b d'attaquer mes enfants dans leurs demeures sacrées,
+a42fc3821c930644 et de t'approprier la puissance des Dieux ?!
+13628047521bd89d Ces pouvoirs que tu as usurpés sont le privilège du divin !
+da8d44bff8f0ad11 Et toi...
+7031e8c05a7e2578 tu n'es pas un Dieu !
+94c9b617a8f48242 N'as-tu pas la patience d'attendre une mort lente ?
+98340c17175f447b Je devrais écorcher jusqu'au dernier ces gardes ineptes qui t'ont laissé te promener ainsi.
+b384a44cb9858147 Quel dommage, tu les as déjà passés au fil de l'épée.
+37d70be46933e8c0 Eh bien, te voilà reçu par le Dieu du Soleil.
+27986112e7ab5ec9 Le Dieu de la Musique sans défaut...
+2fe5528bb5d924c6 Le Dieu de la glorieuse Civilisation même !
+540e31253ebeb62b Et te voilà, avachi... Une créature suante et crasseuse, sous la forme d'un Dieu.
+59280c5456d7d315 Barbare. Indigne... Aveugle.
+b3caac2603a2b936 ...Seul dans le noir...
+6e68692f3ebf7314 Ah, l'homme qui marche comme un faux dieu...
+fb0a01b6266246e9 Je t'ai vu dans les brumes de la prophétie.
+54b3ef0d7843cec5 Tu cherches le salut pour ta patrie condamnée.
+3f4fdaca0d9c5f5c Eh bien, je crains que tu n'aies fini de te prélasser au soleil.
+98b13e1dd99bf99a Père a décrété que ce lieu misérable ne vaut pas la boue dont il est fait.
+91a59a0ebf13a857 Nous avons versé assez de sueur et de larmes sur vos mortelles... comédies.
+376c97c01b8630ad Les Dieux vous donnent savoir et civilisation, pour vous arracher à la sauvagerie...
+ef9e9d39846e0a01 Mais encore et encore, vous échouez.
+316f7da692537adb Je crains que le soleil ne brille que pour ceux qui le méritent.
+0c8b5de4706bb94a File, maintenant, ma musique n'est pas pour tes oreilles.
+4bfc525cd40d04b8 Quelle audace ! Chez un si petit homme !
+00ba18a0779eac72 Si c'est mon attention que tu veux, tu vas l'avoir !
+37644319c3482e81 Non !
+4c9dcc2285bea7d4 Si le prisonnier s'échappe, le Destructeur tuera Brontès,
+e0bee49078ecef5a comme le Destructeur a tué ses frères !
+0f726f750059a46a Aucun prisonnier ne s'échappera !
+4ee11bb9c03b4dfa Brillant Apollon, patron de la beauté et de la raison,
+9beb557b24cee6df je te prie. Donne-moi l'équilibre dans ce combat.
+f18ea44403e25f03 Apollon, fils radieux de Zeus tonnant,
+bf709e8bf94629ea mets le feu à mes flèches, qu'elles percent tous les boucliers.
+c4cfe8ecd507f267 Apollon le sage, tes oracles éclairent l'esprit des désespérés,
+47af70b23b6fcf68 je te loue et je t'honore.
+321ea28094684852 De... l'eau...
+81d8eeed5f0fe0af Encore... de l'eau...
+a690e665bcedfa50 Merci, étranger.
+35b340ddad248eee Je vois que tu n'aimes guère Apollon, ni ses serviteurs.
+964832cf61f17192 Bah, Apollon !
+223de85b4cb87c75 Même dans cette armure de bois, je ne puis échapper à sa lubricité.
+2d6c6d396313b49e Quand j'étais Naïade, il m'a poursuivie dans la forêt !
+e9fad2cdc749aa85 Juste avant d'être sa proie, j'ai supplié qu'on m'épargne, et l'on m'a changée en laurier !
+685ee5050e556725 Et alors, que fait-il ? Il m'arrache à la terre et me plante dans ses jardins privés !
+57515dbc6d9a3759 Chaque jour, il vient caresser mes branches !
+ab96e4a64d7bf10f Je n'en peux plus de son visage lubrique et de ses doigts d'araignée !
+b67c381e56a3e076 Un ennemi d'Apollon est à coup sûr mon allié.
+670d0fb19503e9ea Prends ce bouclier, un écho de l'éclat d'Hélios.
+835111e42bd056f3 Quoi qu'il en pense, Apollon ne commande pas tout ce qui brille en ce monde.
+68896ebf9d12e3eb Ce lieu est réservé aux invités d'honneur d'Apollon !
+5f18c1110e70cb4a Partir.
+83d82987d1e03346 Il y a quelqu'un ?
+52cbcb506b3d40f6 Je suis Hélios.
+f7219fb75cb14653 Le soleil fut jadis mon trésor le plus cher...
+d8b5efe53b59316c Mais ce serpent d'Apollon me l'a volé, et m'a enfermé ici !
+586ca3926dd9f02d Il a brisé mon corps...
+02a785c418bfc9f6 Jamais plus je ne me tiendrai sur le char ardent.
+a2fd4cc347f8858a Apollon est un dieu puissant. Qui se dresse contre lui est détruit... ou pire.
+43ba681718b6c290 Mais je crois pouvoir t'aider...
+42a98f3375f3b674 D'abord, tu dois t'échapper de ce lieu affreux.
+fd8497c95e1556e9 Je connais un passage secret.
+be6b9fac3db35d44 Pour mon malheur... toutes ces années, il était sous - ta - cellule. Pas la mienne.
+90b0b979a6e56d3e Prends ceci, mes derniers éclats de soleil. Ils ouvriront le mur.
+bc4a0897a2abf6c9 Parfait ! Maintenant, fuis cette prison !
+8d68a6d405ffabd4 Mon ami, tu es vivant !
+e9b1421bbaa85d55 J'ai fui dans la confusion que tu as semée, mais nous ne sommes pas encore tirés d'affaire.
+aae6a04ebabd0c66 Si tu veux vaincre Apollon, il y a moyen de faire pencher la balance...
+947bed2f56ac9932 Trouve la Nymphe Daphné, dans le Jardin d'Apollon.
+43417b378ac8a619 Sa haine est profonde, et elle t'aidera mieux que moi.
+e09ded85bb3f900e Il faut détacher les étalons de feu qui tirent le char du soleil.
+efffcb6f4366869b Apollon sera affaibli sans son engin de guerre ardent.
+06cdf348f60d9888 Enfin, les fidèles lieutenants d'Apollon donneraient leur vie pour lui.
+15c0782d810eaec6 Abats-les avant qu'ils ne puissent se sacrifier.
+30c745e66ab7b5a4 Va ! Arrache mon précieux soleil aux griffes de ce scélérat !
+38f291f1101622cf Alors... voici le Tueur de Dieux ?
+3c09041347adff29 Tu t'es bâti une belle réputation sanglante, Nikandréos.
+fdfe54e6f750839f Un guerrier digne de mon admiration !
+872917ac458ac250 Je m'incline devant ta vaillance, et me délecte du sang que nous verserons ensemble...
+454f25af64db4d87 Maintenant, fais ce que tu fais le mieux !
+5e4c39856708af91 Tue ! Tue pour Arès !
+01d2482f3d5b11a6 Un jour, j'ai fait couler le sang du Dieu sanglant !
+2555bfd944b3ac99 Pour ma pénitence, j'emplis sa coupe du tien !
+7f4c01445837801c Je tue ! Je tue pour Arès !
+a3c8136fa2586849 Je... Je suis enfin délivré,
+6c11cbaf0ce17c90 Ma lance...
+c78652d392727863 Elle a déjà percé le flanc d'Arès...
+4b121a5225a9ef55 Elle peut encore le blesser...
+92d8f091eaf164e2 Un adversaire approche !
+27d56666066a99d8 Que le sang coule, au nom de notre père !
+05f11826c9a2090f Ahh ! Cette maudite pointe !
+cf6649301cb5de11 Jamais plus une chose aussi vile ne m'humiliera !
+c4a608a7aeeb9321 J'aiguiserai ma lame sur ta gorge, Nikandréos !
+d6cb9f6ac526b58f Emprisonné, nous avions, le Dieu de la Guerre.
+7dec22e0814081aa Il s'est enfui, et vengeance a prise.
+07fc719720e64383 Enchaînés, nous sommes, à présent.
+66ab98fa26ef2db6 À jamais, pour Tuer !
+49ca6bb2fb8ee7bc Tue, Tue, Tue pour Arès !
+4107a5fea8b134bd Salut à toi, Nikandréos,
+6c6dd8117b08e282 Je vois que Zeus lui-même ne peut te détourner de ta quête.
+c5cbe289d92986e1 Je suis Athéna, protectrice des champions et patronne des entreprises héroïques.
+e5ff8de41180afa5 Tu m'impressionnes, Nikandréos.
+1e4fa3088b8831d1 Tes hauts faits égalent ceux de mes guerriers les plus chers.
+e620869876402cad Mais tu veux supplanter les Dieux de l'Olympe, et je dois m'interposer.
+d11ac58a747edea4 Te croire à notre hauteur, c'est appeler ta chute inévitable.
+8fabf0a222b4018d Tu as entendu parler d'Icare et du Soleil, je suppose ?
+d47f2239428939a3 Mais même Icare eut sa chance de voler avant de tomber.
+fcbd6f877e085a51 Pour en décider, je te lance un défi.
+38a56db152bc6ab5 Une épreuve d'esprit et de vivacité. Tes armes ne sont que des illusions de force.
+3f470fb21ad4852d Mais l'esprit d'un mortel n'aura jamais le tranchant de celui d'une Déesse.
+6786cf901b8cd8f3 Je vois que je me trompais sur toi. Je jette mon épée à tes pieds.
+65edc3d2f2cc1c48 Même les plus sages ont des merveilles à apprendre.
+3bef66b45168a72a L'Olympe est Troie, et tu es le Cheval.
+7a0a4adf0e293d84 Le monde change, et même les murs de pierre ne tiennent pas toujours.
+34af9c573d6553bf Une Déesse sage.
+485b47f9ddbb71e0 Une Déesse digne...
+d673cc59fa5421ca J'espère que l'on se souviendra de moi comme d'une Déesse juste.
+2ffc6c99631cd711 Si l'on se souvient de moi.
+122c4e6c8ff0ed45 Sortir
+936839f082b0ea9b Voici donc le maître chasseur que chantent mes oiseaux...
+ca259f363fd9a725 La créature la plus forte et la plus rusée de tout mon royaume.
+f371eb23792ed042 Depuis que Zeus a tranché le lien entre la Montagne et la terre,
+792c741d2545b0f9 je m'ennuie tant dans ce minuscule jardin.
+cb9787bea78d431a Finis, les jours dorés de la chasse.
+17650b1d3b82fd56 Mes flèches dorment dans leur carquois, faute d'une cible à leur mesure...
+b91d08141f685ec8 Mais je me demande...
+d1d1e5afab548dc1 Le maître chasseur ferait-il une proie de choix ?
+bdee5ec5ee74d703 Haha, quel sport !
+918765cf28bc3d8d Attrape-moi si tu peux, chasseur !
+8dd1dc60e69e2df2 C'est toi qui importunes mes filles ?
+9ec39b786191a6c0 Regardez, mes sœurs ! La forêt nous révèle un chasseur tout neuf !
+255516791f859db6 Venu te mesurer aux bois sauvages d'Artémis ?
+1aaf2d9f3ff85b99 La Vierge n'a pas de temps pour les prières de simples hommes !
+150327a56e0075dc Élève-toi au-dessus de ces chasseurs... qui s'amusent avec leurs jouets.
+a84f7fe69573291a Deviens le fauve le plus féroce des bois !
+58b3a2587819bcd1 Abats le Grand Loup !
+d045c061ce14dcc4 Taille en pièces la Chimère venimeuse !
+49db99b55562852e Chasse les Satyres grossiers qui souillent notre sanctuaire !
+8623443835f1602d Montre ta valeur aux yeux d'Artémis, et elle t'accordera sa faveur !
+55f16001d0fcfd29 Tiens, tiens ! On dirait bien qu'il a réussi !
+f401c9126ad1b613 Le dernier mortel à chasser auprès d'Artémis fut le puissant Orion !
+bfe34057f695a281 Hm... mais la piqûre du Scorpion l'a terrassé.
+1e4d3b8731c08479 Oui, et le dernier à voir le Bosquet sacré fut le pauvre Actéon !
+7a001a7d39a01096 Ah... dévoré par ses propres chiens.
+f9118dd3b91197be Crois-tu que ton sort sera meilleur ?
+909508d083e74833 File, petit champion - la Chasseresse t'attend !
+e890657b4201b2bb Hé ! Va-nu-pieds !
+58029502d6d3bea2 Y a plus de place nulle part sur l'Olympe,
+941c1f86c641f407 alors si t'as ni vin ni nichons, dégage !
+228b2f2abc1a1a45 Hé ! Tout le vin est par terre !
+9e4be89436d3a22b Lequel de vous a fait ça ?!
+d21cba7858f96e01 Fiche le camp, salopard !
+af159c2558f17d48 Tu devrais faire un bon chasseur, il te faut juste les bonnes flèches et de bons pièges.
+fe7ce2dd2132db34 Un visiteur dans mon humble logis !
+0b12a698e2450671 Tu viens chercher mes services ?
+ce86f57a9a8d355a Qu'est-ce donc ? Un vivant, hmm ?
+95d78e08396210e0 Si tu veux passer le Styx, tu paies le vieux Charon.
+81aff0d89c4f26ec Une fois de l'autre côté, n'espère pas reprendre ma barque.
+75fccc24e5f399c7 Ce n'est pas à moi de juger, je te mène à l'autre rive, c'est tout.
+27faeebc9d1d4eb8 Payer le Passeur, et traverser vers les Enfers
+cd789e5d6a554bb5 Il se passe des choses terribles, là-haut.
+c59cb48fa3a411e3 Les Morts dévalent comme l'eau jusqu'au fleuve.
+70028d92d613c6a1 Mais peu ont une pièce pour traverser.
+84139e631d499cbe Les autres n'ont plus qu'à attendre.
+9e20cd46e7fda61f Peu de pieds vivants ont foulé la barque de Charon.
+eee689169528de39 Et tous venaient quémander une faveur au Maître des Morts.
+c47abb7cf4f410f2 Le seigneur Hadès reçoit tout le monde, vivant ou non,
+6603ecdf6b32424f mais il te faut d'abord atteindre les portes de sa maison.
+fae9236ff35cfb0a Tu es comme eux, je suppose.
+82c6d13add1ec71c Le Styx, Haine des torts. C'est à moi que tu dois la traversée.
+f345851b79ad7a1b Le Léthé, Oubli au sommeil éternel.
+bb9c6b8d2b1ba79c L'Achéron, Douleur de la perte.
+47de47eef9957d5b Le Cocyte, Plainte des larmes.
+d42042fddbc25ede Et le Phlégéthon, Flammes du bûcher.
+ef539490ad7c0211 Franchis les cinq fleuves des Enfers... franchis les visages de la mort...
+b3c613f65301ed96 Je ne pense pas te voir revenir en chair et en os,
+05f7c6ad02cbcb80 mais revoir l'étincelle de la vie redonne un peu de... couleur à ce vieil homme gris.
+d2913fa6eabecbf5 Un mortel, de chair, apporte sa chaleur dans mes salles froides...
+5e86088f94e89eea Que me vaut ce plaisir ?
+1712c887be86aff1 Non... Il vient demander le retour du printemps dans le monde d'en haut.
+4f715ff3a88c3810 Il a dans l'âme la même tristesse que ma mère Déméter.
+5a12b17dea8dc9ea Nous ne pouvons rendre la vie à tes proches, cela n'a jamais causé que du malheur.
+90d324a1193f3f47 Zeus a tranché les liens entre mortels et divins.
+d37d047d6db8f7f6 Les graines du printemps sont à jamais enfouies, quoi que je veuille.
+1d72592a56101f03 Quiconque entre dans notre domaine y demeure pour toujours.
+aea8faf179ceebf7 Mais peut-être est-il temps de renoncer à mon pouvoir de renouveau.
+f4a4daea8d0fdd3b Après tout, c'est lui qui nous sépare si longtemps, mon époux.
+6fff174fd42740e3 Une pousse vigoureuse doit percer la terre dure pour voir le soleil,
+04a8d088556f25fc mais bien d'autres restent prises dans le sol à jamais.
+b4e1600bb7753a7d Laquelle es-tu, petite graine ?
+c936e91db6319978 Levez-vous de vos tombes et vengez-nous...
+fdd4dd55a9fc01c7 Toi !
+359cb1132f3a485d Tu m'envoies aux Enfers, et tu me suis pour te moquer de mon ombre ?!
+f31287a2fa9b732f Je savourerai l'instant où la lumière quittera tes yeux !
+483d996c1ccd171c Est
+ca6a42d80c5dd964 Nord
+25b5d0c70a3936da Sud
+683e16021b85c80e Ouest
+45d2229d1d1a5d87 Pitié, Nikandréos ! Épargne-moi ta colère !
+0c6c7e593f43f9fe Rester ici
+375a7ceaef8ab7d6 Qui ose fouler l'Île sacrée des Chevaux ?
+f7a5a6abe0d311ee Le seigneur Poséidon préserve ses créatures chéries de la ruine du monde !
+9494ce74a3aa0f2e Pénétrer ici, c'est appeler la fureur du Maître des Coursiers, sur terre et sur mer !
+b5316f35b74b2fb9 Quel est cet affront ?
+4b675aacf6484a7f Un fou vogue sur mes eaux, comme un bouchon dans la tempête ?
+da856ddc14e76555 Par le passé, Zeus fut bien trop clément pour vos misérables civilisations.
+55841d0472e60225 Il a toujours eu un faible pour vos geignements de flatteurs.
+5673574467a6ea9a Mais vous avez enfin usé ce qui lui restait de patience...
+cd33843b2605e0cf Et je suis trop heureux d'être débarrassé de vos plaintes !
+825e35cdb8aff33d Votre race mortelle est condamnée à l'oubli, par décret de mon frère !
+315ab5182a9c015f Ton peuple et toi serez emportés, comme des grains de sable face à la Mer !
+51528e1f576fcdb4 Nikandréos... Je suis Thétis aux pieds d'argent.
+28ca7aed4bfd6a20 Dame Héra m'a annoncé ta venue. Nous avons un... accord.
+2e418e0a6fbb7575 Poséidon est peut-être Maître de la Mer, mais j'ai ma propre influence en ces eaux.
+b5b56fbf67c5aa67 À bord de ce navire, son regard passera sur toi sans te voir, pour un temps.
+dfd56d87cf2223ba Cherche le Sanctuaire des Tritons, pour calmer les vagues qui ravagent ton village.
+ca6ceea14d847f4c Brise le Pilier des Séismes, pour apaiser les secousses qui fendent le sol.
+352189302e237942 Tue Hipparque, le Maître des Coursiers de Poséidon, qui fournit aux dieux leurs chevaux de guerre.
+2f78183b8ad35627 Les Olympiens tiennent pour acquise leur place au sommet du monde.
+44999a5d933e0ce0 Tout, dans cet univers, ne plie pas devant la volonté des Dieux.
+07d3552a20bc9979 Il est des choses plus anciennes et plus puissantes qu'eux.
+36bac080f46df6d8 Bonté divine ! Nikandréos !
+e4aa00e1db023e0f J'ai éteint toutes les lampes et je me suis caché ici avant qu'ils ne me trouvent.
+8491ff2238b68721 Je vais bien, mais toi, tu fais peur à voir ! Approche, mon garçon.
+940d76d581836836 Apporte-moi cette herbe, là-bas, veux-tu ?
+3b3e968361e17b52 Tiens, laisse-moi te montrer comment préparer un baume pour tes blessures...
+ef9e83542529ce05 Un petit instant, mon garçon, et ton baume sera prêt.
+e0459712ed847852 Hah ! Je sais encore fendre des crânes, comme au bon vieux temps !
+e20416a7dc0bf452 Pourquoi qu't'es là, avec rien qu'la peau sur les os ?
+5df6b76703f8c246 Ton crâne épais vaut un casque, peut-être ?
+15373ea84970ba21 J'dois avoir de vieux cuirs derrière, qu'tu peux mettre.
+2817d717acced48b Attrape-moi c'te cassette, tu veux ? Que j'sois sûr qu'tu peux payer.
+39c6bbbd18212130 Tiens, essaie ça. Couvre-moi c'te vieille couenne.
+b64afa12bbe21a2e À l'aide ! Ils prennent le grain !
+533c53d2da8ba1d7 Dieux, arrêtez-les ! On n'a déjà pas de quoi finir la saison !
+b3cf19e972c7e1c7 Trop longtemps mon époux a échappé aux conséquences de Ses actes...
+599459a09eae35f4 Mais ensemble...
+cf3b3e9ebd6b1db3 Nous prendrons ce qui nous est dû.
+c7469ed186489aa1 Ainsi naît un champion...
+cfaa28a6e3125555 Une braise solitaire, qui luit dans un foyer mourant.
+b59ea56cc2e484fb Lève-toi, mon élu...
+19ffe526534f2758 Lève-toi, Nikandréos !
+ef63ac5523adf051 Tu es devant Héra, la plus belle des Déesses, divine Reine de l'Olympe.
+d9b1f8eaeab52dae À l'ombre de la Montagne, l'Humanité rend son dernier souffle.
+fa8996a16e874e2e Les Dieux vous ont abandonnés.
+22fa6115db4a505f Zeus, Roi des Dieux et des Hommes... mon époux... a tourné le dos à ton peuple.
+0d9c327201fc3354 Il a rompu le pacte sacré entre les divinités et les mortels.
+ac84bba9d2941321 Il vous a trahis.
+c3022d2fac8af430 Vois-tu, nous nous ressemblons, toi et moi.
+8dc7c7936caab564 Une Épouse et un Fils, blessés par l'Époux et le Père.
+92a9111a4ebaabce Infidèle dans le mariage, Il délaisse Ses serments pour... de moindres créatures.
+af1acaf1a4bbce22 Négligent comme père, Il délaisse Ses sujets mortels,
+43b055c233305628 tel un enfant ingrat qui jette ses jouets.
+0dad372c128b0362 La loi de Zeus est absolue, et les Olympiens sont forcés d'obéir.
+dfdb196030b6d89d Sans les graines de Déméter, vos récoltes périssent...
+d70d324fb78be6f9 Sans la grâce d'Artémis, vos forêts sont désertes...
+27f31300d43684c3 Sans le regard d'Apollon, vos esprits trébuchent dans les ténèbres.
+e100447577ce728b Mais moi, la Reine, je ne me laisse pas dompter si aisément.
+7268ef9416106be3 Avance jusqu'à l'autel, Nikandréos.
+1ec3080ca813989b Je t'offre un choix...
+4f00d1dff7b5755b Gravis le Mont Olympe,
+014c2aad4def8712 dépouille ces Dieux sans cœur de leur pouvoir,
+5049e8ad5046ebe6 et jette Zeus à bas de son trône altier.
+378af7ba29e0a9c8 Dresse-toi contre les cruelles divinités de l'Olympe, et gagne le salut de ton peuple.
+57a590d7ea971e9a Ou bien...
+06c106fa8d3aaa73 Reste ici, sans les dons des Dieux, et regarde ton monde tomber en cendres.
+a89f46167c5ba183 ...hic...
+58f291374f44eb09 Artim... Artémis doit nous en vouloir.
+e796b42478eb2d25 Ça va aller... Ces p'tits gars-là, y vont nulle part.
+74bbb6d44cff4f57 J'vais juste rester là encore un peu...
+afc5883643275779 J'étais plutôt bon, avant. À l'arc, j'veux dire.
+314bdee49e8523da Mes pauvres terrains de chasse... Vides comme c'te cruche !
+4bb550c52adcf99c J'suis... j'suis allé chasser hier.
+b69bc57d828bb994 J'ai pas vu un seul merf... un seul cerf.
+f3957f21ad619c4f Et c'matin, pareil... pas l'moindre lapin.
+adf1a394e40eb636 Et pas un oiseau qui chante, non plus.
+0b175a6997e7ea2c Y avait toujours des chants d'oiseaux, le matin...
+ff819d063ffd0e0a Cui, cui, piou, piou
+19d850734806e608 Des rats, par contre, y en a.
+7cfef8faf194aada Ça aime la viande de rat, les gens, non ?
+bf5f067b77695116 J'les entends, ces bandits, là-haut..... T'en fais pas.
+659d23d885d90cb3 J'vais garder la viande de rat à l'abri ...Hic... T'inquiète...
+ef974270593cb4c5 Et l'vin aussi, j'vais l'garder.
+feb9399070f1dbf8 Nikandréos ! Tu es encore de ce monde !
+ba8adbf7e0d3e514 C'est de la folie ! Arjaxos le Tyran profite de la crise pour piller toute la côte !
+578f03b09904ff3f Tout ce qui a du poil au menton se bat déjà dans les rues !
+99f7b93c581198e7 Si tu manies encore l'épée comme avant, aide-nous à défendre le village !
+bde26a456c0c1fd5 Défends le Grenier ! Si nous perdons ce grain, il ne nous restera rien !
+843de13ea560a957 Va voir si le forgeron s'en sort !
+3e60db78749e6f6d Va voir à l'Académie ! Le vieil homme ne tiendra pas longtemps !
+6024683fd822e2d6 Oiron le chasseur a disparu depuis des heures ! Assure-toi qu'il est encore des nôtres !
+8792f133c686e3e4 Ces chiens emmènent des prisonniers à leur navire, sur la plage !
+80ee0057047dd2e1 Serre les dents, tu mourras quand on en aura fini avec ces pirates !
+3da4d2f272f17d50 Très bien, allons-y !
+6b61eb24bfa893c7 Nikandréos ! Te voilà encore parmi les vivants !
+7eff1c3f64f9aaf4 Nos guetteurs n'ont même pas vu leurs navires dans le noir !
+e06081e8c8ed51e4 Ces raclures de pillards vont tout nous prendre !
+c6ccf68d47cca8bb Si tu sais encore manier une épée, aide-nous à défendre le village !
+a8c755236c023a49 Je suis déjà bien amoché... n'y a-t-il personne d'autre ?
+eb22350144f346c1 Ils font des prisonniers, envahissent les maisons, et brûlent ce qu'ils ne peuvent emporter !
+f7b66f9ddacc06e0 J'ai besoin de toi partout où tu peux planter une lame !
+f5434e1371821a9e Je te suis !
+3a9e5073a239fcd3 Toi, là-bas, avec moi !
+384d3960ae3874b6 Leur chef est sur le pied de guerre !
+4dbe7fef55a148c6 Il faut se rallier au temple !
+69d8a28fcccb3425 Nikandréos.
+5e7921265ea3788a Les Dieux de l'Olympe vous ont abandonnés.
+0da908c7896a3db6 Sans les dons de Déméter, vos récoltes périssent...
+9efacbe2c77e6f06 Sans le regard d'Apollon, vous êtes pris dans les ténèbres...
+78ca902bc1a03da0 Zeus, Père des Dieux et des Hommes, vous a tourné le dos.
+f4718f4231acd9a6 Le grenier se videra...
+ed19c1c03e0250a6 D'autres pillards viendront...
+ece5e04ff2380a61 Ton peuple mourra.
+48945f2fe36701f5 Mais il est encore temps.
+beb724265aa4f315 On me nomme Thétis aux pieds d'argent... l'Ordonnatrice.
+5d0448db4ee7def8 Je suis venue t'offrir un remède à ton malheur, et au mien.
+5ba4962bd95cf4fb Je t'ai observé, Nikandréos.
+8a502744e7680bb6 Tu souffres, comme souffre ton peuple.
+ef5ad6166da0547e Dans tes yeux, je vois le tourment de mon propre fils.
+db0c443f58633dde Entre dans le feu, mon enfant.
+fd8beccd3193e8d8 Tu ne sentiras rien.
+b3ff73a705c506be Le feu est la porte des cieux.
+de9f291340659849 Les Dieux l'ont gardé pour eux... mais les hommes souffraient sans lui.
+28a459fa7cfe61b0 Alors Prométhée rapporta le feu sur terre... et les Dieux l'en punirent.
+e828cbdf9d6aeaa9 Et voici qu'à nouveau les Dieux refusent, et que les hommes souffrent.
+367b64715d1126b3 Alors, Nikandréos...
+595a853949d13066 Que rapporteras-tu ?
+3ef8ac2c1251d088 Sauve-la ! Sans son lien avec les cieux, nous sommes perdus !
+3b145408205d41d4 Dieux, sauvez-nous !
+936445bf79f4b090 Ils ont scellé la porte derrière eux,
+8bd18e8661579d25 mais j'ai le double de la clé ! Prends-la ! Prends-la !
+aaa697c7c7e6f369 Encore un pour le marché ?
+0fd4134e54a851c1 Je parie que tu ferais l'affaire dans l'arène !
+e9f0b29aa54e2dd0 Si elle tombe...
+f770169d652aca12 Nous sommes... tous...
+f1c53464c688e57a Seuls...
+41b6bad7fc233eb7 Il... Il monte au sommet du Temple...
+236ce03c7d4b666f Elle est notre dernier lien avec les Dieux !
+eaacf191b9435686 Viens donc ! Les Dieux ne m'ont jamais aimé, de toute façon !
+e19692083ca3d5ce Des plus forts que toi sont tombés sous les coups de paysans plus humbles que moi !
+c630565e1fb251fb Je ne suis pas un simple mortel !
+d05c28ade2ae1fe6 Un sang divin coule dans mes veines !
+201311dca2dbc61a Ma mère était une nymphe de la mer !
+51006c8613971cc2 En l'absence des Olympiens,
+c859a787e97cd6fe ma naissance me donne le droit de régner à leur place !
+92c3f4e56d45d685 C'est un Demi-dieu qui se tient devant toi !
+94268a22adf5c501 Tombe sous mon talon !
+411b82050b44c1a2 Hors de mon chemin, paysan !
+5d557483bfe10ba4 Les Dieux vous ont abandonnés !
+20e68af05cba49cd Résigne-toi, et laisse ce monde à des hommes plus forts !
+1861d532440512a1 Laisse partir l'Oracle ! Elle n'est l'esclave de personne !
+7c1185cb52acb727 Esclave ? Non !
+337b241a13249400 Elle sera ma conseillère attitrée !
+abc7f280536c00b4 Elle me désignera mes futurs ennemis,
+60753ddf9fd247fc et je lui laisserai presque tous ses organes !
+27ef3c9a283db02d En avant, au Temple !
+ea8c4a7f3017b6bd Ces insectes ne me priveront pas de ma récompense !
+fcc272a4bd889337 Emmenez-la au navire ! Brûlez les autres !
+fb4267bf166a4570 La voilà !
+633a43ce286b347f Prends, prends tout ce qu'il te faut ! Cela te servira plus qu'à nous !
+e68a70ea59b3492b Continue le combat ! J'ai peu de chose, mais prends ce qu'il te faut !
+b039cd60de077bac Tiens, laisse-moi t'aider ! Ces pillards prendront tout, de toute façon !
+72b463d655fe53c5 Par le bâton d'Asclépios !
+0604930f375d071b Je ne pensais plus jamais te revoir !
+8a081d0611d0351f Si les dieux nous ignoraient avant,
+7cfaf8596bc847f7 ils font attention à nous, maintenant !
+f876b9e6aa8bf252 Nous sommes peu à être montés jusqu'ici quand la terre s'est mise à trembler,
+629b5423f0999276 mais je soigne les blessés du mieux que je peux...
+86baefcd0914d43c Déjà rentré d'ta quête ?
+f9dca6ca1e9fb97a L'ciel s'est ouvert comme la gueule de Zeus...
+7890f8989174cd4d Et ces chiens nous sont tombés d'ssus comme un vol de vautours !
+401d17287b4ac81b Et l'sol s'est fendu comme sous l'marteau des Dieux !
+36b9bee32d112f77 On a pas eu la moindre chance !
+6240945b0d776716 J'crains qu'on puisse pas t'faire un grand défilé, pour l'moment...
+d91758fe99a022cf J'ai vu l'Temple s'effondrer, d'mes yeux vu !
+10c533009a94401a Mes plus sincères excuses, Nikandréos.
+8afdd75117f5c472 Zeus a remarqué notre quête,
+fd2988ba4262f936 et j'ai dû écarter tout soupçon sur mon lien avec toi.
+f9af256591a8696f Tu es un héros courageux, certes, mais tes méthodes sont... voyantes.
+e569ec2ede707e06 Mais Zeus, le sot, continue de croire à ma loyauté envers Lui.
+5e261d784d87a533 Une tromperie nécessaire, tu comprends.
+ee5a523d4afba1fb Sur Son ordre,
+66a399bc5b2bea7b la fureur de Poséidon, Seigneur de la Mer, réduira en ruine vos plus solides remparts !
+533beeae13b38c0b Mon fils bien-aimé, Arès, Dieu de la Guerre, envoie ses soldats massacrer ton peuple !
+3869d296f4667767 Ils sont menés par la fourbe Athéna, dont les stratagèmes sont sans pitié !
+8989e4a85cf8ecc5 Bientôt, il ne restera que les eaux bouillonnantes, et le silence de ton peuple.
+9a3fbc4909f447c3 Change ton désespoir en vengeance, Nikandréos !
+ab4a6cdd733a545a Car nous sommes toujours plus près de renverser le porc lubrique qui trône sur la Montagne !
+567a084263a58092 Retourne sur l'Olympe !
+1754c14eb1eee63d Arrache leurs pouvoirs divins à ces laquais mesquins !
+cec6e626eac4ba5f Agis vite ! Ton pauvre monde peut encore échapper à la colère des Dieux !
+69d8a38fcccb35d8 Nikandréos !
+a12493020abf3940 Ils tuent tout le monde !
+d3fe324b76227190 Et ceux qu'ils n'ont pas tués, la mer les a avalés tout entiers !
+f28b1407ba7824e6 Oh Dieux, où est le tonneau de vin quand on en a besoin ?!
+490403b928eab76e Contemple... le désespoir de Zeus.
+d767c4e63c4c0736 Ses alliés sont vaincus, mais Il se débat encore, comme une bête acculée.
+f47dc0852a29df57 Nous sommes au bord de la victoire, mon champion.
+41dbd1aa5f3c6908 Au bout d'une route pavée de sacrifices.
+aebe5371205540b4 Poséidon... mon noble frère.
+11c9681e84e13f0e Arès... mon garçon écervelé.
+747dc4ab3ec46e66 Mais enfin, le règne de Zeus touche à sa fin !
+b456f05e5cc04fba Avec les pouvoirs réunis des Dieux, tu es Son égal !
+af0493c233a33479 Je te donne à présent ma propre bénédiction, pour que tu montes au Sommet de l'Olympe.
+dfd026cc47b931f6 Prends d'assaut le cœur de Son Palais.
+78f73328d43642f6 Ensemble, abattons le Roi des Dieux.
+7f8e04789eb9a881 Léto... Déméter... Dioné. Maïa. Métis... Sémélé...
+9cf833b5f12498c5 Io. Europe... Léda. Ganymède...
+c0a2ef062188f248 Les noms des poignards qu'Il m'a plantés dans le dos.
+e3d4753663c6f82d Nikandréos...
+c6bb35ab7365f5d8 Le nom du poignard que je planterai dans le Sien.
+e0e4dcaa4c92879e Je... Je suis désolée, Nikandréos.
+3ef1354e242bcf33 J'avais espéré...
+3ea23d994dd81c0d que la chute des autres Olympiens nous donnerait plus de temps...
+d9285edd6ade6ba8 que la tempête de Zeus ne serait pas si prompte.
+12f7db48c0e6d3e6 Tout est ma faute.
+5ec4ed6ec4b04dde À travers toi, j'ai provoqué le Père des Dieux.
+471f07a9270d94e9 Ton peuple et toi en avez payé le prix.
+6eeac77ac3667bee Tout est emporté.
+6cb5b9cb6e27783e Le Père a noyé ses enfants.
+dc4df9a6e8f7d726 Mais... toi... tu es encore debout.
+20460181b92b6738 Jadis mortel, à présent immortel.
+922502bfef587a50 Armé des pouvoirs des Olympiens, le feu volé aux Dieux.
+9d8e9737c1c92bff Le fils oublié, plus grand que son Père.
+723271c5fcb96dec Et Lui, plus grand que le Père des Dieux.
+604e6c953223d26e Par toi, Zeus peut encore tomber.
+5ddc62d886a69b7e J'ai vaincu le terrible roi Cronos !
+b576d29f17f3bca9 Je suis sorti vainqueur de la guerre des Titans !
+8e2218b4968044ba J'ai écrasé les Géants de la Gigantomachie !
+2340478f67be35ee Et mis en cage le monstrueux Typhon !
+4d0c8c352d044287 Je ne serai pas défait par un être aussi bas que toi !
+97df74f09c92d2b8 Voleur... Jamais tu ne fus destiné à devenir un Dieu.
+b6d9985fd65a502d Ce n'est pas ton destin !
+16798002acec6979 Toi... Non...
+692366472aa61e2c Libère-moi sur-le-champ, Nikandréos ! Je l'ordonne !
+b7a35a605c038903 Espèce... espèce de petit roquet ingrat !
+b20a98df214253ad Comment oses-tu tourner le dos à la Reine de l'Olympe !?
+8c70e9d4cc149ea3 À la Mère des Dieux eux-mêmes !?
+8048d340bf8677ae Tu serais mort et pourri sans ma clémence !
+6b3488a61d587913 Misérable rat ! Tu étais moins que rien !
+a8f95de1009225d9 Je t'ai donné l'immortalité ! Je t'ai donné la puissance !
+8b38ec81634d03d2 Sans moi, tu ne vaux rien !
+02e760fb9f9355a7 Hah ! Hahaha !
+83b98e3fab9fc9eb J'ai... J'ai réussi !
+fa0b522cd0abee44 Le puissant Zeus tombe !
+a989d90afdfb8010 Tombe ! Tombe au Tartare !
+9963b6557c1779e7 Et que père Cronos tranche ta minuscule virilité toute flétrie !!
+9b3beabcb3582b50 Espèce de vieux bouc coureur, sournois, arrogant et gras !
+38572dbfd3d4f943 Haha !!! Viens, Nikandréos ! Viens, mon champion !
+0f972a201d41659a Délivre-moi de ces chaînes !
+2e6091f6aa4154fe Délivre ta Reine !
+a140b654f0d20abf Zeus se tient au sommet de l'Olympe. Enfermé derrière les imprenables Portes dorées.
+cdae58811152b794 Il croit avoir gagné.
+dbcc69ab978c3c6d Avoir échappé une fois de plus à la perte qui Lui fut prédite.
+1b9488a2543e5719 Mais les fils du destin s'enroulent à Sa gorge à l'heure de Son triomphe.
+bef2be94cf925870 Cherche la Reine des Dieux, l'amère Héra.
+3e4eeba1e227fe88 Elle est la faille dans ses défenses.
+70ca2cb6a40c5f60 Et elle a bien des trahisons à faire payer.
+377952c73c60835a Mon secret est éventé ! Je suis en cage !
+f548a40ee496ab2b Frappe vite ! Abats-Le au nom d'Héra !
+e292ffa85f9cb41c Silence, femme !
+43ddcfe83d023999 Retiens ta langue perfide, avant que je ne te la coupe !
+b427a1c48653570d Tes complots désespérés n'ont échoué que par ta propre imprévoyance.
+a30121419bfef9be Je parle à ton pion, dont la puissance te dépasse depuis longtemps.
+3f1b0572d8955e36 Alors... Assassin...
+6965d4b2fceb737b Ma Reine aux yeux de vache t'a peut-être lâché sur mes frères et sœurs, mes enfants...
+a077ffe4624855b3 Ses frères et sœurs... ses enfants...
+211bd16092148306 Qu'elle soit tombée si bas est impardonnable.
+dfd1112d838ed69c Elle sera punie, comme le mérite une telle traîtresse.
+f21ccea40b7481ea Mais je vois dans tes yeux que ce n'est pas pour elle que tu combats.
+faa0d1a697d51bf0 Ce qui est fait ne peut être défait, Nikandréos.
+5611bcb59594279b Le dernier chapitre de l'Humanité est déjà clos.
+2bfe685cefb9f5bd Il ne te reste rien pour quoi te battre.
+3fa3c8e653903c9a Rends les pouvoirs que tu as volés, ils n'ont jamais été à toi.
+eb62f9d60f7d73b2 Rejoins ton peuple, dans l'oubli bienheureux.
+bf0da5bf92eac5dc Pour qui te bats-tu ? Tout ce que tu as connu a disparu !
+5a9a99cc29fcac0e Les premiers hommes furent façonnés de terre et d'argile.
+0911cf22e23cb220 Ils étaient bons, et nobles.
+8a0fbaf56ba2b595 Dieux et hommes vivaient en harmonie. Chacun savait sa place.
+b4d941b024d9181c Un Âge d'Or.
+d1bbfa04200b3a83 Leurs descendants devinrent amers et faibles.
+de0e30970fe6d143 Ils oublièrent les bienfaits des Dieux, et furent punis de leur irrévérence.
+f43d7ca03f1cef2e Un âge moindre... Un Âge d'Argent.
+5b2f0b97ec1a8fe3 Puis se levèrent des hommes de guerre. Durs et fiers.
+ea23c7a994a44009 Le combat fut leur seule gloire, et ils tombèrent sur leurs propres lances d'airain.
+c916b753856d6f93 Un Âge de Bronze.
+6477817dade4ece6 Pourtant, il restait un espoir pour l'humanité.
+318b45ca09b6eab4 Nous, les Dieux, nous vous aimions et vous chérissions.
+46d049d29c20b602 De nos unions sont nés champions et demi-dieux, qui firent de grandes choses sur la terre.
+9a1a85a2ce396e5b Un Âge des Héros.
+20a6770afa29d479 Mais même les Héros ne vivent pas toujours.
+9ce79b0166f08141 Et de leur héritage... vous avez rampé, pâles ombres de ce que furent les hommes.
+4087676dc22b2474 Je te regarde, et je ne vois que le reflet terni de ce que j'ai tant chéri.
+4c87ac6b905a7c44 Le rappel cruel d'un passé meilleur. Non de ce présent, froid et amer...
+9547108cf27587ec cet... Âge de Fer.
+00d1b63cfb13e943 Ce qui viendra est une ère de repos, longtemps attendue.
+b15e9221453d0d09 Où les Dieux seront à nouveau seuls dans l'univers.
+15d9fec16c46cae1 Un âge solennel...
+69178c9acd410f57 Un Âge des Ténèbres.
+
+# Paroles en passant
+d81a53d4cfa08552 D'abord Apollon, puis Artémis et Déméter ? Quand ta folie prendra-t-elle fin ?
+e954c8eaccb25d20 Attends un peu, Zeus va te foudroyer !
+90902dcdd9a32ad0 Les Dieux s'occuperont bientôt de toi, intrus.
+b5014f38c5ae534a Par la volonté de Zeus ! C'est lui !
+23fa3dce3a10e370 Pitié, ne peux-tu pas nous laisser tranquilles ?
+149e0fe3917cafb1 Nous serons de retour sur terre en un rien de temps. Et ce sera comme au bon vieux temps, avant les humains.
+dd4a0409f9be6724 Il paraît que la guerre se passe bien. Nous rentrerons bientôt chez nous.
+b5fe521a7cbeb49d C'est bon de voir tant de gardes en patrouille. Je me sens plus en sécurité.
+644fa5acf31077c1 Au secours !
+80e73805a50642ad Pitié, ne me fais pas de mal !
+d3de22acab9cb53a Qu'est-ce que tu fais ?
+b531005f4403841e Hé, attention où tu vas !
+e220b2a39833b6d4 Laisse-moi tranquille !
+5c350ccb050da5cd Verrouille bien tes portes. On vient de me voler quatre caisses de pommes !
+c73e5ea7bff93b2a Avec tous les séismes, les pestes et les famines qu'on leur envoie, je m'étonne que les mortels tiennent encore !
+af2ae21da0aca095 Avec tant de dieux sur l'Olympe, pas étonnant qu'il n'y ait plus de place pour tout le monde.
+079692269fbdfa5e Ces humains, je ne les aimais pas trop, de toute façon. Toujours à uriner dans mon fleuve.
+20e78d89ba6d72dc Là-bas !
+05274b332e82228c Attrapez-le !
+0ce05b4c9e022076 Par ici !
+8873c4f578a9ce5b Malédiction, je l'ai perdu !
+e54e7881bea63ac0 Tiens-toi tranquille, petit homme !
+e05bef5188074963 Protégez les Maîtres !
+72286c95af00f48c Tuez l'intrus !
+1c82dd3af427b800 Viens ici, deux-yeux !
+e40763b848450235 Un intrus !
+628239f09fcee1a2 Attention, toi !
+dbf9a58790178cf8 Baisse ton arme !
+b5597e8c065d4f05 Ne fais rien que tu puisses regretter.
+34cc9cc0dc13d353 Hé ! Range-moi ça !
+85d740b430aa7709 Ne cherche pas les ennuis !
+e6afc56f01f89c0a Toi, là-bas ! Arrête !
+53f285cfad3296c1 Halte !
+a4abb56a70c57d3d Tu n'iras pas loin !
+cd43acfb5d03fcdb Arrête-toi, au nom de Zeus !
+7b28542cd680c0a0 Trouvez-le ! Ne le laissez pas s'échapper !
+4f0ad0228abeeb26 J'abandonne. On l'a perdu.
+04e4d95dec88c0d6 Il est loin, maintenant.
+477bf69e76e09964 Laisse tomber, il est parti.
+15e748fcece7b746 Ne joue pas avec ces gardes, ils t'embrochent pour une pomme chapardée.
+166da1716492ea45 N'essaie même pas
+91a79fce0d9b9566 Recule !
+7518c86734089c14 Tu vas le regretter !
+5f15cf93775b858a Je vais te vider les tripes !
+18e60d304323443a J'en ai assez !
+c02a57c01e6ed5a1 Tu as gagné !
+35d402e1630e7a61 Respecte la paix, mortel ! Ce n'est pas un lieu pour verser le sang !
+31df326183704ea8 Le seigneur Zeus voit tout ce que nous voyons.
+05fde3997dcae97a Nous te surveillons, intrus !
+9ed2ccfeaf92b513 C'est à Zeus que tu en veux ! Moi, je ne suis que la nymphe d'un pré sans importance !
+0f3af290cf49a5e8 Tu n'as aucun droit d'être ici, mortel.
+69a1674d527038c0 Usurpateur !
+120d46b675026f0b Comment peux-tu faire ça ? Nous sommes tes Dieux !
+65de22e746237c51 Garde tes distances, toi ! Au moindre geste suspect, je te dénonce aux gardes !
+f03495e9fd8d148c Un prix d'ami, rien que pour toi !
+89e18a2c8b1953a3 Il te faut une bonne lame ?
+23847b78b84c9600 Le meilleur fer de l'Olympe !
+16a870a2edada2d3 Que fais-tu dans ma maison ?
+ac550aa8b8072aa8 Dehors, ou tu goûteras de mon fer !
+ea8a4ec23e6b2a5d Sors d'ici !
+837cf0215fb0660c Prends ce que tu veux et va-t'en !
+24f7904ccf3de97e Nous sommes libres !
+6d0111d95bc10c73 Zeus soit loué !
+011c3aa309014328 Enfin délivrés de ce monstre !
+0cbdf61a973d23b6 Je te vois, tapi dans l'ombre.
+3f4cc05469b58001 Laisse-moi t'éclairer.
+f14d07e18814e515 Tu oses toucher au Soleil !?
+1a28336b3f52fd77 Tu ne monteras pas plus haut, mortel !
+b93a86d8df2e5af6 Toujours, mon éclat pèsera sur toi !
+21b6bf514a979dac J'ai déjà vaincu Hélios, tu es le suivant.
+63ad855cfb8ba884 Apollon, guide ma flèche !
+174b3a9cf692fa78 Clouez-le aux murs !
+96f6c4f52a947dd0 Je te vois rôder ! La lumière révèle tout !
+7328ed2913291ffe Le Destructeur est sans pitié pour les intrus !
+29f13e5d361c58fb L'ombre ne te sera d'aucun secours ici !
+5b7bd0471355d453 Visez les yeux !
+76d94bfba450fd03 La colère de l'Illuminateur te brûlera !
+50661cc3cf4891e6 Cet Apollon le paiera !
+e7bf6e49bbb0104e Nous sommes avec toi, étranger.
+6d92f98445aa0aa8 Apollon va le regretter !
+2263c037e074afb5 Je te saignerai comme un agneau !
+353ed28054d61cc8 Ta tête sera mon trophée !
+90e3ffa3cbe5a2bc Nul ne fait saigner le dieu sanglant !
+ad71d9108e84e99b Tu veux te battre ?! Viens te battre !
+d8d2e2899cb31ef0 Où peux-tu fuir !?
+7eb2493f4e03caab Viens te battre, lâche !
+98ae35c87247fd5c Tue, tue, tue !
+ac36d9bd8c628f9c Tue pour Arès !
+78553bc1f1b70195 Cette guerre n'en finit pas. Je veux rentrer chez moi !
+cad5116839b251fc Je m'installerais bien dans la forêt, s'il n'y avait pas tous ces maudits loups.
+d0fa6e61a1f4fd27 Une petite pièce ?
+f1e8dab10cecd831 Je n'avais pas de crochet, mais j'avais une jarre d'huile à feu !
+9f558c3c89c5e59f Salut à toi. Beau temps pour la pêche.
+9cd2d2f4f523e6a3 Arrête de patauger ! Tu fais fuir mes poissons !
+7040b3070366cc5e Je jure avoir vu une vieille femme nager dans le lac, un jour. Je n'ai pas tenu à regarder de plus près.
+0f24415c6d80305b Prudence. Il y a beaucoup de loups, aujourd'hui.
+88f77915d7026bf2 Ces maudits Satyres devraient enfiler un pantalon.
+890a13194b6180a7 Il paraît que le vieux Bion court toujours après cette louve.
+1d1140d2332c2667 Chut. Trouve-toi ton propre terrain de chasse.
+7de1bb73a6333006 Recule, mon frère !
+805e507d7ff3c63f T'as fait de bonnes fêtes, ces temps-ci ?
+0efa92a75096bc4a Tu t'assieds boire un coup ?
+01b5a95d4f1026e0 T'aurais pas vu de ces nymphes coquines, par ici ?
+8cc77953efb5dff7 Des fois, un arbre n'est qu'un arbre. Mais des fois, c'est une Dryade.
+40c3914051210932 D'habitude je préfère les dames, mais t'as une belle allure, l'ami.
+6c57f3cbb45c6020 Je croyais qu'on était amis !
+8bda7e0839f76086 Je crois que t'as assez bu !
+98c47491e690d15f J'adore une bonne bagarre !
+951b272640686e4e Je sens... la vie...
+f6b87bdda8875fc5 La chaleur ! Je sens la chaleur !
+9af48f80b604844b Nous avons si froid...
+536cdad0e641f5a3 Laisse-nous toucher encore la chaleur...
+b4fb15dd116f449e Comme le contact de la peau me manque...
+c4a75fcf850ba047 Je veux juste sentir à nouveau...
+fd21c096134a778f Pitié...
+fd522e5b8107550c Qui s'aventure dans notre royaume sacré ?
+8c166312d877e022 Père coulera ta minuscule barque !
+29831023be8e04bd Retourne à ton nid de rats, pillard !
+4b3a0aa5e8e86eaf Quitte notre sanctuaire !
+f25d0934c6d1af20 Va-t'en, homme importun !
+89593f30daa8259e Ces eaux sacrées ne sont pas faites pour un mortel !
+e3154c093f7d202b Sombre sous les vagues !
+9639c325f0878435 La mer recouvrira toute chose !
+053aeb75194da1ca C'est mon royaume ! Tu tomberas sous mon jugement !
+b3caefc88da02f06 Zeus est faible dans sa clémence ! Pas moi !
+98f1e44ae9729413 Les ruines de vos cités joncheront le fond de la mer !
+7f6ba3cb5860b78a Les eaux reprendront tout ce que vous avez bâti !
+4f5b9b2eea4797f8 Que l'humanité est fragile, face au sel et à la pierre !
+9cad25d9b28fc04b L'eau sera ta tombe !
+e55ab8284967869d Tu ne peux nous fuir à la nage, créature terrestre !
+60a0c7437c462de2 La chasse est ouverte !
+d8cc608296b7c1c5 Je flaire ton sang !
+dd3c2870043ce062 Une prise toute fraîche !
+30b1fec5b0734fed Sens la morsure de mon trident !
+8fa5b7be6980e057 Venez m'aider, par ici !
+456d8abc900c1ed0 Rejetez-les à la mer !
+a4f089efcdc4fd0a Protégez vos maisons !
+bef17b1366d4b582 Hors d'ici, brigand !
+b2660114aec0bde2 Ralliement !
+26743a4072bf730d Rends-toi !
+a3209b26f0f1bfd7 Taillez-les en pièces !
+c34a7831c24c8d77 Couine, cochon ! Couine !
+d0dac482c85d8576 T'as plus rien !
+7a216d505f6df026 Par ici ! Y en a un qui file !
+536c0e691eb0e2d9 Celui-là est à moi !
+ab1c7f7b92fcf965 Cognez fort, cognez bas !
+0013cd2793156963 Couchez-les !
+70bde550ffe4e9a0 Si tu te débats, je planterai plus fort, voilà tout !
+f26e3a6e15aaf724 N'aie pas peur ! Pose cette arme !
+474f35a7febddcd1 Je vais te saigner !
+e7ae34458c2f24b1 Pourquoi font-ils ça ?
+e1d1fc0665812256 Que les Dieux nous aident !
+4c122e6587d03e95 Aidez-nous !
+d8672d599ecda3cf Dieux, ayez pitié !
+3cfc7350220a4c0b Pitié ! Épargne-nous !
+1228fbfd5325363a Sécurisez le village !
+80ec06be6d06f188 Allons-y, Nikandréos !
+3ff7c6388a0f355b Attends ! Je viens avec toi !
+13de177e4763c61a Mon décret est sans appel ! L'Humanité n'est plus !
+ac71aac73d6aa13c Jette tes armes, et je serai clément !
+d922aa455a878d10 Ta chute est ton propre ouvrage !
+817072dd8ad2d3f7 Il n'y a pas de honte à se rendre avec honneur !
+436d8b780862f44e Tu ajoutes une honte de plus à ton héritage souillé !
+
+# Lieux, objectifs, objets
+bca6111ae16a9449 Léthé
+1661e83cdd5af42d Achéron
+d95c9441243e5b5d Cocyte
+01d130ad3318b2a3 Phlégéthon
+e9e76ef509158546 Village de Dion
+61d21e1cda896b22 La Forge
+a4077c8b132b39d4 Navire des pillards
+5cf97f512190197e L'Académie
+f2c77e77244234a6 Maison d'Oiron
+8135877a1ea04560 Le Grenier
+8da623ec2d0cf8a1 Temple de Dion
+40abbf32014edb71 Les Portes de l'Olympe
+e75b1d036056baa2 Forêt d'Artémis
+a8375b08e3dc80ef Marais
+b1a6117a559b1593 Pavillon de chasse
+2f88f356af90bc3a Sanctuaire des Nymphes
+7084701d44fc0845 Antre de la sorcière
+4b47f9676070b214 Bosquet sacré d'Artémis
+0a0225e4010167ec L'Agora
+b5fd673956c2d780 Vignoble de Dionysos
+7a2a3492941a13b7 Appartements d'Aphrodite
+beec5c6827e52db6 Égouts
+099722e1bd86397b Maison
+e011a8928eb16ab3 Maison commune des réfugiés
+e84e4fa2d49f8d5b Maison abandonnée
+c58d61957bdfb19e Caserne
+628571758a1b1970 Armurerie
+ac29e2c0bd770674 Marché de l'Agora
+7aeed9cb12cbb9b5 Champs de Déméter
+0be763cf839d44d2 Enfers
+ecf2acf353f20315 Demeure d'Hadès
+b03e79ad2dbc4431 Palais d'Apollon
+5512c1a4b9dd6df9 Écuries des Quatre
+774f7f437593387c Voûte du Soir
+e2f3089f1d7002dd Banquet du Soleil
+67acc2858e067208 Quartiers des serviteurs
+2f2e51e4968e7bc1 Jardin de Lumière
+ce1dcf801905e7ce Corps de garde
+098953e1dbe3e15a Portique d'Apollon
+a9724aa0541b85da L'Acropole
+ed14bd4d05e9ecae Marché de l'Acropole
+bd28b17f4c6d5005 Forge d'Héphaïstos
+ddc27948cdaf6324 Bains
+9980b41b26d5f38a Maison de Kastor
+0d720b6b0661f8fc Agôn d'Arès
+7e5ed32b90c2d701 Arène de Diomède
+a8023c67757605a8 Arène de la Peur et de la Terreur
+b6dc85e6a10f1333 Arène des Aloades
+ff1a1ccf42ba441a Le Gouffre
+ba3a4edcb7173c71 Refuge d'Athéna
+2cf07e781c156152 Épreuve d'Adresse
+5f9f581817b7b30b Siège des Héros
+f39f25113b99c373 La Mer
+427b795d28c19eec Île
+bb837a893890bd12 Mine d'or
+acfd51fbc7eedd76 Sanctuaire des Tritons
+e1b16fd8d88fd6c8 Pilier des Séismes
+e58e853e61454c1e Port des Marées
+dffc5e9ce9f65d18 Grotte
+259db987b2bba5e7 Île aux Chevaux
+f7ece9a7c8481b5b Bateau
+92fe42f6c1311d09 Ruines de Dion
+19ca96609a16b5c9 Forteresse de Zeus
+047a8a42eda0344b Sanctuaire du Tonnerre
+12f98c8539acc743 Village
+0b31f1cec1d0da58 Portes de l'Olympe
+9ea46b78a8be8a3c Portes de l'Olympe
+ebc51c262e4aa05b Agora
+442fbd64d5fd4e84 Enfers
+301648985132870a Apollon
+fd85e8d8e6b9de41 Acropole
+98449a19fa9b046c Mer
+e32dbb1ea27a3fc3 Tous les objectifs sont accomplis
+3d51a37313727266 Délivrer les prisonniers
+efd925a1b55c1769 Trouver le forgeron
+de484ddfd16f206b Défendre le grenier
+a29b2e531c6b7643 Trouver l'apothicaire
+0dbbbffd220ff1dd Trouver le chasseur
+c95da8866d3e1a6b Vaincre le Tyran
+fbedad5c8f9fa189 Trouver la Lyre d'Apollon
+d645883eef83d0f1 Marché
+c1ea1549f3019a25 Trouver l'Arc d'Artémis
+81882891dcd12f01 Trouver la Gerbe de Déméter
+df3173cf378a813f Descendre aux Enfers
+5a6adc3e890c5d93 Chasser le Grand Loup
+20d1b413675049cc Vaincre la Chimère
+388ea2a605a06b2e Suivre la traînée d'acide pour trouver la Chimère
+e2b5afe6f06851fb Purifier le Sanctuaire
+d5e11dec16d838da Briser le vin des Satyres
+0a5baa6c7476feee Trouver les Nymphes
+fe6fbd521590671f S'évader du cachot
+11e71f7aae939efc Récupérer vos affaires
+a8a3b0b8bba679c4 Trouver Daphné
+203171ab936ecf54 Apporter de l'eau à Daphné
+4634a1bb94075283 Libérer les coursiers du Soleil
+6fce75b109a0228f Tuer les capitaines d'Apollon
+336293eea02e7f03 Capitaine d'Apollon
+1c5e970d24106bd8 Traverser le Léthé
+2468510ba10d506c Traverser l'Achéron
+687eeec7f834dc50 Traverser le Cocyte
+29b4ac37e5077a9c Traverser le Phlégéthon
+ec44e86e5c42fe97 Trouver Perséphone
+a22b5a05bf344c7c Retourner aux Portes de l'Olympe
+69fcc25ac8a01bc9 Rentrer au village de Dion
+44713aef5afd0de8 Atteindre le Temple
+ef3cb1b583c91abf Se rendre à l'Acropole
+a95d764799c26a2a Trouver le Cimier d'Arès
+eda08d5a00c92e33 Trouver le Trident de Poséidon
+82022b49471c4dd6 Trouver l'Égide d'Athéna
+ab6bfc0fb1f91d4d Vaincre Otos et Éphialtès
+de52007aaa1f14ef Vaincre Phobos et Deimos
+83dd47da701934ea Gravir le Gouffre
+1011dfbcb85ab2d0 Vaincre Diomède
+ee9e2260b171c775 Vaincre Arès
+7f7f90cc98f8b242 Trouver la clé du Labyrinthe
+9393016533795ca3 Vaincre Hipparque
+7c51df5c5911b38f Boussole
+be302c837ec0dc23 Détruire le Pilier des Séismes
+0be70febadaa552b Calmer les mers
+be9386726b8bf68c Trouver Héra
+e3698ce486872fbb Trouver Zeus
+1f10ca83092adab7 Vaincre Zeus
+2381002695236099 Redescendre du Mont Olympe
+d8f8a8004dd5e5c4 Les sentinelles sont désactivées
+7361a757efde9593 Les portes du palais s'ouvrent
+7e618c641fc3e800 Clé de la réserve du marchand
+a644a57b9cebbc31 Clé de la trappe
+b5933c6d8412d939 Sceau d'Hermès
+b6bbd3cebed85030 Sceau de l'Acropole
+e923f59b3924e6ef Clé de l'armurerie
+fd25614859c88db2 Clé du bureau de l'archiviste
+3a9dc38015e82d81 Clé du corps de garde
+d368f345c54bbaae Clé du cachot
+34758197dad778f0 Clé du cellier à nectar
+bc78ea975fd5ce06 Sceau du Banquet du Soleil
+9bb957584b793cf9 Clé d'Athéna
+7bdaacea55aa3a3e Clé de la cache des assassins
+865a9f52216a745b Fleur d'Artémis
+1c9e5321269118fe Clé de la cache des réfugiés
+b68d9364c655c1b9 Trophée sauvage
+660f0e922f027f64 Sigil du Nécromancien
+badeb188d8836778 Clé de la cache des pillards
+14c12c40042e5c79 Clé de la cabine de l'Euphemia
+f99ba04473f900c1 Clé du puits de mine
+68fef769691bf3f8 Clé de la forteresse
+3e6c3331d0083b28 Clé de la cale
+e3b1593679fe8433 Clé du haut du Temple
+04a4495ff56ffe99 5 flèches d'assassin
+56e49811bb6d9cf3 5 flèches de chasse
+3e69b772ec7cefc0 5 flèches de guerre
+95681755c904a5e0 5 flèches explosives
+67d420318bde936e 10 pierres
+24e3e292a400fa2a 10 billes incendiaires
+8ce9406880652993 5 crocs d'hydre
+8f452fe4dd64aeb4 5 javelots
+b22fc6131683306b 5 javelines olympiennes
+7fda5690161f87f5 Brassards de bronze
+54ca045970b26c24 Brassards composites
+e2dd59743caad878 Brassards lourds
+0c7a61b9ceeb242d Brassards héroïques
+21317f6e0a4ae7e2 Brassards de cuir
+725ad7997742f1b3 Brassards de lin
+1e91cce0abebb276 Casque de bronze
+103cf5f6acd2c821 Casque intégral
+3a804a1ebbf354d7 Casque renforcé
+613255552d256bce Casque héroïque
+aba383edba29e724 Casque de fer
+887347be11a8b742 Bonnet de cuir
+45746f0468e46128 Casque léger
+f113e30e1a1c400a Calotte
+218f8a3e1afc954e Jambières de bronze
+e4eb4cec4f26563b Jambières composites
+6caead7ab784f677 Jambières lourdes
+74e767661f510332 Jambières d'Héphaïstos
+ea6edbe2331edf86 Jambières héroïques
+75a6409509389875 Jambières de cuir
+d174871dd2632e3e Bandes de lin
+4dea264f915799b2 Bandes molletières
+9330774c97da11ee Heaume solaire
+602bd1683ebe79f1 Coiffe d'assassin
+1b59ac8d2adebd30 Couronne de stratège
+07517018122a547c Peau de loup
+d8ee86552ad480c1 Heaume des profondeurs
+9a2a18fc0a8ef98f Cuirasse de bronze
+67daa260fa88617b Chiton composite
+0351ce9adf5aa2ae Cuirasse renforcée
+312bde717a0ba771 Tunique de cuir
+d9c8496f311bcae9 Linothorax
+1203adfbf00216ea Cuirasse musclée
+2eb44e85f54fa325 Cuirasse de plaques
+f70272e155bed72f Cuirasse d'écailles
+1c9de65ea288d12b Bloc de pierre
+a14fd6f72d42a432 Rocher
+1788da8096f95af6 Sac de blé
+7127685d2d1b939f Pot de vin
+938ab4b2f4fb10d0 Eau
+2b01e50d26d48ac7 Sang
+3004aa19bf78a853 Minerai
+828b9b32575c43c8 Vase d'huile
+4126a083bf41ee68 Vin de Dionysos
+17316d75f58536ee Infusion de vivacité
+0c0b5abe51833e3b Nectar de mouche
+71c775b81e83f25b Nectar de guérison
+72c9940e91a05ae6 Ombres en flacon
+fc56c65e875f94bc Élixir de vigueur
+cf098143df94c5af Fiole de protection
+f8946f5b1c9351ba Goutte de lumière
+b8f841b49234961f Pomme
+1394cfd729f4d115 Casque blindé
+0fd671cf0ff579a3 Bande d'armure
+e4093443cfc11968 Cuirasse blindée
+d1a31784ee6f7d83 Poisson
+a2b41c2d0a1ff1d3 Crochet
+6d81f1aee4783e12 Viande
+a3bc587b96d00220 Nécessaire de réparation
+cd480f0253ee2e34 Vin
+669b18c6d2d9c95b Aucun
+a790eee12766cf0c Poings
+aba6e291f7280e38 Os humain
+3410de39ab964645 Rouage
+516a2fab9bddeef0 Jeton de commandement
+9b4fe23ae6164252 Croc de bête
+bc8166871f2b25e1 Plume d'oiseau
+a99ae517bc196caa Crin de cheval
+0f8e92389c390f46 Dictame de Crète
+fd0fb462fedb98cb Huile sacrificielle
+3aab3f928cd31c56 Lait de racine de moly
+e966c319c658d2b9 Flûte
+ac5e86bd5547cc6d Coupe
+280c8607b98ab836 Caducée
+1f5791c83385831a Plume d'Héra
+6b01f1d8801bcae0 Cor
+2f5206b509148ddd Luth
+c9d816b4d04d2f4b Lyre
+23c6a43ef3252e68 Doru d'hoplite
+eea199ad45e6f551 Bâton
+2333d7e3e52b61c1 Torche
+e260246fa6b998e5 Clé de l'armurerie du capitaine
+522523ca8ef03390 Clé du Labyrinthe d'Athéna
+0c49a139e1879c84 Sceau d'Hermès
+fa74af88b4b366b8 Billet des bains
+c440b175ff8d24d8 Billet du réfugié
+f17214aa185f5f51 Billet d'Hermès
+8441c6ea5a7d2454 Liste des assassins
+53e75a043d176757 Billet du chasseur
+4d6449a2b915f4bb Journal de bord de l'Euphemia
+6a5bbe7041a27194 Billet de la trahison
+346cb4845a929f6a Clé de la cache de la forêt
+3668f19d1adc44ec Pièce
+a32a8ece03182c6d Coffret de pièces
+d9138559a0527b7c Gobelet
+9fc14b25fba1c8df Urne d'or
+9855ab59d2936fdc Coffret à bijoux
+0a667619d8916266 Fourrure
+6e545260ea5e6b54 Statuette
+04f52f13e901fc7a Piétinement
+9c4238dbb4498b15 Souffle de feu
+6f0126968be712be Crachat
+6909d7229f88acea Hache de géant
+bb1fdfc34118d3b6 Massue de géant
+caa6172bef74e234 Rocher
+40b67ef6ec372c4f Lance de géant
+b748d4e1791c321a Trident de géant
+c1b7148b0b2c651c Étreinte d'ombre
+c3a4d3774733a9a0 Dégâts
+376b978acd5bb863 Vol
+ef68199bfa8f5eb4 Rempart d'Ajax
+409b486a65495154 Bouclier aspis
+868541ccfa35fbfb Aspis
+02d55a36dac0cd0e Bouclier hoplon
+3193a4151d17551e Bouclier pelta
+3aaa86a5ba218d8c Bouclier-miroir
+c716eda53135df94 Bouclier à dague
+9933a0bba8b907b9 Bouclier d'épines
+9d1844bd50b1ec12 Disque solaire
+987ac119fac8d621 Soleil
+aacdcf4e3923dda1 Carte de l'Olympe
+2e4bc9a44fc0c247 Machine d'Apollon
+380dac2710b593e9 Guerrier
+c74b080737008426 Champion
+cba8e781c827ccb0 Olympien
+5ac40703b95eada7 Graines de Perséphone
+4c0d2d821b4dfd43 Lyre d'Apollon
+0e8bdc30ba1ab2db Ceinture d'Aphrodite
+770c44352edad2f8 Cimier d'Arès
+c3551ac7f59650c7 Arc d'Artémis
+93593a50b867198c Égide d'Athéna
+3484779260fe7483 Gerbe de Déméter
+14dc244f607cb731 Canthare de Dionysos
+fdb649e2877ff4ed Outils d'Héphaïstos
+65a4c065d566546f Plume d'Héra
+16003774dbc4f6ff Caducée d'Hermès
+04ddd83936bc5d15 Trident de Poséidon
+82f5bd8b174fa644 Foudre de Zeus
+a4094484c0bc17e6 Disque de mort
+222061f8e72eccde Autel de Zéphyr
+3e24259d1ef97e28 Argile
+78c6443566c68bc6 Autel du Défi
+e57c750b34cbe333 Fontaine d'Asclépios
+585586758d32f87f Autel de la Lune
+e69dfb975ab1f5df L'Océanide
+1230a2e571a1f76e Hache niveau 1
+1230a1e571a1f5bb Hache niveau 2
+1230a0e571a1f408 Hache niveau 3
+1230a7e571a1ffed Hache niveau 4
+8224db33cc93a223 Lames niveau 1
+8224dc33cc93a3d6 Lames niveau 2
+8224dd33cc93a589 Lames niveau 3
+8224de33cc93a73c Lames niveau 4
+75a138c9507b51de Arc niveau 1
+75a137c9507b502b Arc niveau 2
+75a136c9507b4e78 Arc niveau 3
+75a13dc9507b5a5d Arc niveau 4
+ebe2d8fb5d1b189c Massue niveau 1
+ebe2dbfb5d1b1db5 Massue niveau 2
+ebe2dafb5d1b1c02 Massue niveau 3
+ebe2d5fb5d1b1383 Massue niveau 4
+035bee60b236443b Lance niveau 1
+035bef60b23645ee Lance niveau 2
+035bf060b23647a1 Lance niveau 3
+035bf160b2364954 Lance niveau 4
+a4568ac8be38f828 Hachette
+72678da3c7a2685a Couteau
+7ea0464beb30ed1b Couteaux
+6f997f5b8c5dfbad Feu grégeois
+21e9638fb26e2a5c Jarre explosive
+a90063f5f577535c Flèche de guerre
+6b2fedc1891a9da6 Flèche
+0690e310519b43b6 Chausse-trape
+9cf0659282732089 Masse de bronze
+71dea36b9ca5b769 Massue de fer
+a720370315b195cc Gourdin
+0335fc736050eca5 Doru
+38efd74d007e0f28 Fourche
+3277841413c8d8a1 Javeline olympienne
+f77a303a99445874 Javelot
+992a24aab6ee8a7d Kopis
+2962d938740c1a86 Labrys
+85f58e5612bff178 Mine
+cd41198a7cf2ed62 Dague d'assassin
+b765fe84b3b60a67 Flèche d'assassin
+929dd63ed765ab90 Flèche explosive
+fba5303929e07a43 Croc d'hydre
+4a600ee826ddaa5a Lame ardente
+61af87fc301ba6de Marteau de forge
+23020c0650fe6997 Disque du retour
+ec1e103a927e9442 Trait d'Éros
+b1efe92e33e6e825 Billes incendiaires
+116fea317b0dc0a3 Pique des Kères
+463206a737fadc5a Mante sanguinaire
+3521b7556f265839 Épée de Midas
+b735f2266eb60726 Marteau de l'Ébranleur
+2b481a50a84b7904 Brise-bouclier
+77d16df18ef3e25d Poudre d'os
+efa4422cc60cdac0 Poudre de faucon
+b95d91b39354855f Poudre de loup
+83817d946663d1d4 Sagaris de champion
+a2790d5cf2dc3389 Sagaris
+9335b38e31fcab48 Sarisse
+e48f632c646a6e4a Sentinelle
+04f23c13e8ffdcba Pierre
+00c1e32282dd0f3a Piège à mâchoires
+3950a258231d05ec Étincelle de foudre
+322356b984a8fa0a Foudre
+3f63fd1dfb166a5b Trident
+9be44252f5a425c2 Xiphos héroïque
+3d1acb32b045043c Xiphos
+1cf19eca47918d27 Lance de Diomède
+b930022126bd0ca8 Lance de Zeus
+dddbd206dded5a75 Agione l'apothicaire
+c706d1c1fa165b4d Amazone
+e855d0ea871f38eb Aphrodite
+1486479cb0f48ed5 Apothicaire
+2066ab65e0fb1342 Archer
+06fd418b5551773a Arès
+266a10c73c76ad1c Aristée
+ba9f08fdebc13e87 Marchand d'armures
+136782cb893a0eb8 Artémis
+ae8c6d8888cefeb5 Asclépiade
+e2a54c4261f312e6 Athéna
+8bc5b8f3c59b6109 Vengeur
+e4276bc06865a469 Gros poisson
+d5c6b3b4d2ed51dc Bion le chasseur
+b3388f341e1e2e28 Oiseau de paradis
+7dc5ea6cf38e24e4 Marchand du marché noir
+7d4d8221de27265e Garde du corps
+dbe130457aa9221e Sentinelle archère
+976092fd105dd4b8 Brontès
+a4fd37b319b0d729 Capitaine Tarkis
+2b1d8e0172218d16 Capitaine de la garde
+832c9523619384a7 Capitaine de la Lumière
+83101ca759202021 Captif
+6c150e6cccce79aa Chimère
+3cd8f67e784ec7d8 Chrysos
+5f4d9d3b20046f91 Chthonien
+94244ab4c187095e Cyclope
+43f3b5cad28b8b1f Daphné
+f837c2dc4fcd9cd2 Divinité
+6b96f3602bdac8c3 Déméter
+288ebaeed37b417d Sentinelle du Destructeur
+5d2657f643078bdb Diomède
+f68bd075eb8022eb Dionysos
+465d541a1c8d709b Grand Loup
+e0b75b19922bd249 Chien
+47c9804aa365b824 Dolos le gamin
+91a6432f593965ab Dryade
+9c34061e14b98666 Éphialtès
+dca2616c712c3478 Éros
+956bfa2a86b38c52 Fermier
+0cdd8b1d1a958684 Pêcheur
+bd0d723f77af35aa Garde de la forteresse
+201e9333959f1fa2 Gladiateur
+ad6c626552208da2 Capitaine des gardes
+a9d9a45d6a31c528 Officier de la garde
+bd7b9fe094e878b7 Hélios
+53b7cb822b261887 Héphaïstos
+34dc06d860d2d2d7 Héra
+611f32b6eaad4174 Héraclès
+d09760d29a7e37dc Hipparque
+2236e0e0cc18e01c Hoplite
+b20fd9b6a69bbfbf Chasseur
+c08b085db52a8de1 Cerf d'ivoire
+331a28b22e66c4b2 Âme perdue
+263d9e737a8b4184 Maraudeur
+9bd2d14ee07d4c46 Milicien
+c68380a1c8132e73 Divinité mineure
+97e0dedae4493d94 Musicien
+6481071fb51a37ff Nymphe
+187fce65e9f39904 Océanide
+ca9d0b8565de1e7f Oiron le chasseur
+cc6ec64ed2ea1e41 Ophion le Tyran
+ff0bd7c050078546 Otos
+bc620e3b31c2e260 Paria
+8aa7f53599dd2d06 Pactole
+6c348eca7673ade0 Garde du palais
+5bfecfdb77cbd1e2 Peltaste
+3a1fd25a69e755ec Perséphone
+91c594bd1f6e3b34 Poséidon
+adb90a2ec8367a7a Prêtre
+198f5f6206337d81 Prisonnier
+a451f2d5e21f2346 Pyrius le forgeron
+46fc5c3e0eb1ee0a Pillard
+a1988c7eb8bb5019 Divinité réfugiée
+f519ddcfd89bd510 Sentinelle à répétition
+1d7328b9bb4f67a7 Cavalier
+32bfd373d752d788 Satyre
+e0734d53d1e250bd Sentinelle
+361cf7505dac19b2 Serviteur
+2da579afaca0f60a Ombre
+58c5d97d5f96e6e0 Ombre d'Ophion
+73c6ad85b7235b4e Squelette
+2f38fdcd582051c0 Esclave
+f4f6fb3fd3595b86 Maître d'esclaves
+ee6e4d0da4b91e71 Coursier solaire
+fcf4badd31aaa761 Le Lièvre d'or
+98662f68f14778b0 Thétis
+ce6e38d8e456cf43 Voleur
+ead0f76100967843 Villageois
+32f0310ea8b6f03c Garde
+80102d6049b133ff Marchand d'armes
+44e6f76ee8423bb0 Maître d'armes
+7b8f3af5076c6f60 Sorcière
+0accf87e8f357499 Village de Dion
+0accf77e8f3572e6 Village de Dion
+8d16ae3e61c2ee4a Village de Dion
+be5f443aa2c3ec90 Village de Dion
+0da4d3d08c5e5e24 Ruines
+58598f7d5e531ffc Flèches d'assassin
+854fb430e2282ab9 Clés du Labyrinthe d'Athéna
+3d0ed4dbf83a30ef Flèches
+b88b775250c8d3e3 Dagues d'assassin
+26843ca45da0f90b Pièges à mâchoires
+feff8b14f7d25e13 Crocs de bête
+7b06c999f650d716 Plumes d'oiseau
+87deefc801c312b9 Flèches explosives
+0dbe5c2c3131addd Jarres explosives
+6031e741dc2695b1 Mines
+8cbfff75e869542a Poudres d'os
+c37599baaad427bf Chausse-trapes
+355d8399da1c4899 Jetons de commandement
+b5a9c486ed15cf43 Traits d'Éros
+f690daddfd0797e1 Vins de Dionysos
+a851ab3174f4d70f Dictames de Crète
+c5a8ce0ca9826fa2 Dorus
+fa8979648202d458 Nectars de mouche
+8531f31d9a7ed531 Clés de la forteresse
+ffcf468f83b2fa3a Feux grégeois
+78062e1b3ace02a1 Hachettes
+40f7251487d79e29 Poudres de faucon
+68b9ec5a396fb7b5 Sceaux d'Hermès
+efb731f7282d57e1 Dorus d'hoplite
+4ba020549f33f4bb Crins de cheval
+d4a14906f9104971 Os humains
+7a2b2122286f9f90 Crocs d'hydre
+c8f7fa926f2193e5 Javelots
+97fd8088344792e0 Crochets
+0eefd1fe90594dc2 Rouages
+84192b054ab8d2df Laits de racine de moly
+d9df2fdbda3479f8 Nectars de guérison
+89ee401d9e486cd6 Javelines olympiennes
+090cad014373f309 Nécessaires de réparation
+dd483c370f2480a8 Huiles sacrificielles
+ca13bd6ea0d94adb Sentinelles
+41918f82315cca22 Billes incendiaires
+6778ded4eac4298b Pierres
+cd5141f1a71661f8 Tridents
+88533e3d03b84a3e Trophées sauvages
+a2fd09f019c258dd Flèches de guerre
+4e83c023589e49c4 Poudres de loup
+
+# Descriptions
+bd227b28607499c5 Un paquet de 10 flèches d'assassin : des flèches à lame qui font taire ceux qui ne voient rien venir.
+5dac9474003a897d Un faisceau de 5 flèches de chasse : de simples flèches de bois, parfaites pour abattre le gros gibier.
+dc1a54f7d4c80d15 Un faisceau de 5 flèches de guerre. Des flèches à pointe de fer, finement ouvragées, prêtes pour la bataille.
+143de70143c1496d Un faisceau de 5 flèches explosives, garnies de petits sachets de poudre, aux effets spectaculaires.
+0c6c9bcad021130e De simples cailloux font des munitions de fronde bon marché, mais efficaces.
+2879e0c1fe5afaf2 Chargées de poudres alchimiques dans une petite coque d'argile, ces balles de fronde s'embrasent violemment à l'impact.
+712d85b66867a1c2 Un paquet de 5 crocs d'hydre. Leur pointe taillée dans un os d'hydre, chose rare, fait que ces flèches se divisent en trois une fois tirées.
+7bded05723410e7f Un faisceau de 5 javelots. Ces courtes lances de jet permettent de combattre à distance sans renoncer à la protection d'un bouclier.
+dfc11f774da58172 Un faisceau de 5 javelines olympiennes. De forme et d'équilibre parfaits, ces œuvres de maître volent loin et percent profond.
+e2ed92a54a238c37 Ce sirop à l'odeur sucrée aiguise les réflexes de qui le boit, et le rend vif comme le mercure. -Attaques 25 % plus rapides. -Attaquer ne ralentit plus. -Élan plus rapide à la course.
+b0a160b6a57896f9 Une fois distillé par magie, ce liquide laiteux apaise la douleur et referme les blessures graves.
+d21f89eaccb43d99 La Brume de Mort de la déesse Achlys, mise en flacon. Inhaler ses vapeurs permet de se fondre dans l'obscurité, invisible à la plupart des yeux. -Rend invisible aux ennemis communs qui ne se doutent de rien.
+a351d16538e1c38e D'un goût absolument infect, cette liqueur brûlante donne à qui la boit force et sauvagerie. -Dégâts augmentés de 200 %. -Ni renversé, ni interrompu dans ses attaques.
+146ad08b566fdbf0 Avec la consistance et le goût du métal liquide, cet élixir puissant change un bref instant la peau en fer. -Invulnérabilité temporaire.
+9a70ed3b4d91b605 Un unique rayon de soleil, capturé dans un récipient enchanté. Une fois libéré, il chasse les ténèbres mieux que la plus vive des torches. -Donne un halo de lumière.
+6c97769ce28eeaf9 Rend 5 points de santé
+4e0239e2d00275a1 Rend 25 points d'armure
+3111989209036d9d Rend 10 points d'armure
+7ef8826306f448a2 Rend 75 points d'armure
+10aacce64a358533 Ce petit outil de métal vient à bout des serrures simples.
+88928df243d60849 De petits outils pour le métal et le cuir, qui réparent l'armure usée par les combats.
+9c56a4c0c2fc0efc Rend 10 % de la santé
+3406ebe4bdc27ce6 Vos mains nues.
+59483ec5914f15c2 Cet os fendu et terni semble avoir passé bien des années dans la tombe.
+a5cad8bb7905e0ed Ce lourd engrenage de laiton vibre d'une intention magique.
+604e85f65535b70e Un symbole d'autorité.
+587a11e49af43d40 Une dent particulièrement acérée et cruelle, tirée de la gueule d'un redoutable prédateur.
+93a42c293d80b9f6 Une plume d'oiseau sans défaut, parfaite de couleur et de forme.
+3aec7ff4480ada4b Du crin rêche, pris à la queue.
+8d3e18df70124f93 Une petite herbe discrète, aux vertus réparatrices, très employée dans les potions de soin et de métamorphose.
+8dba35af0db46317 Un flacon d'huile riche et volatile, souvent employée dans les rites et les recettes d'alchimie.
+a77154976644ad13 Une fiole de sève magique tirée de la légendaire plante Moly, ingrédient essentiel de bien des élixirs.
+0798d576ccbbed9c Jouer une mélodie
+d0f6b4bfe8cd267b Emblème des messagers et des hérauts, ce bâton ailé donne à son porteur une mobilité sans égale.
+023bd7ca01c74744 Ouvre toutes les portes de l'Olympe, sans crochet.
+71d5f7f63aef6fd9 Sonner l'alarme !
+5c372b538bc6a9b6 Éclaire votre chemin dans les lieux obscurs
+415ff275fc0dc9e9 « Porte ce sceau, et les portes de l'Acropole de l'Olympe s'ouvriront devant toi. Gravis les hauteurs de la Montagne ! Venge ton peuple ! Venge ta Reine ! »
+73e1431e60ba3746 « Vous êtes cordialement invité au Banquet du Soleil, réunion choisie des plus beaux esprits de l'Olympe, donnée par le seigneur Apollon le Radieux. »
+2e0ed0da2cea76e9 « J'ai payé cette panoplie un bon prix, et je mourrai avant de voir les sales pattes d'un autre dessus. Astique-la bien, puis enferme-la à l'armurerie. »
+a775a4cf10ea3cb7 « Merci, nous voilà libres de regagner les forêts de notre Dame ! Présente cette fleur au Sanctuaire des Nymphes, et tu seras béni ! »
+eb8823d32ee152df « À qui doit cacher ses basses besognes : tout ce qu'il vous faut se trouve au fond d'un marais. »
+e4995438e5a20684 « Voici la clé du cellier à nectar d'Apollon, par les quartiers de ses serviteurs. Il attend une livraison la semaine prochaine, mais nous avons ajouté un peu d'« épices » à la marchandise. Nous verrons combien de moutons il lui reste quand ils auront fini de chanter dans la boue. »
+451eced222375071 « Alors Zeus trancha, sur les mains des Hécatonchires, trois fois dix fois cent phalanges. De ces os, il façonna une légion de sentinelles loyales pour veiller sur l'Olympe, et garantir la paix en ces temps troublés. »
+25706424f01da90e « Bravo à vous tous. Vous avez gagné ma faveur pour l'âge qui vient. Hermès a été dépouillé de ses pouvoirs et enchaîné au Tartare, comme il sied à un tel traître. Ses emblèmes resteront scellés jusqu'à ce que je lui choisisse un successeur. Chacun de vous peut prétendre à cette charge. »
+849895d1b64106df « Il y a chaque jour plus de ces réfugiés puants ! Des dieux de ruisseau ! Des Satyres ivres et lubriques ! Chaque stupide caillou, chaque brindille a son petit dieu, on dirait, et ils s'entassent tous sur l'Olympe ! Cette racaille envahira bientôt l'Acropole aussi. J'ai caché ma marchandise sous le Marché, avant que des doigts voleurs ne la trouvent à découvert. »
+c66f39357a31314f « Maître Héphaïstos, j'ai découvert un riche filon dans l'une des îles du Sud. Je l'ai fermé à clé, il devrait être à l'abri des pirates pour le moment. J'y enverrais des mineurs tout de suite : avec Poséidon en fureur, nul ne sait combien de temps l'île restera au-dessus des flots. »
+91d93db2ab85b54e « Après des années de divination aveugle, à sonder le voile d'encre du Tartare, j'ai enfin découvert qui est le Nécromancien ! Gwillim ! Mais hélas, il est mort à présent, Zeus soit maudit, et je doute que ses propres pouvoirs, si grands soient-ils, puissent ramener son ombre des Enfers. »
+76dd4e42892d2d2e « Ma très chère Kleio, la seule chose qui semble calmer mon angoisse, ces temps-ci, c'est un bon bain aux thermes. Tous ces soucis à propos des mortels, et maintenant ce fou en liberté, semblent s'y dissoudre, au moins un moment. Viens donc m'y rejoindre tout à l'heure, veux-tu ? »
+a60c3777b7bcdbac « Ma douce Kleio, mes excuses les plus sincères. J'ai dû partir avant que nous ayons pu nous voir. J'ai laissé chez toi des parfums et des nectars en cadeau, j'espère qu'ils te plairont. »
+5fbc749787b70d3c « Les gardes allaient confisquer tous mes biens en m'envoyant dans cette maison commune. Par chance, Dolos les a cachés pour moi en lieu sûr. Il se terre dans les égouts, le temps que nous trouvions comment les déplacer. »
+2d1b035de059bcec « Maître Hermès, Messager de l'Olympe, est indisposé pour une durée indéfinie. Veuillez retenir tout courrier au départ jusqu'à nouvel ordre. Questions et réclamations sont à adresser à l'épistate Kastor, de l'Acropole de l'Olympe. »
+7fcdaa5f8f1378e5 « Il devient gênant. Hermès a de la sympathie pour les humains, et je ne peux plus lui confier une charge si importante. Réunis les gens de ta liste, Kastor, et vous serez bien récompensés, toi et tes hommes. » 1- Aristée, de l'Acropole 2- Mylas, serviteur d'Héphaïstos 3- Chrysos, de l'Agora 4- Acmon, guerrier de Poséidon 5- Pactole, vassal de Poséidon
+382b29ef53a02798 « Trois créatures de légende échappent encore à mes flèches. Le Lièvre d'or, l'Oiseau de paradis et le Cerf d'ivoire. Artémis comble de ses bienfaits ceux qui ont le talent de les prendre. »
+b6b662d6ad4ecd36 -Départ, cargaison à bord. -Forte présence de pillards au sud du port. Lourdes pertes. -Mer calme. -Encore des pillards. Pluie fine. Moral bas. -Au sud de l'Île aux Chevaux. Le second, Kimon, a laissé tomber la clé de la cabine par-dessus bord. Fouetté sévèrement. -Mer agitée. Pluie fine. -Grosse mer. Forte pluie. -Au sud de l'Île du Temple. Grosse mer. Orages. Rochers. -Poséidon, aie pitié.
+824f9cf49f22b9e7 « Il monte, et il faut l'arrêter ! La stabilité du cosmos en dépend ! Faites-vous passer pour un allié de sa cause, donnez-lui cette clé, et nous refermerons le piège. Cela fait, retrouvez-nous sous l'escalier de la Porte de l'Olympe pour votre paiement. »
+457a34865efc518d « On murmure que l'« Euphemia » a sombré corps et biens, il y a quelques jours à peine. Elle était chargée de trésors d'Athènes. Des riches qui voulaient fuir le jugement des Dieux, j'imagine. J'ai mis la main sur son journal de bord, et je l'ai caché dans la grotte d'une île, au nord-est. »
+8eae247c5e4f8140 « Dolos, les gardes se doutent de quelque chose. Déplace la marchandise à la vieille pomperie de la forêt. Veille à ce que notre petit ami soit content. Vous aurez tous deux une belle part quand tout sera réglé. »
+fa96c30faa1e8721 « Chipée au comptable du marché pendant qu'il comptait ses pommes. Il y a une fortune là-haut, mais il me faudra d'abord trouver comment passer les gardes. »
+b3f340f184a153e9 « Mais où allons-nous ? Il n'est aucun lieu en ce monde où fuir la colère de Zeus. Et à quoi bon l'or, dans cette vie ? Il ne fera que nous entraîner au fond des mers. »
+d601a76f35619b24 « Un ennemi de Zeus est mon allié. J'ai caché des vivres à l'ouest du marché, sous une statue de chèvre. J'espère qu'ils t'aideront à renverser le tyran, Nikandréos. »
+081233947f5c55ec Clé de la cale d'un navire de pillards.
+40de634961bd68a0 Clé des étages supérieurs du Temple.
+990e944ea0758ffa « Bravo, chasseur ! Présente ta victoire sur les hauteurs sauvages, que tous contemplent ta grandeur ! »
+8258a261d2ed609a Du nom de l'indomptable fils de Télamon, cet immense bouclier-tour protège et inspire tous ceux qui s'abritent derrière lui.
+c09e22841c4e0b3f Grand bouclier. Résistance 50.
+075f09e0a3224e11 Rempart emblématique du Guerrier, ce lourd bouclier plaqué de bronze offre une défense impénétrable.
+56d9284c6d7aed74 Ce solide bouclier de bois protège bien, des coups ennemis comme des projectiles.
+8e00890ae39db513 Ce petit bouclier d'osier protège peu, mais sa légèreté plaît aux tirailleurs.
+549e43b776de898c Poli comme un miroir et enchanté par la sagesse d'Athéna, ce bouclier renvoie tous les traits qui frappent sa surface lisse. -Renvoie les projectiles.
+5bc52c6f968e7c46 Un bouclier finement ouvragé, muni d'une dague, pour de redoutables coups de bouclier.
+1b0ccd0681499e2c Fait d'épaisses ronces, ce bouclier hérissé entaille quiconque ose le frapper. -Renvoie les dégâts au corps à corps.
+264bc324afccfd62 Béni par Hélios, ce bouclier éclatant répand la chaleur du soleil. -Donne un halo de lumière.
+bf843ebad02cf757 Les graines du printemps, longtemps endormies sous la terre, ont besoin de la main d'une mère pour apporter prospérité et croissance.
+3c5051982bd8d1c4 Offerte à Apollon par Hermès enfant, qui la tailla dans une carapace de tortue, voici la première Lyre. Sa musique éthérée commande à la lumière du Soleil lui-même. -Répand toujours une douce lueur, même dans le noir complet.
+b247a4b695d41195 Tissée de tresses soyeuses, cette ceinture élégante porte le pouvoir de l'amour et du désir. Nul n'y résiste, une fois percé des traits d'Éros. -Permet d'user des Traits d'Éros pour charmer les ennemis.
+7762053f44f0af84 Témoin de batailles et de carnages sans nombre, ce casque sinistre porte le pouvoir de la guerre sauvage. Les ennemis tombent comme des agneaux devant sa face brutale. -Attaquer avec toute son endurance inflige 25 % de dégâts en plus.
+d5190d1c517e6a42 Fait de corne sans défaut et de tendon doré, cet arc divin détient le pouvoir de la nature sauvage, et ses flèches percent sans effort le cœur du gibier imprudent. -Tir plus rapide avec tous les arcs.
+3a6b7d8952339f4c Orné de la tête de la Gorgone Méduse, ce manteau protecteur porte le pouvoir de la ruse et de la stratégie. Qui le porte est gardé du mal. -Les boucliers se réparent après le combat.
+1b4f173c599d98ef Semée, mûrie et moissonnée par la Déesse des Récoltes, cette gerbe dorée de grain abondant porte le pouvoir du renouveau et de la croissance. -La nourriture rend 50 % de santé en plus.
+726cfca7e6b3e291 Cette humble coupe de terre porte le pouvoir du vin et de la liberté. Joie et ivresse partagée coulent de son bord comme d'une source. -Les potions durent 25 % plus longtemps.
+a64a8c7d754f0251 Ces lourds outils d'adamant portent le pouvoir de l'artisanat et de l'industrie. Avec eux, le moindre débris devient un chef-d'œuvre éclatant. -Les pièces d'armure rendent 50 % d'armure en plus.
+8d613fbf83711510 Cette broche immaculée, en plume de paon, porte les pouvoirs du matriarcat et du mariage, mais cache aussi de sombres secrets de tromperie et de jalousie. Les encensoirs sacrés qui jalonnent le chemin de la Forteresse de Zeus peuvent être allumés. -Toute porte fermée s'ouvre sans crochet.
+cf040631d20ee7b5 Ce bâton des hérauts, enlacé de deux serpents et surmonté d'ailes divines, porte le pouvoir de la vitesse et de la parole. -Permet d'user du Caducée
+0984ed89a4f011e6 Forgée dans les gouffres volcaniques, loin sous les vagues, cette imposante pointe à trois dents porte les redoutables pouvoirs de la mer. Des vents de tempête accompagnent son porteur et lui donnent de brusques élans. -Permet de faire une roulade en l'air.
+66be9f1cd29a06d8 Forgée dans les temps anciens par les puissants Cyclopes, cette arme flamboyante porte le pouvoir des tempêtes et de l'autorité absolue. C'est le jugement dernier de Zeus. -Permet d'user de la Foudre.
+dda7d232e7690c9f Zéphyr, Dieu du Vent d'Ouest, peut être appelé pour porter les divinités de l'Olympe d'un lieu à un autre.
+abe34b4e98bff0cb - Vitesse d'attaque et dégâts augmentés de 10 %.
+3dcd3916d3fa8098 - Vitesse d'attaque et dégâts augmentés de 15 %.
+20add25bcaaa2608 - Vitesse d'attaque et dégâts augmentés de 20 %.
+59a98599161f2a7b - Vitesse d'attaque et dégâts augmentés de 25 %.
+98f17fecc0520e79 Une petite hache à main, bien équilibrée pour le lancer.
+8b3f88cd6b4614ea Une lame commune mais tranchante, facile à cacher, pour les combats vifs et sans règles.
+652257c5ce100664 Simple mais volatile, cette bombe asperge d'un feu tenace quiconque a le malheur d'être à côté.
+3e4e0f8b0a37916c Une bombe puissante, faite de réactifs soigneusement préparés, tassés dans une petite urne d'argile et allumés par une mèche.
+5549aba819bffe6a Des flèches à pointe de fer, finement ouvragées, prêtes pour la bataille.
+e6f53b488acd4716 De simples flèches de bois, bonnes pour le gros gibier.
+1485f66595ce8fb9 Des pointes de fer qui ralentissent les poursuivants.
+4d3e0e0b94258afb Bien qu'orné, ce lourd sceptre d'airain peut écraser un mur de boucliers. -Inflige 50 % de dégâts en plus aux boucliers.
+f6aa4a5cc846e924 Une matraque utilitaire mais efficace, que les gardes apprécient. -Inflige 50 % de dégâts en plus aux boucliers.
+628a5a024cfa5cd2 Un gourdin improvisé, taillé dans une grosse branche. -Inflige 50 % de dégâts en plus aux boucliers.
+4077691ac37c1640 Une lance de combat de qualité supérieure, à la hampe solide et à la pointe acérée.
+3363eac2801dee9e La lance du soldat, bonne à tout : elle pique, tranche et se lance avec autant d'efficacité.
+8f9f958917bdc134 Fait pour lancer le foin, cet outil de ferme est une arme commode pour la milice.
+26c12870066638e4 De forme et d'équilibre parfaits, ces traits de maître volent loin et percent profond.
+0ac3777c95492d4e Ces courtes lances de jet permettent de combattre à distance sans renoncer à la protection d'un bouclier.
+95a7ea84bbb10665 Une épée à la courbe cruelle, idéale pour trancher membres et têtes. -Les ennemis saignent davantage.
+295e75cf348b5bf7 Une hache de cérémonie à double tranchant, finement gravée.
+cb830d67eaafd8a4 Lourdement chargé de poudre et déclenché par des fils à engrenages, ce piège dévastateur peut anéantir des phalanges entières. -Enflamme les ennemis.
+85a03bd385aa7c39 Fin comme une aiguille, ce couteau fait taire ceux qui ne voient rien venir. -Inflige 800 % de dégâts dans le dos.
+b59557f4f1a82331 Ces flèches à lame font taire ceux qui ne voient rien venir. -Inflige 800 % de dégâts dans le dos d'un ennemi.
+67490501c460a882 Ces flèches ingénieuses portent de petits sachets de poudre, aux effets spectaculaires.
+f28b8cb95a1366d9 Leur pointe taillée dans un os d'hydre, chose rare, fait que ces flèches se divisent en trois une fois tirées.
+f3a4c586bf969195 Une flamme enchantée, intense, lèche le fil de cette épée rougeoyante. -Enflamme les ennemis.
+a221ceddf9ec77c3 Forgé par Héphaïstos lui-même, cet outil magique change tout en armure étincelante. -Les ennemis tués laissent des pièces d'armure.
+e552942091c0b3aa Touché jadis par Hermès, ce simple disque de sport est enchanté et revient à son maître une fois lancé.
+7cf1a0bf26783d04 Bénies par Aphrodite, ces flèches délicates percent le cœur et troublent l'esprit d'affection. -Les ennemis communs deviennent des compagnons loyaux.
+afe31b43a3888787 Chargées de poudres alchimiques dans une petite coque d'argile, ces balles de fronde s'embrasent violemment à l'impact. -Enflamme les ennemis
+8663176fdfaaf0c6 Suspendue entre les mondes, cette lance hantée passe à travers la chair des vivants. -Perce plusieurs cibles.
+c2ce3d922d7dcd5e Cette lame cruelle boit le sang de ses ennemis, et en tire de la force pour son porteur. -Chaque coup rend 10 points de santé.
+aa3090d26111b57e Portée par le roi maudit de l'or, cette lame scintillante change en fortune tout ce qu'elle frappe. -Les ennemis tués laissent des pièces d'or.
+7fd4fbdc34d30460 Empreint de la force de Poséidon, ce modeste maillet de pierre a le pouvoir d'ébranler les montagnes.
+fd5d91eb271f0662 Dotée de la force d'Héraclès, cette massue cerclée de fer brise les boucliers d'un seul coup. -Détruit les boucliers.
+45eceda23a35182e Os humains en poudre, fragments de dents de serpent et terre de cimetière forment un sort nécromantique interdit, qui relève les guerriers morts depuis longtemps.
+8a7a01d36a80a13d Plumes rayées, coquilles d'œuf pilées et millet brûlé appellent deux rapaces spectraux, qui chassent pour leur maître.
+c583bb44633610a5 Des dents de chien creuses, emplies du sang fermenté d'un cerf, appellent un loup fidèle.
+8f965911a505993c Faite et maniée par les farouches Amazones, cette hache brutale est mortelle et efficace.
+7cc0b52601443d6c Une hache lourde et puissante, capable de fendre un homme en deux.
+92bef0d99b96a6bf Un peu encombrante, cette longue pique d'infanterie a une portée sans pareille.
+57959068becc0096 Conçu par Héphaïstos, cet automate à engrenages tire des flèches sur quiconque s'approche.
+0b008c753e0c4eb4 L'arme de base du tirailleur : une simple lanière de cuir, qui lance des pierres à une vitesse mortelle.
+de9154f417c5d044 Ce piège de fer se referme quand on marche dessus, blesse et ralentit sa malheureuse victime.
+c865bbc50a87c02c Symbole suprême de l'Olympe et arme favorite de Zeus, cette foudre puissante terrasse quiconque s'attire la colère des Dieux.
+63f871b1b56e2ab7 Cette lance de pêche à trois pointes, si répandue, est devenue le symbole de Poséidon et des siens. -Glisse dans l'eau une fois lancée.
+31e3f8f462176c09 Une épée de guerre au fil aiguisé, digne seulement d'un Héros de Grèce.
+a19a84a2af0944bd La fidèle arme de côté de tout guerrier : cette épée courte devrait toujours être à portée de main.
+beab02591c95f8f8 Guidée par Athéna, cette arme héroïque blessa Arès à la guerre de Troie, et le fit quitter la bataille dans la honte.

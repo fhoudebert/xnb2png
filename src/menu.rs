@@ -2,6 +2,7 @@
 use crate::font::{quad, Font};
 use crate::combat::Difficulty;
 use crate::hud::load_font;
+use crate::langue::{tr, Langue};
 use crate::keys::{self, Grip, Keys, Section, Verb};
 use crate::noise;
 use crate::save::{Saved, Shelf};
@@ -19,7 +20,7 @@ pub const BASE: usize = 1 << 24;
 /// L'image de la vidéo en cours.
 pub const FILM: usize = BASE - 1;
 
-/// Tous les mots du menu : une autre langue se fera en une seule table de plus.
+/// Tous les mots du menu : une table par langue.
 pub struct Words {
     resume: &'static str,
     go_on: &'static str,
@@ -69,6 +70,11 @@ pub struct Words {
     notes: [&'static [&'static str]; 3],
     on: &'static str,
     off: &'static str,
+    language: &'static str,
+    /// Le nom de cette langue.
+    tongue: &'static str,
+    /// Entre un réglage et sa valeur.
+    colon: &'static str,
     pub loading: &'static str,
     pub skip_intro: &'static str,
     pub skip_credits: &'static str,
@@ -134,6 +140,9 @@ pub const ENGLISH: Words = Words {
     ],
     on: "On",
     off: "Off",
+    language: "Language",
+    tongue: "English",
+    colon: ":",
     loading: "Loading...",
     skip_intro: "Skip intro?",
     skip_credits: "Skip credits?",
@@ -142,9 +151,83 @@ pub const ENGLISH: Words = Words {
     leave: "Quit",
     wrong: "The files of the game are not in this folder:",
     by_hand: "Your desktop offers no way to choose a folder. Put this program next to the Content folder of the game, or set APOTHEON_CONTENT to its path.",
-    moments: ["Just now", "minutes ago", "hours ago", "days ago"],
+    moments: ["Just now", "{} minutes ago", "{} hours ago", "{} days ago"],
     team: &["APOTHEON", "A game by Alientrap", "", "Private port to Rust and Linux,", "written to learn.", "", "The original credits are a video", "missing from Content/Videos."],
 };
+
+pub const FRENCH: Words = Words {
+    resume: "Reprendre",
+    go_on: "Continuer",
+    campaign: "Campagne",
+    options: "Options",
+    credits: "Générique",
+    quit: "Quitter",
+    load: "Charger",
+    new: "Commencer",
+    save: "Sauver",
+    last: "Revenir",
+    home: "Accueil",
+    back: "Retour",
+    yes: "Oui",
+    no: "Non",
+    sure: "Êtes-vous sûr\u{a0}?",
+    select: "Nouvelle partie",
+    slot: "Partie",
+    numbers: ["un", "deux", "trois"],
+    fresh: "Place libre",
+    reuse: "Remplacer la partie",
+    empty: "VIDE",
+    auto: "Auto",
+    quick: "Rapide",
+    effects: "Bruitages",
+    music: "Musique",
+    voice: "Voix",
+    subtitles: "Paroles écrites",
+    controls: "Commandes",
+    sections: ["Principales", "Déplacement", "Inventaire"],
+    mouse: "Souris",
+    aims: ["pointe", "tourne"],
+    reset: "Tout rétablir",
+    verbs: [
+        "Attaquer", "Bouclier", "Lancer", "Agir", "Observer", "Marcher", "Fabriquer", "Armures", "Carnet", "Enregistrement rapide", "Reprise rapide", "Haut", "Bas", "Gauche", "Droite", "Sauter", "Roulade",
+        "Boire un nectar", "Objet préc.", "Objet suiv.", "Sac suiv.", "Sac préc.", "Armes de main", "Armes de tir", "Bombes et pièges", "Objets", "Autre main",
+    ],
+    unbound: "aucune",
+    size: "Fenêtre",
+    full: "Plein écran",
+    apply: "Appliquer",
+    sync: "Synchro verticale",
+    hardness: "Difficulté",
+    grades: ["Guerrier", "Champion", "Olympien"],
+    notes: [
+        &["Les ennemis frappent moins vite et moins fort.", "Leurs coups n'interrompent pas vos attaques."],
+        &["Les ennemis frappent plus vite et plus fort.", "Leurs coups interrompent vos attaques."],
+        &["Comme Champion, mais les blessures ne se referment pas seules", "et aucun dernier souffle ne vous sauve.", "Ce choix est définitif une fois la partie commencée."],
+    ],
+    on: "oui",
+    off: "non",
+    language: "Langue",
+    tongue: "français",
+    colon: "\u{a0}:",
+    loading: "Chargement...",
+    skip_intro: "Passer l'introduction\u{a0}?",
+    skip_credits: "Passer le générique\u{a0}?",
+    lost: "Ce portage a besoin des fichiers de votre exemplaire d'Apotheon.\n\nAucun n'a été trouvé à côté de ce programme, ni là où Steam et GOG installent leurs jeux.\nChoisissez le dossier du jeu, ou son dossier Content.",
+    choose: "Choisir le dossier",
+    leave: "Quitter",
+    wrong: "Les fichiers du jeu ne sont pas dans ce dossier\u{a0}:",
+    by_hand: "Votre bureau ne propose aucun moyen de choisir un dossier. Placez ce programme à côté du dossier Content du jeu, ou donnez son chemin dans APOTHEON_CONTENT.",
+    moments: ["À l'instant", "Il y a {} minutes", "Il y a {} heures", "Il y a {} jours"],
+    team: &["APOTHEON", "Un jeu d'Alientrap", "", "Portage privé en Rust, sous Linux,", "écrit pour apprendre.", "", "Le générique d'origine est une vidéo,", "absente de Content/Videos."],
+};
+
+/// Les mots de la langue en cours.
+pub fn words() -> &'static Words {
+    match Langue::now() {
+        Langue::English => &ENGLISH,
+        Langue::French => &FRENCH,
+    }
+}
 
 /// Réglages gardés d'une partie à l'autre.
 #[derive(Clone, PartialEq, Debug)]
@@ -159,6 +242,7 @@ pub struct Settings {
     /// MouseControl.Directional : la souris tourne autour du joueur au lieu de désigner un point.
     pub circling: bool,
     pub vsync: bool,
+    pub langue: Langue,
     /// Profile1Difficulty et suivants : celle de chaque emplacement.
     pub hardness: [Difficulty; SLOTS as usize],
     /// GameCompleted : l'histoire a été menée à son terme, et « Olympian » s'ouvre.
@@ -168,7 +252,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volumes: [100; 3], subtitles: false, full: false, size: (1280, 720), circling: false, vsync: true, hardness: [Difficulty::Medium; 3], finished: false, keys: Keys::default() }
+        Settings { volumes: [100; 3], subtitles: false, full: false, size: (1280, 720), circling: false, vsync: true, langue: Langue::English, hardness: [Difficulty::Medium; 3], finished: false, keys: Keys::default() }
     }
 }
 
@@ -177,7 +261,7 @@ impl Settings {
         let [a, b, c] = self.volumes;
         let (w, h) = self.size;
         let [d, e, f] = self.hardness.map(|d| d as u8 + 1);
-        let more = format!("synchro {}\nhistoire-finie {}\ndifficultes {d}{e}{f}\n", self.vsync, self.finished);
+        let more = format!("langue {}\nsynchro {}\nhistoire-finie {}\ndifficultes {d}{e}{f}\n", self.langue.code(), self.vsync, self.finished);
         format!("{more}bruits {a}\nmusique {b}\nvoix {c}\nsous-titres {}\nplein-ecran {}\nfenetre {w}x{h}\nsouris-autour {}\n{}", self.subtitles, self.full, self.circling, self.keys.write())
     }
 
@@ -192,6 +276,7 @@ impl Settings {
                 "voix" => s.volumes[2] = volume.unwrap_or(s.volumes[2]),
                 "sous-titres" => s.subtitles = flag.unwrap_or(s.subtitles),
                 "plein-ecran" => s.full = flag.unwrap_or(s.full),
+                "langue" => s.langue = Langue::read(value).unwrap_or(s.langue),
                 "synchro" => s.vsync = flag.unwrap_or(s.vsync),
                 "histoire-finie" => s.finished = flag.unwrap_or(s.finished),
                 "difficultes" => {
@@ -269,6 +354,7 @@ enum What {
     Back,
     Volume(usize),
     Subtitles,
+    Language,
     Size,
     Full,
     Aim,
@@ -307,7 +393,6 @@ pub struct Menu {
     /// Noms des lieux, par fichier en minuscules.
     names: HashMap<String, String>,
     pub settings: Settings,
-    words: &'static Words,
     /// La vidéo du générique est là.
     pub reel: bool,
     /// Tailles de fenêtre proposées (MiscSettings.ResolutionOptions).
@@ -331,6 +416,8 @@ const SLOTS: u32 = 3;
 const KEPT: u32 = 5;
 /// SidebarWidth.
 const WIDTH: f32 = 491.0;
+/// Ce que prennent les bords du bandeau, des deux côtés.
+const MARGINS: f32 = 175.0;
 const PALE: [f32; 4] = [234.0 / 255.0, 233.0 / 255.0, 207.0 / 255.0, 1.0];
 const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const WHITE: [f32; 4] = [1.0; 4];
@@ -339,7 +426,7 @@ const SLATE: [f32; 4] = [47.0 / 255.0, 79.0 / 255.0, 79.0 / 255.0, 1.0];
 
 impl Menu {
     pub fn new(shelf: Option<Shelf>, slot: u32, popup: bool, names: HashMap<String, String>, settings: Settings) -> Menu {
-        let mut menu = Menu { sheets: vec![], popup, shelf, slot, names, settings, words: &ENGLISH, reel: false, sizes: vec![], pad: false, fresh: Difficulty::Medium, sight: None, waiting: false, drift: 0.0, light: (960.0, 540.0), aim: None };
+        let mut menu = Menu { sheets: vec![], popup, shelf, slot, names, settings, reel: false, sizes: vec![], pad: false, fresh: Difficulty::Medium, sight: None, waiting: false, drift: 0.0, light: (960.0, 540.0), aim: None };
         let first = menu.sheet(Page::Main);
         menu.sheets.push(first);
         menu
@@ -355,11 +442,11 @@ impl Menu {
     }
 
     fn place(&self, level: &str) -> String {
-        self.names.get(&level.to_lowercase()).cloned().unwrap_or_else(|| level.to_string())
+        tr(self.names.get(&level.to_lowercase()).map_or(level, String::as_str)).to_string()
     }
 
     fn sheet(&self, page: Page) -> Sheet {
-        let w = self.words;
+        let w = words();
         let entry = |text: &str, large, what| Entry { text: text.to_string(), large, what, saved: None };
         let bar = || entry("", false, What::Bar);
         let back = |large| entry(w.back, large, What::Back);
@@ -419,7 +506,7 @@ impl Menu {
                 list.extend(self.popup.then(|| entry("", false, What::Hardness)));
                 list.push(bar());
                 list.extend((0..3).map(|i| entry("", false, What::Volume(i))));
-                list.extend([entry("", false, What::Subtitles), bar(), entry("", false, What::Size), entry("", false, What::Full), entry("", false, What::Sync), entry(w.apply, false, What::Do(Act::Apply)), bar(), back(false)]);
+                list.extend([entry("", false, What::Subtitles), entry("", false, What::Language), bar(), entry("", false, What::Size), entry("", false, What::Full), entry("", false, What::Sync), entry(w.apply, false, What::Do(Act::Apply)), bar(), back(false)]);
             }
             Page::Controls => {
                 (title, wide) = (Some(w.controls.to_string()), 1.3);
@@ -458,8 +545,8 @@ impl Menu {
     fn kind(&self, name: &str) -> String {
         let digits = name.trim_start_matches(|c: char| !c.is_ascii_digit());
         match name.trim_end_matches(|c: char| c.is_ascii_digit()) {
-            "auto" => format!("{} {digits}", self.words.auto),
-            "rapide" => format!("{} {digits}", self.words.quick),
+            "auto" => format!("{} {digits}", words().auto),
+            "rapide" => format!("{} {digits}", words().quick),
             "partie" => digits.to_string(),
             _ => name.to_string(),
         }
@@ -467,22 +554,24 @@ impl Menu {
 
     /// Les réglages montrent leur valeur.
     fn fill(&self, sheet: &mut Sheet) {
-        let (w, s) = (self.words, &self.settings);
+        let (w, s) = (words(), &self.settings);
+        let c = w.colon;
         let flag = |on| if on { w.on } else { w.off };
         for (i, e) in sheet.entries.iter_mut().enumerate() {
             match e.what {
-                What::Sync => e.text = format!("{}: {}", w.sync, flag(s.vsync)),
-                What::Hardness => e.text = format!("{}: {}", w.hardness, w.grades[self.grade() as usize]),
-                What::Fresh => e.text = format!("{}: {}", w.hardness, w.grades[self.fresh as usize]),
-                What::Size => e.text = format!("{}: {}x{}", w.size, s.size.0, s.size.1),
-                What::Aim => e.text = format!("{}: {}", w.mouse, w.aims[usize::from(s.circling)]),
+                What::Sync => e.text = format!("{}{c} {}", w.sync, flag(s.vsync)),
+                What::Hardness => e.text = format!("{}{c} {}", w.hardness, w.grades[self.grade() as usize]),
+                What::Fresh => e.text = format!("{}{c} {}", w.hardness, w.grades[self.fresh as usize]),
+                What::Size => e.text = format!("{}{c} {}x{}", w.size, s.size.0, s.size.1),
+                What::Aim => e.text = format!("{}{c} {}", w.mouse, w.aims[usize::from(s.circling)]),
                 What::Bind(verb) => {
                     let grip = if self.waiting && sheet.chosen == Some(i) { "...".to_string() } else { s.keys.of(verb, self.pad).map_or_else(|| w.unbound.to_string(), Grip::label) };
-                    e.text = format!("{}: {grip}", w.verbs[verb as usize]);
+                    e.text = format!("{}{c} {grip}", w.verbs[verb as usize]);
                 }
-                What::Volume(i) => e.text = format!("{}:  {}%", [w.effects, w.music, w.voice][i], s.volumes[i]),
-                What::Subtitles => e.text = format!("{}: {}", w.subtitles, flag(s.subtitles)),
-                What::Full => e.text = format!("{}: {}", w.full, flag(s.full)),
+                What::Volume(i) => e.text = format!("{}{c}  {}%", [w.effects, w.music, w.voice][i], s.volumes[i]),
+                What::Subtitles => e.text = format!("{}{c} {}", w.subtitles, flag(s.subtitles)),
+                What::Language => e.text = format!("{}{c} {}", w.language, w.tongue),
+                What::Full => e.text = format!("{}{c} {}", w.full, flag(s.full)),
                 _ => {}
             }
         }
@@ -597,6 +686,13 @@ impl Menu {
                         self.changed();
                         None
                     }
+                    What::Language => {
+                        self.settings.langue = self.settings.langue.other();
+                        self.settings.langue.speak();
+                        self.reword();
+                        noise::flat("UI_Menu_Change");
+                        None
+                    }
                     What::Full => {
                         self.settings.full = !self.settings.full;
                         self.changed();
@@ -680,6 +776,12 @@ impl Menu {
         }
     }
 
+    /// Les mêmes pages, dans une autre langue.
+    fn reword(&mut self) {
+        let sheets = self.sheets.iter().map(|old| Sheet { chosen: old.chosen, ..self.sheet(old.page.clone()) }).collect();
+        self.sheets = sheets;
+    }
+
     fn refill(&mut self) {
         let mut sheets = std::mem::take(&mut self.sheets);
         sheets.iter_mut().for_each(|s| self.fill(s));
@@ -757,9 +859,9 @@ impl Menu {
         p.pic(Pic::Side, [(wide - end) * scale, 0.0, end * scale, height], tint);
         let middle = (wide * scale + screen.0) / 2.0;
         if self.credits() {
-            p.block(self.words.team, (middle, height / 2.0), None);
+            p.block(words().team, (middle, height / 2.0), None);
         } else if let Some(saved) = sheet.chosen.and_then(|c| sheet.entries[c].saved.as_ref()) {
-            let lines = [self.place(&saved.level), ago(saved.when, self.words)];
+            let lines = [self.place(&saved.level), ago(saved.when)];
             let lines = lines.each_ref().map(String::as_str);
             if let Some((w, h)) = self.sight {
                 let (wide, tall) = (860.0 * scale, 860.0 * scale * h as f32 / w as f32);
@@ -780,7 +882,7 @@ impl Menu {
             _ => None,
         };
         if let Some(grade) = grade {
-            p.block(self.words.notes[grade as usize], (middle, height * 0.8), Some(tint));
+            p.block(words().notes[grade as usize], (middle, height * 0.8), Some(tint));
         }
         p.quads
     }
@@ -798,19 +900,15 @@ impl Menu {
             p.pic(Pic::Select, [x - w / 2.0 * scale, y - (h / 2.0 + 6.0) * scale, w * scale, h * scale], tint);
         }
         let font = if e.large { &art.big } else { &art.small };
-        let (width, line) = (font.0.width(&e.text), font.0.line);
+        // Un nom trop long pour le bandeau s'écrit plus petit.
+        let thin = ((WIDTH * sheet.wide - MARGINS) / font.0.width(&e.text).max(1.0)).min(1.0);
+        let (width, line) = (font.0.width(&e.text) * thin, font.0.line * thin);
         let at = (x - width / 2.0 * scale, y - line / 2.0 * scale);
         let color = if chosen { PALE } else { BLACK };
-        if let Some(rest) = e.text.strip_prefix('Q').filter(|_| e.large) {
-            // La queue du Q passe sous la lettre suivante.
-            p.text(font, "Q", at, color);
-            p.text(font, rest, (at.0 + 40.0 * scale, at.1), color);
-            return;
-        }
         if e.large {
-            p.text(font, &e.text, (at.0 + 1.0, at.1 + 1.0), SLATE);
+            p.small(font, &e.text, (at.0 + 1.0, at.1 + 1.0), SLATE, thin);
         }
-        p.text(font, &e.text, at, color);
+        p.small(font, &e.text, at, color, thin);
         if !e.large && chosen {
             let (w, h) = art.size(Pic::Arrow);
             let (half, both) = (width * scale / 2.0, matches!(e.what, What::Volume(_) | What::Size | What::Fresh));
@@ -824,15 +922,16 @@ impl Menu {
 }
 
 /// Il y a combien de temps.
-fn ago(when: SystemTime, words: &Words) -> String {
+fn ago(when: SystemTime) -> String {
     let minutes = SystemTime::now().duration_since(when).map_or(0, |d| d.as_secs() / 60);
-    let [now, m, h, d] = words.moments;
-    match minutes {
-        0..=1 => now.to_string(),
-        2..=119 => format!("{minutes} {m}"),
-        120..=2879 => format!("{} {h}", minutes / 60),
-        _ => format!("{} {d}", minutes / 1440),
-    }
+    let [now, m, h, d] = words().moments;
+    let (text, n) = match minutes {
+        0..=1 => (now, 0),
+        2..=119 => (m, minutes),
+        120..=2879 => (h, minutes / 60),
+        _ => (d, minutes / 1440),
+    };
+    text.replace("{}", &n.to_string())
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -875,7 +974,10 @@ impl Art {
             textures.push(xnb::read_texture(&data).map_err(|e| format!("{name} : {e}"))?);
         }
         let mut font = |name: &str| load_font(content, name, &mut textures).ok_or_else(|| format!("{name} introuvable"));
-        let (big, small) = (font("Fonts/CapitalisTypOasis_32.xnb")?, font("Fonts/TimesNewRoman_28.xnb")?);
+        let (mut big, small) = (font("Fonts/CapitalisTypOasis_32.xnb")?, font("Fonts/TimesNewRoman_28.xnb")?);
+        // La police des titres n'a pas d'accents, et la queue du Q passe sous la lettre suivante.
+        big.0.accent(&mut textures[big.1]);
+        ['Q', 'q'].iter().for_each(|q| big.0.tuck(*q, 40.0));
         Ok(Art { textures, big, small })
     }
 
@@ -898,10 +1000,10 @@ impl Art {
     }
 
     /// MessageBoxScreen : une question, et la réponse choisie.
-    pub fn ask(&self, screen: (f32, f32), question: &str, yes: bool, words: &Words) -> Vec<Quad> {
+    pub fn ask(&self, screen: (f32, f32), question: &str, yes: bool) -> Vec<Quad> {
         let mut p = Painter { art: self, screen, quads: vec![] };
         let mark = |on, text: &str| if on { format!("> {text} <") } else { text.to_string() };
-        let (agree, refuse) = (mark(yes, words.yes), mark(!yes, words.no));
+        let (agree, refuse) = (mark(yes, words().yes), mark(!yes, words().no));
         p.block(&[question, "", &agree, &refuse], (screen.0 / 2.0, screen.1 / 2.0), Some([0.89, 0.44, 0.17, 1.0]));
         p.quads
     }
@@ -914,9 +1016,9 @@ impl Art {
     }
 
     /// LoadingScreen, sans ses conseils.
-    pub fn loading(&self, screen: (f32, f32), words: &Words) -> Vec<Quad> {
+    pub fn loading(&self, screen: (f32, f32)) -> Vec<Quad> {
         let mut p = Painter { art: self, screen, quads: vec![self.whole(Pic::Loading, screen, 1.0)] };
-        p.block(&[words.loading], (screen.0 / 2.0, screen.1 / 2.0), None);
+        p.block(&[words().loading], (screen.0 / 2.0, screen.1 / 2.0), None);
         p.quads
     }
 }
@@ -943,7 +1045,11 @@ impl Painter<'_> {
     }
 
     fn text(&mut self, font: &(Font, usize), text: &str, at: (f32, f32), color: [f32; 4]) {
-        self.quads.extend(font.0.write(text, at, self.screen, self.screen.0 / 1920.0, BASE + font.1, color, Mode::Plain));
+        self.small(font, text, at, color, 1.0);
+    }
+
+    fn small(&mut self, font: &(Font, usize), text: &str, at: (f32, f32), color: [f32; 4], thin: f32) {
+        self.quads.extend(font.0.write(text, at, self.screen, self.screen.0 / 1920.0 * thin, BASE + font.1, color, Mode::Plain));
     }
 
     /// Des lignes centrées, dans un cadre s'il a une couleur ; sans cadre, en clair.
@@ -1006,10 +1112,10 @@ mod tests {
         menu.press(Press::Click(rows[6].0, rows[6].1), &art, SCREEN);
         // Hors du bandeau ou sur un trait, rien n'est choisi.
         menu.press(Press::Click(1500.0, rows[6].1), &art, SCREEN);
-        menu.press(Press::Click(rows[7].0, rows[7].1), &art, SCREEN);
-        menu.press(Press::Click(rows[8].0 + 30.0, rows[8].1), &art, SCREEN);
+        menu.press(Press::Click(rows[8].0, rows[8].1), &art, SCREEN);
+        menu.press(Press::Click(rows[9].0 + 30.0, rows[9].1), &art, SCREEN);
         assert_eq!(menu.settings, Settings { volumes: [100, 90, 100], subtitles: true, size: (1920, 1080), ..Settings::default() });
-        assert_eq!(menu.press(Press::Click(rows[11].0, rows[11].1), &art, SCREEN), Some(Act::Apply));
+        assert_eq!(menu.press(Press::Click(rows[12].0, rows[12].1), &art, SCREEN), Some(Act::Apply));
         assert_eq!(Settings::read(&menu.settings.write()), menu.settings);
         assert_eq!(Settings::read("musique 250\nvoix ?\nautre 3\nfenetre 0x5\ntouche Jump\nbouton ?"), Settings::default());
         assert_eq!(texts(&menu)[3], "Music:  90%");

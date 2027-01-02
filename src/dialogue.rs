@@ -1,6 +1,7 @@
 //! Conversations du dossier Dialog (DialoguePipeline.Dialogue) : des branches de répliques, reliées par des
 //! carrefours où le joueur choisit la suite. Un carrefour inconnu (DLG_END, DLG_NULL) clôt la conversation.
 use crate::character::find;
+use crate::langue::tr;
 use crate::xnb::{self, bad, Reader};
 use std::collections::HashMap;
 use std::fs;
@@ -135,6 +136,8 @@ pub fn load(folder: &Path, name: &str) -> Option<Dialogue> {
     let mut dialogue = read(&data).map_err(|e| eprintln!("{} : {e}", path.display())).ok()?;
     let file = path.file_stem()?.to_string_lossy();
     for (key, line) in &mut dialogue.lines {
+        // Le temps d'écrire une réplique vient de son texte français.
+        line.text = tr(&line.text).to_string();
         line.sounds.retain(|s| !s.is_empty());
         line.sounds.extend([format!("{file}-{key}"), format!("{file}_{key}"), format!("{file}-{key}").to_lowercase(), format!("{file}_{key}").to_lowercase()]);
     }

@@ -40,6 +40,7 @@ use xnb2png::game::{Input, Play};
 use xnb2png::hud::{self, Fades, Hud, Pointer, Quad};
 use xnb2png::inventory::{Inventory, Potion, Tab, Ware};
 use xnb2png::keys::{Grip, Knob, Verb};
+use xnb2png::langue::{phrase, tr, Langue};
 use xnb2png::level::{self, Camera, Level, Signal};
 use xnb2png::loot::{Dice, Gain, Loot, Spill};
 use xnb2png::memory::Memory;
@@ -242,6 +243,8 @@ struct Scene {
     last: String,
     /// Touches des cases de l'inventaire, le bouclier en dernier.
     tags: [String; 5],
+    /// Touches que citent les conseils : fabriquer, ouvrir le carnet.
+    taught: [String; 2],
     /// Le joueur tient une manette.
     pad: bool,
     /// Équipements déjà chargés, par classe.
@@ -327,7 +330,7 @@ impl Scene {
         let stocks = shops.iter().enumerate().filter_map(|(i, s)| Some((i, kept?.get(&s.id)?.clone()))).collect();
         let skins = hero.as_ref().map_or_else(HashMap::new, |h| actors::armor_skins(content, h.assets()));
         let tide = if level.compass.is_some() { sea::charts(content, name, keep, &mut level.textures) } else { Default::default() };
-        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), snap: None, look: None, autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), slow: 1.0, zoom: 1.0, voiced: false, uttering: vec![], score: Score::read(&xml, name), tune: memory.and_then(|m| m.music.clone()), intense: false, triumph: 0.0, battle: 0.0, whim: Dice::new(seed ^ 1), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), tags: ["1", "2", "3", "4", "Q"].map(String::from), pad: false };
+        let mut scene = Scene { name: name.to_string(), level, shots: Shots::default(), particles, hero, gear: Equipment::default(), font, maps, overlay, hud, wares, outfits: HashMap::new(), colors, loot, shops, skins, catalog: Catalog::default(), stocks, panel: None, no_saving: map_has(&xml, name, "<NoSaving>true"), no_followers: map_has(&xml, name, "<NoFollowerSpawning>true"), note: (String::new(), 0.0), notes: VecDeque::new(), story, entered: memory.is_some_and(|m| m.staying), heeded: 0, picked: vec![], talking: None, dialogs, gaze: ((0.0, 0.0), 0.0), lead: (0.0, 0.0), snap: None, look: None, autosave: false, haven: None, rise: None, burst: None, exit: None, shade: if from.is_some() { 1.0 } else { 0.0 }, risen: keep.risen, sent: false, frozen: false, voyage: 0.0, sips: 0, tipsy: false, dice: Dice::new(seed), styx: Default::default(), hunt: Default::default(), sun: Default::default(), war: Default::default(), tide, maze: Default::default(), storm: Default::default(), finale: Default::default(), slow: 1.0, zoom: 1.0, voiced: false, uttering: vec![], score: Score::read(&xml, name), tune: memory.and_then(|m| m.music.clone()), intense: false, triumph: 0.0, battle: 0.0, whim: Dice::new(seed ^ 1), redress: false, poison: (0.0, 0.0), since: 0.0, last: from.map_or(String::new(), |f| f.0.to_string()), tags: ["1", "2", "3", "4", "Q"].map(String::from), taught: ["C", "N"].map(String::from), pad: false };
         for (classfile, at, rotation, id, strength) in traps {
             scene.set_trap(content, &classfile, at, rotation, id, strength);
         }
@@ -417,6 +420,7 @@ impl Scene {
 
     /// Montre un message au-dessus de la barre de vie.
     fn say(&mut self, text: &str) {
+        let text = tr(text);
         println!("{text}");
         // Le temps de lire un billet.
         self.note = (text.to_string(), (text.len() as f32 / 14.0).clamp(3.0, 15.0));
@@ -894,7 +898,7 @@ impl Scene {
     fn hear(&mut self, saga: &mut Saga, who: i32, name: &str, talk: &Talk) {
         self.story.open_talk(saga, talk, who);
         let Some(text) = self.dialogs.as_ref().and_then(|d| dialogue::load(d, &talk.file)) else {
-            self.announce(format!("{name} vous parle (texte absent)"));
+            self.announce(phrase("{} speaks to you (text missing)", &[name]));
             return self.story.close_talk(saga, talk, who);
         };
         let chat = Chat::new(text, talk.start.as_deref(), talk.random.then(|| seed() as usize >> 8));
@@ -1000,6 +1004,10 @@ impl Scene {
                 }
                 Deed::Yield(classfile) => keep.bag.remove(classfile, 1),
                 Deed::Say(text) => self.announce(text),
+                Deed::Teach(advice, verb) => {
+                    let key = self.taught[usize::from(verb != Verb::Craft)].clone();
+                    self.announce(phrase(advice, &[&key]));
+                }
                 Deed::Ring(name) => noise::flat(&name),
                 Deed::Tune(tune) => self.tune = tune,
                 Deed::Intense(on) => self.intense = on,
@@ -1124,19 +1132,19 @@ impl Scene {
         if let Some(panel) = &self.panel {
             let shop = self.shops.get(panel.owner).map_or("", |s| &s.name);
             let (title, help) = match panel.desk {
-                Desk::Buy => (shop, "Haut, Bas : choisir   Entrée : acheter   Tab : vendre   Échap : fermer"),
-                Desk::Sell => (shop, "Haut, Bas : choisir   Entrée : vendre   Tab : acheter   Échap : fermer"),
-                Desk::Craft => ("Fabrication", "Haut, Bas : choisir   Entrée : fabriquer   Échap : fermer"),
-                Desk::Wear => ("Armures", "Haut, Bas : choisir   Entrée : montrer cette pièce   Échap : fermer"),
-                Desk::Gift => (shop, "Haut, Bas : choisir   Entrée : accepter   Échap : fermer"),
-                Desk::Journal => ("Carnet", "Haut, Bas : choisir   Échap : fermer"),
-                Desk::Chest => ("Coffre", "Haut, Bas : choisir   Entrée : prendre   Échap : fermer"),
+                Desk::Buy => (shop, "Up, Down: choose   Enter: buy   Tab: sell   Esc: close"),
+                Desk::Sell => (shop, "Up, Down: choose   Enter: sell   Tab: buy   Esc: close"),
+                Desk::Craft => ("Crafting", "Up, Down: choose   Enter: craft   Esc: close"),
+                Desk::Wear => ("Armor", "Up, Down: choose   Enter: show this piece   Esc: close"),
+                Desk::Gift => (shop, "Up, Down: choose   Enter: accept   Esc: close"),
+                Desk::Journal => ("Journal", "Up, Down: choose   Esc: close"),
+                Desk::Chest => ("Chest", "Up, Down: choose   Enter: take   Esc: close"),
             };
             if panel.desk == Desk::Journal {
                 quads.extend(hud.objectives(&self.story.objectives(&keep.saga), screen));
             }
-            let help = if self.pad { help.replace("Haut, Bas", "Croix").replace("Entrée", "A").replace("Échap", "B").replace("Tab", "LB") } else { help.to_string() };
-            quads.extend(hud.panel(panel, title, &help, &self.catalog, &keep.bag, &keep.purse, screen));
+            let help = if self.pad { help.replace("Up, Down", "Cross").replace("Enter", "A").replace("Esc", "B").replace("Tab", "LB") } else { help.to_string() };
+            quads.extend(hud.panel(panel, tr(title), tr(&help), &self.catalog, &keep.bag, &keep.purse, screen));
         }
         if let Some(now) = self.talking.as_ref().filter(|t| t.chat.state == State::Choosing) {
             quads.extend(hud.choices(&now.chat.choices, now.chat.chosen, screen));
@@ -1206,11 +1214,11 @@ fn map_names(xml: &str) -> Vec<(String, String)> {
 fn barred(lock: &Lock, bag: &Inventory) -> Option<String> {
     let text = match (lock.sealed, lock.locked) {
         (true, _) => match &lock.key {
-            Some(key) if bag.key(key).is_some() => "E  Unlock".to_string(),
-            Some(key) => format!("{key} required"),
-            None => "Sealed".to_string(),
+            Some(key) if bag.key(key).is_some() => tr("E  Unlock").to_string(),
+            Some(key) => phrase("{} required", &[key]),
+            None => tr("Sealed").to_string(),
         },
-        (_, true) => (if bag.count(LOCKPICK) > 0 { "E  Pick Lock" } else { "Locked" }).to_string(),
+        (_, true) => tr(if bag.count(LOCKPICK) > 0 { "E  Pick Lock" } else { "Locked" }).to_string(),
         _ => return None,
     };
     Some(text)
@@ -1223,57 +1231,57 @@ fn hint(scene: &Scene, crowd: Option<&Crowd>, play: &Play, size: (f32, f32), kee
         return None;
     }
     if play.titanic() {
-        return scene.kneads(play, keep).map(|at| ("E  Use".to_string(), (at.0 * level::UNIT, (at.1 - 4.0) * level::UNIT)));
+        return scene.kneads(play, keep).map(|at| (tr("E  Use").to_string(), (at.0 * level::UNIT, (at.1 - 4.0) * level::UNIT)));
     }
     if let Some((i, at)) = level.door_at(position, size) {
-        return Some((barred(&level.doors[i].lock, bag).unwrap_or_else(|| "E  Open".to_string()), at));
+        return Some((barred(&level.doors[i].lock, bag).unwrap_or_else(|| tr("E  Open").to_string()), at));
     }
     let wanted = |classfile: &str| scene.wares.get(classfile).is_some_and(|gain| gain.accepted(bag));
     let item = level.items.iter().find(|i| doors::overlaps(position, size, i.position, i.size) && wanted(&i.classfile));
     if let Some(item) = item {
         let above = (item.position.0, item.position.1 - item.size.1 / 2.0 * level::UNIT);
-        return Some((format!("E  Take {}", item.name), above));
+        return Some((phrase("E  Take {}", &[&item.name]), above));
     }
     if let Some((name, above)) = scene.shots.within(units(position), size, |w| bag.accepts(w)) {
-        return Some((format!("E  Take {name}"), above));
+        return Some((phrase("E  Take {}", &[&name]), above));
     }
     if let Some((name, above)) = scene.loot.within(units(position), size, bag) {
-        return Some((format!("E  Take {name}"), above));
+        return Some((phrase("E  Take {}", &[&name]), above));
     }
     if let Some(i) = level.chest_at(position, size) {
         let chest = &level.chests[i];
-        return Some((barred(&chest.lock, bag).unwrap_or_else(|| "E  Open".to_string()), (chest.position.0, chest.position.1 - chest.size.1 / 2.0 * level::UNIT)));
+        return Some((barred(&chest.lock, bag).unwrap_or_else(|| tr("E  Open").to_string()), (chest.position.0, chest.position.1 - chest.size.1 / 2.0 * level::UNIT)));
     }
     if let Some(i) = level.lever_at(position, size) {
         let lever = &level.switches[i];
         let text = if lever.pulled { "E  Switch Off" } else { "E  Switch On" };
-        return Some((text.to_string(), (lever.position.0, lever.position.1 - lever.size.1 / 2.0 * level::UNIT)));
+        return Some((tr(text).to_string(), (lever.position.0, lever.position.1 - lever.size.1 / 2.0 * level::UNIT)));
     }
     if let Some(c) = level.compass.filter(|c| !scene.frozen && doors::overlaps(position, size, c.position, c.size)) {
-        return Some(("E  Use Compass".to_string(), (c.position.0, c.position.1 - c.size.1 / 2.0 * level::UNIT)));
+        return Some((tr("E  Use Compass").to_string(), (c.position.0, c.position.1 - c.size.1 / 2.0 * level::UNIT)));
     }
     let holds = |who, c: &str| scene.story.holds(&keep.saga, Some(who), c);
     if let Some((i, above)) = crowd.filter(|_| scene.talking.is_none()).and_then(|c| c.talker(units(position), holds)) {
         let text = if crowd.is_some_and(|c| c.sells(i)) { "E  Trade" } else { "E  Talk" };
-        return Some((text.to_string(), above));
+        return Some((tr(text).to_string(), above));
     }
     if let Some((_, above)) = crowd.and_then(|c| c.mountable(units(position), &level.solids)) {
-        return Some(("E  Ride".to_string(), above));
+        return Some((tr("E  Ride").to_string(), above));
     }
     if let Some((_, above)) = crowd.and_then(|c| c.merchant(units(position))) {
-        return Some(("E  Trade".to_string(), above));
+        return Some((tr("E  Trade").to_string(), above));
     }
     if let Some((_, way)) = level.lift_at(position, size) {
-        return Some((way.map_or("Sealed", |(_, down)| if down { "E  Down" } else { "E  Up" }).to_string(), (position.0, position.1 - size.1 / 2.0 * level::UNIT)));
+        return Some((tr(way.map_or("Sealed", |(_, down)| if down { "E  Down" } else { "E  Up" })).to_string(), (position.0, position.1 - size.1 / 2.0 * level::UNIT)));
     }
     let portal = level.portals.iter().find(|p| doors::overlaps(position, size, p.position, p.size))?;
     // Textes du jeu (ApotheonGame).
     let text = barred(&portal.lock, bag).unwrap_or_else(|| match &portal.leads {
         Leads::Level(to) => {
             let name = scene.maps.iter().find(|(file, _)| file.eq_ignore_ascii_case(to)).map_or(to.as_str(), |m| &m.1);
-            format!("E  Enter {name}")
+            phrase("E  Enter {}", &[name])
         }
-        Leads::Here => "E  Use Censer".to_string(),
+        Leads::Here => tr("E  Use Censer").to_string(),
     });
     Some((text, (portal.position.0, portal.position.1 - portal.size.1 / 2.0 * level::UNIT)))
 }
@@ -1308,7 +1316,7 @@ fn add_speech(quads: &mut Vec<(usize, [Vertex; 6])>, scene: &Scene, crowd: Optio
         let scale = (screen.1 / 1080.0).max(1.0);
         for (at, top, text, alpha) in crowd.subtitles() {
             let anchor = ((at.0 * level::UNIT - camera.center.0) * camera.zoom + screen.0 / 2.0, (top * level::UNIT - camera.center.1) * camera.zoom + screen.1 / 2.0);
-            let lines = hud::wrap(text, 500.0, font);
+            let lines = hud::wrap(tr(text), 500.0, font);
             let mut block = font::speech(font, &lines, anchor, screen, scale, *image, scene.level.white);
             block.iter_mut().flat_map(|(_, v)| v).for_each(|v| v.color = v.color.map(|c| c * alpha));
             quads.extend(block);
@@ -1422,7 +1430,7 @@ fn use_item(scene: &mut Scene, play: &mut Play, bag: &mut Inventory) -> bool {
     } else if ware.mend > 0.0 {
         mend(play, ware.mend)
     } else {
-        scene.say(&format!("{} : effet pas encore porté", ware.name));
+        scene.say(&phrase("{}: effect not ported yet", &[&ware.name]));
         false
     };
     if used {
@@ -1524,7 +1532,7 @@ fn open_journal(content: &Path, scene: &mut Scene, keep: &mut Keep) {
         scene.catalog.learn(content, &offer.classfile);
     }
     if panel.offers.is_empty() && scene.story.objectives(&keep.saga).is_empty() {
-        return scene.say("Carnet vide : ni billet, ni objectif");
+        return scene.say("The journal is empty: no note, no objective");
     }
     scene.panel = Some(panel);
 }
@@ -1532,7 +1540,7 @@ fn open_journal(content: &Path, scene: &mut Scene, keep: &mut Keep) {
 fn open_wardrobe(content: &Path, scene: &mut Scene, keep: &Keep) {
     let panel = Panel::wardrobe(&keep.bag);
     if panel.offers.is_empty() {
-        return scene.say("Aucune pièce d'armure");
+        return scene.say("No armour to wear");
     }
     for offer in &panel.offers {
         scene.catalog.learn(content, &offer.classfile);
@@ -1601,7 +1609,7 @@ fn unlock(scene: &mut Scene, keep: &mut Keep, id: i32, lock: &Lock) -> bool {
         match keep.bag.key(tag) {
             Some(key) => key,
             None => {
-                scene.say(&format!("{tag} required"));
+                scene.say(&phrase("{} required", &[tag]));
                 return false;
             }
         }
@@ -1612,7 +1620,7 @@ fn unlock(scene: &mut Scene, keep: &mut Keep, id: i32, lock: &Lock) -> bool {
         return false;
     };
     keep.bag.remove(&classfile, 1);
-    scene.say(&format!("{name} -1"));
+    scene.say(&phrase("{} -1", &[&name]));
     scene.level.picked |= !lock.sealed;
     scene.level.unlock(id);
     scene.level.herald(id);
@@ -2134,6 +2142,8 @@ struct Options {
     mute: bool,
     /// --subtitles : ce que les personnages disent au passage s'écrit aussi (Ingame Subtitles).
     subtitles: bool,
+    /// --langue fr ou en : au lieu de celle des réglages.
+    langue: Option<Langue>,
     /// --menu down,ok : gestes rejoués dans le menu avant une capture.
     menu: Option<String>,
 }
@@ -2164,6 +2174,8 @@ fn options(mut args: Vec<String>) -> Result<Options, Box<dyn Error>> {
     let saves = value("--saves").map(|d| Shelf::new(PathBuf::from(d)));
     let sound = value("--sound").map(PathBuf::from);
     let menu = value("--menu");
+    let langue = value("--langue").map(|l| Langue::read(&l).ok_or("--langue : fr ou en")).transpose()?;
+    langue.iter().for_each(|l| l.speak());
     let (capture, script) = (value("--capture").map(PathBuf::from), value("--script"));
     let at = value("--at").and_then(|v| v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))));
     let carried: Vec<String> = [value("--weapon"), value("--shield")].into_iter().flatten().collect();
@@ -2201,7 +2213,7 @@ fn options(mut args: Vec<String>) -> Result<Options, Box<dyn Error>> {
         _ => None,
     };
     let [content, name] = &args[..] else {
-        return Err("usage : level <Content>\n        level <Content> <niveau> [--play] [--player] [--collisions] [--hostile] [--subtitles] [--at <x>,<y>] [--weapon <classe>] [--shield <classe>] [--item <classe>[:<nombre>]] [--coins <n>] [--recipe <classe>] [--know \"<mot> <mot>\"] [--saves <dossier>] [--capture <sortie.png>]\n        level <Content> --continue".into());
+        return Err("usage : level <Content>\n        level <Content> <niveau> [--play] [--player] [--collisions] [--hostile] [--subtitles] [--langue fr|en] [--at <x>,<y>] [--weapon <classe>] [--shield <classe>] [--item <classe>[:<nombre>]] [--coins <n>] [--recipe <classe>] [--know \"<mot> <mot>\"] [--saves <dossier>] [--capture <sortie.png>]\n        level <Content> --continue".into());
     };
     let content = PathBuf::from(content);
     let mut keep = resume.as_ref().map_or_else(Keep::default, |s| s.keep.clone());
@@ -2225,7 +2237,7 @@ fn options(mut args: Vec<String>) -> Result<Options, Box<dyn Error>> {
             _ => eprintln!("{item} ne se porte pas"),
         }
     }
-    Ok(Options { sound, mute, subtitles, menu, content, name: name.clone(), capture, collisions, at_player: at_player || name.is_empty(), playing: playing || name.is_empty(), script, keep, hostile, at, lights, shelf, resume })
+    Ok(Options { sound, mute, langue, subtitles, menu, content, name: name.clone(), capture, collisions, at_player: at_player || name.is_empty(), playing: playing || name.is_empty(), script, keep, hostile, at, lights, shelf, resume })
 }
 
 /// La première scène : la partie à reprendre, ou le niveau demandé.
@@ -2268,8 +2280,8 @@ fn save_game(shelf: Option<(&Shelf, Option<u32>)>, scene: &mut Scene, play: &Pla
             scene.say("Game Saved");
         }
         // Elle sert quand même tant que le programme tourne.
-        Some(Err(e)) => scene.say(&format!("Partie non écrite : {e}")),
-        None => scene.say("Partie non écrite : aucun dossier"),
+        Some(Err(e)) => scene.say(&phrase("Game not saved: {}", &[&e.to_string()])),
+        None => scene.say(&phrase("Game not saved: {}", &["no folder"])),
     }
     Some(save)
 }
@@ -2524,6 +2536,12 @@ fn keep_settings(shelf: Option<&Shelf>, settings: &Settings) {
     }
 }
 
+/// La langue choisie dans les options ; celle du bureau tant qu'on n'a rien choisi.
+pub fn langue(shelf: Option<&Shelf>) -> Langue {
+    let chosen = shelf.and_then(|s| s.note(SETTINGS)).and_then(|t| t.lines().find_map(|l| Langue::read(l.strip_prefix("langue ")?)));
+    chosen.unwrap_or_else(Langue::of_system)
+}
+
 fn place_names(content: &Path) -> HashMap<String, String> {
     let xml = find(content, "Settings/Singleplayer.xml").and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
     map_names(&xml).into_iter().map(|(file, name)| (file.to_lowercase(), name)).collect()
@@ -2564,6 +2582,7 @@ impl Stage {
 }
 
 fn apply(settings: &Settings, desk: &mut Option<sound::Desk>) {
+    settings.langue.speak();
     desk.iter_mut().for_each(|d| d.levels = settings.volumes.map(|v| v as f32 / 100.0));
 }
 
@@ -2776,13 +2795,13 @@ impl Hall<'_> {
         stage.window.set_title("Apotheon")?;
         loop {
             let Some(act) = self.wait(stage, hands, desk, band, settings)? else { return Ok(None) };
-            if matches!(act, Act::New(_)) && !self.watch(stage, hands, desk, band, INTRO, menu::ENGLISH.skip_intro)? {
+            if matches!(act, Act::New(_)) && !self.watch(stage, hands, desk, band, INTRO, menu::words().skip_intro)? {
                 return Ok(None);
             }
             let size = stage.window.size_in_pixels();
             if let Some(frame) = stage.frame((size.0.max(1), size.1.max(1)))? {
                 let screen = (size.0 as f32, size.1 as f32);
-                stage.gpu.draw(&frame.texture.create_view(&Default::default()), &self.art.loading(screen, &menu::ENGLISH));
+                stage.gpu.draw(&frame.texture.create_view(&Default::default()), &self.art.loading(screen));
                 stage.gpu.queue.present(frame);
             }
             match self.begin(act) {
@@ -2885,7 +2904,7 @@ impl Hall<'_> {
             }
             let Some(frame) = stage.frame(size)? else { continue };
             let mut quads = shown.map_or_else(Vec::new, |image| self.art.film(image, screen));
-            quads.extend(asking.into_iter().flat_map(|yes| self.art.ask(screen, question, yes, &menu::ENGLISH)));
+            quads.extend(asking.into_iter().flat_map(|yes| self.art.ask(screen, question, yes)));
             stage.gpu.draw(&frame.texture.create_view(&Default::default()), &quads);
             stage.gpu.queue.present(frame);
         };
@@ -2947,7 +2966,7 @@ impl Hall<'_> {
                     Act::New(_) | Act::Open(..) => return Ok(Some(act)),
                     Act::Apply => fit(settings, stage),
                     Act::Credits => {
-                        if !self.watch(stage, hands, desk, band, OUTRO, menu::ENGLISH.skip_credits)? {
+                        if !self.watch(stage, hands, desk, band, OUTRO, menu::words().skip_credits)? {
                             return Ok(None);
                         }
                         (last, picture) = (Instant::now(), None);
@@ -3082,6 +3101,7 @@ pub fn play(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     }
     let names = place_names(content);
     let mut settings = options.shelf.as_ref().and_then(|s| s.note(SETTINGS)).map_or_else(Settings::default, |t| Settings::read(&t));
+    settings.langue = options.langue.unwrap_or_else(|| langue(options.shelf.as_ref()));
     apply(&settings, &mut desk);
     fit(&settings, &mut stage);
     let mut slot = 1;
@@ -3333,6 +3353,7 @@ pub fn play(args: Vec<String>) -> Result<(), Box<dyn Error>> {
             });
             let label = |verb| settings.keys.of(verb, hands.pad).map_or_else(|| "?".to_string(), |g| g.label().to_uppercase());
             scene.pad = hands.pad;
+            scene.taught = [label(Verb::Craft), label(Verb::Journal)];
             // La languette d'une case n'a la place que d'une lettre.
             scene.tags = [Verb::Melee, Verb::Missile, Verb::Bomb, Verb::Item, Verb::Offhand].map(|v| Some(label(v)).filter(|l| l.chars().count() == 1 && l != "?").unwrap_or_default());
             let mut dynamic = Vec::new();
@@ -3352,7 +3373,7 @@ pub fn play(args: Vec<String>) -> Result<(), Box<dyn Error>> {
                     last_save = scene.save(play, crowd.as_ref(), &keep);
                     match shelf.as_ref().map(|s| s.put("auto", &last_save)) {
                         Some(Ok(path)) => scene.snap = Some(path),
-                        Some(Err(e)) => scene.say(&format!("Partie non écrite : {e}")),
+                        Some(Err(e)) => scene.say(&phrase("Game not saved: {}", &[&e.to_string()])),
                         None => {}
                     }
                 }
@@ -3366,9 +3387,9 @@ pub fn play(args: Vec<String>) -> Result<(), Box<dyn Error>> {
                         Some(Ok(save)) => break 'frames Next::Resume(save),
                         Some(Err(e)) => {
                             eprintln!("{e}");
-                            scene.say("Aucune partie à reprendre");
+                            scene.say("No saved game");
                         }
-                        None => scene.say("Aucune partie à reprendre"),
+                        None => scene.say("No saved game"),
                     }
                 }
                 let wheel = std::mem::take(&mut wheel);
@@ -3596,7 +3617,7 @@ pub fn play(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         };
         sdl.mouse().set_relative_mouse_mode(&stage.window, false);
         if let (Next::Home | Next::Credits, Some(hall)) = (&next, &mut hall) {
-            if matches!(next, Next::Credits) && !hall.watch(&mut stage, &mut hands, &mut desk, &mut band, OUTRO, menu::ENGLISH.skip_credits)? {
+            if matches!(next, Next::Credits) && !hall.watch(&mut stage, &mut hands, &mut desk, &mut band, OUTRO, menu::words().skip_credits)? {
                 break 'level;
             }
             desk.iter_mut().for_each(sound::Desk::clear);
@@ -3625,7 +3646,7 @@ pub fn play(args: Vec<String>) -> Result<(), Box<dyn Error>> {
                     last_save = arrival(&arrived, &keep, false);
                     match shelf.as_ref().map(|s| s.put("auto", &last_save)) {
                         Some(Ok(path)) => arrived.snap = Some(path),
-                        Some(Err(e)) => arrived.say(&format!("Partie non écrite : {e}")),
+                        Some(Err(e)) => arrived.say(&phrase("Game not saved: {}", &[&e.to_string()])),
                         None => {}
                     }
                     // Mourir aussitôt ne condamne pas à recommencer blessé.
