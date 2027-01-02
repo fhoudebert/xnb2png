@@ -197,6 +197,8 @@ pub struct Guard {
     pub cover: Cover,
     pub strength: f32,
     pub full: f32,
+    /// MirrorShield : il renvoie les traits.
+    pub mirror: bool,
 }
 
 /// Vrai si un impact en `point` tombe dans le cône couvert par le bouclier levé.
@@ -299,6 +301,8 @@ pub enum Outcome {
     /// Coup déjà compté : la cible est seulement poussée.
     Pushed,
     Blocked,
+    /// Renvoyé par un bouclier miroir.
+    Mirrored,
     Hurt,
     Killed,
 }
@@ -929,6 +933,7 @@ pub fn strike(attacker: &mut Fighter, arms: &Weapon, center: Vec2, facing_left: 
         fire: arms.fire,
         pierces: false,
         godsbane: arms.godsbane,
+        glint: 0.0,
     };
     let outcome = land(Target { fighter: victim, ..target }, &blow);
     if outcome == Outcome::Blocked && !traits.no_damage {
@@ -956,10 +961,12 @@ pub struct Blow {
     /// NoArmor, sans bouclier : rien ne l'arrête.
     pub pierces: bool,
     pub godsbane: bool,
+    /// C'est un trait : ce qu'il coûte au miroir qui le renvoie.
+    pub glint: f32,
 }
 
 /// DamageHit : bouclier, tête, difficulté, puis santé et mort.
-pub fn land(target: Target, blow: &Blow) -> Outcome {
+pub fn land(mut target: Target, blow: &Blow) -> Outcome {
     let victim = target.fighter;
     let flinch = victim.next_flinch < victim.time;
     if flinch {
@@ -968,6 +975,10 @@ pub fn land(target: Target, blow: &Blow) -> Outcome {
     let mut damage = blow.damage * if target.player { TAKEN } else { DEALT };
     if !target.player {
         victim.shown = 2.0;
+    }
+    if let Some(guard) = target.guard.as_deref_mut().filter(|g| g.mirror && blow.glint > 0.0 && g.strength > 0.0 && victim.shield_up && covered(g.cover, target.center, target.facing_left, blow.point)) {
+        guard.strength = (guard.strength - blow.glint).max(0.0);
+        return Outcome::Mirrored;
     }
     victim.pricked |= blow.godsbane;
     if victim.under(Potion::Ward) || (victim.warded && !blow.godsbane) || (target.traits.head_only && !blow.head) {
@@ -1030,7 +1041,7 @@ pub fn blown(blast: Explosion, at: Vec2, center: Vec2, solids: &[Solid], direct:
     let way = (dx / distance.max(0.1), dy / distance.max(0.1));
     // À bout portant, le jeu n'a pas de plafond ; on s'arrête à trois unités.
     let damage = if direct { blast.damage } else { blast.size / distance.max(3.0) * blast.damage / 2.0 };
-    let blow = Blow { damage, point: center, head: false, way, behind: 1.0, shield_damage: 1.0, interrupts: true, fire: blast.fire, pierces: false, godsbane: false };
+    let blow = Blow { damage, point: center, head: false, way, behind: 1.0, shield_damage: 1.0, interrupts: true, fire: blast.fire, pierces: false, godsbane: blast.godsbane, glint: 0.0 };
     // ExplodeForce : 15 pour une jarre.
     // Farseer : la poussée décroît jusqu'au bord du souffle.
     let push = MAX_PUSH * (blast.force / 15.0).min(1.0) * (1.0 - distance / blast.size).max(0.0);
@@ -1103,7 +1114,7 @@ mod tests {
         let moves = Moves { anims: &anims, names: &NAMES };
         let (mut a, mut v) = (swinging(moves), Fighter::new(moves, &Traits { health: 100.0, ..Traits::default() }));
         (v.time, v.shield_up) = (1.0, true);
-        let mut guard = Guard { cover: Cover::Medium, strength: 45.0, full: 45.0 };
+        let mut guard = Guard { cover: Cover::Medium, strength: 45.0, full: 45.0, mirror: false };
         let result = hit(&mut a, &mut v, Some(&mut guard), &[limb("torso", 5.0, 0.0)], true).unwrap();
         assert_eq!((result.outcome, v.health), (Outcome::Blocked, 100.0));
         assert!((guard.strength - (45.0 - 20.0 * TAKEN / 2.0)).abs() < 1e-4);
@@ -1114,7 +1125,7 @@ mod tests {
     fn protections_des_dieux_et_des_geants() {
         let anims = animations();
         let moves = Moves { anims: &anims, names: &NAMES };
-        let blow = |head, godsbane| Blow { damage: 5.0, point: (1.0, 0.0), head, way: (1.0, 0.0), behind: 1.0, shield_damage: 1.0, interrupts: false, fire: false, pierces: false, godsbane };
+        let blow = |head, godsbane| Blow { damage: 5.0, point: (1.0, 0.0), head, way: (1.0, 0.0), behind: 1.0, shield_damage: 1.0, interrupts: false, fire: false, pierces: false, godsbane, glint: 0.0 };
         let hit = |fighter: &mut Fighter, traits: &Traits, blow: Blow| {
             fighter.time += 1.0;
             land(Target { id: 1, fighter, guard: None, traits, limbs: &[], center: (0.0, 0.0), facing_left: false, player: false }, &blow)

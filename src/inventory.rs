@@ -204,7 +204,7 @@ impl Ware {
             key: class.text("KeyTag").map(str::to_string),
             note: class.text("ItemInfo").filter(|_| class.kind() == "NOTE" || (class.kind() == "SYMBOL" && Lesson::read(&class).is_none())).map(str::to_string),
             forfeit: class.text("RemoveFromInventoryOnTrigger").map(str::to_string),
-            carried: class.kind() == "CARRY_ITEM",
+            carried: class.kind() == "CARRY_ITEM" || class.flag("DropOnSwitch"),
             classfile,
         };
         Some((ware, 1))
@@ -451,7 +451,7 @@ impl Inventory {
         if takes && !ware.carried {
             self.melee.clone_from(&ware.classfile);
         }
-        self.weapon = if takes { self.locate(&ware.classfile, Tab::Weapon) } else { self.locate(&weapon, held) };
+        self.weapon = if takes { self.locate(&ware.classfile, ware.tab) } else { self.locate(&weapon, held) };
         self.shield = self.locate(if ware.tab == Tab::Shield { &ware.classfile } else { &shield }, Tab::Shield);
     }
 

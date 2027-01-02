@@ -335,6 +335,8 @@ pub struct Cue {
     pub forfeit: Option<String>,
     /// DivineRiseMap et DivineRiseTag : où cet objet emporte celui qui le prend.
     pub rise: Option<(String, String)>,
+    /// ExtraPickupItems : ce qui vient avec. Le grappin et la plume d'Héra ne sont pas encore portés.
+    pub extras: Vec<String>,
 }
 
 impl Cue {
@@ -353,6 +355,9 @@ impl Cue {
             cue.broken = cue.broken.or_else(|| event("BrokenEvent"));
             cue.forfeit = cue.forfeit.or_else(|| text(root, "RemoveFromInventoryOnTrigger"));
             cue.rise = cue.rise.or_else(|| Some((text(root, "DivineRiseMap")?, text(root, "DivineRiseTag").unwrap_or_default())));
+            if let Some(list) = child(root, "ExtraPickupItems") {
+                cue.extras.extend(list.children().filter_map(|c| c.text()).map(|t| t.trim().replace("\\\\", "/").replace('\\', "/")).filter(|t| t.starts_with("Weapons/")));
+            }
             next = text(root, "BaseFile").map(|b| b.replace("\\\\", "/").replace('\\', "/"));
         }
         cue

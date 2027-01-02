@@ -356,6 +356,20 @@ impl Hud {
         p.quads
     }
 
+    /// TopBoxes.Draw : la santé des dieux et des chefs, l'une sous l'autre.
+    pub fn champions(&self, list: &[(&str, f32)], screen: (f32, f32)) -> Vec<Quad> {
+        let mut p = Painter { hud: self, screen, quads: vec![] };
+        let (_, height) = p.size("life-bar-box");
+        let width = (screen.0 * 0.6).min(600.0);
+        for (i, (name, part)) in list.iter().enumerate() {
+            let (x, y) = (((screen.0 - width) / 2.0).floor(), MARGIN + (i as f32 * (height * 1.25 + 24.0)).floor());
+            p.bar("life-bar", (x, y), width, width * part, 0.0, false);
+            let wide = self.medium.as_ref().map_or(0.0, |(f, _)| f.width(name));
+            p.text(&self.medium, name, (screen.0 - wide) / 2.0, y + height + 2.0, WHITE);
+        }
+        p.quads
+    }
+
     /// DrawCoinBox.
     fn coins(&self, p: &mut Painter, purse: &Purse, opacity: f32, screen: (f32, f32)) {
         let (x, y) = ((screen.0 * 0.72).floor(), MARGIN * 2.0);

@@ -159,7 +159,7 @@ portes, vases brisés, mort d’un personnage ou de toute sa troupe, et dialogue
 Les objectifs de Settings/Objectives.xml s’affichent quand on les reçoit ou les accomplit ; le carnet (N) les garde, avec
 les billets ramassés. Exemple : le billet de Forest-hunterhouse fait paraître les trois bêtes légendaires dans Forest ;
 la nymphe de Forest y appelle le loup géant.
-Absents : la plupart des scénarios écrits en C# pour un niveau (Zeus.cs...) et donc la suite de quêtes qui en
+Absents : la plupart des scénarios écrits en C# pour un niveau (VillageZeus.cs...) et donc la suite de quêtes qui en
 dépendent, zones de caméra et de musique. Un garde qu’une
 zone d’alarme fait réagir est aussitôt hostile. On tire un levier sans attendre.
 
@@ -247,6 +247,20 @@ s’ouvre qu’avec un guerrier à ses côtés ; au bout, Athéna offre son égi
 Écart : ses portes retombent sans attendre. Absents : sons.
 À essayer : `level <Content> Athena --play --at 361,-360`, `Athena-deception --play --at 342,-294`,
 `Athena-warfare --play --at 160,-100 --item Weapons/rare-summon-avenger`, `Athena-warfare --play --at 905,-320`.
+
+## Scénario de Zeus
+src/bin/level/zeus.rs reprend Zeus.cs. Dans Zeus-hub, passer certaines portes fait parler Zeus : la caméra traverse la forteresse pendant
+qu’il raconte les âges des hommes. La foudre s’annonce quatre secondes avant de tomber, et qui tombe dans le vide revient au dernier point sûr.
+Au palais, Zeus est invulnérable, sauf dix secondes après qu’un éclair l’a touché. D’abord, un veilleur ailé apporte une
+étincelle : il faut la prendre sur son corps et la lancer. À 55 % de sa santé, Zeus s’envole et jette la foudre : le veilleur
+laisse alors un bouclier miroir, qui la renvoie vers le viseur et s’y brise. Zeus mort, la pluie cesse, Héra parle, la porte du fond
+mène aux portes de l’Olympe. Son symbole donne le foudre, qui se lance sans s’épuiser.
+Écarts : le veilleur vient au joueur au lieu d’être montré par une flèche ; ce qu’il porte tombe à terre au lieu de flotter.
+Absents : sons, Héra qui recule devant le combat, le grappin et la plume que donnent deux autres symboles.
+À essayer : `level <Content> Zeus-hub --play --at 367,-113`, `Zeus-palace --play --at 300,-106 --item Weapons/xiphos-champion`.
+
+Avec lui viennent, pour tous les niveaux : le vol des gardes ailés (ActivePotions = FLY), sans leurs ailes ; les boucliers miroirs ;
+les traits sans pesanteur ; ForceThrow (attaquer, c’est lancer) ; les zones de chute ; la santé des chefs en haut de l’écran.
 
 ## Géants, statues et objets à porter
 Géants et cyclopes (Kind::Giant) ont leurs animations, et frappent le sol. Ils paraissent aussi dans Acropolis-House7, Agora-gate,

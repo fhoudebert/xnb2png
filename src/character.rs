@@ -50,6 +50,13 @@ impl Default for Wild {
     }
 }
 
+/// Comment vole un personnage ailé.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wings {
+    pub always: bool,
+    pub walks: bool,
+}
+
 /// Ce que la fiche dit du combat (valeurs par défaut de CharacterClass).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Traits {
@@ -72,6 +79,8 @@ pub struct Traits {
     pub sight: f32,
     pub show_health: bool,
     pub hide_health: bool,
+    /// TopHealthBar : sa santé s'affiche en haut de l'écran.
+    pub top_health: bool,
     /// Distance à laquelle il attaque le joueur à vue ; None s'il faut le provoquer.
     pub attacks_within: Option<f32>,
     /// ItemSpawnType et ItemSpawnTypeDropRate : ce qu'il lâche en mourant.
@@ -114,6 +123,8 @@ pub struct Traits {
     pub grain: f32,
     /// PotionType.STATIC : rien ne le déplace.
     pub rooted: bool,
+    /// ActivePotions = FLY : ses ailes, s'il les a toujours ouvertes et s'il marche dès qu'il touche terre.
+    pub winged: Option<Wings>,
     pub wild: Wild,
 }
 
@@ -134,6 +145,7 @@ impl Default for Traits {
             sight: 70.0,
             show_health: false,
             hide_health: false,
+            top_health: false,
             attacks_within: None,
             loot: None,
             loot_rate: 1.0,
@@ -154,6 +166,7 @@ impl Default for Traits {
             divine: false,
             grain: 1.0,
             rooted: false,
+            winged: None,
             drops: vec![],
             nimble: false,
             wild: Wild::default(),
@@ -205,8 +218,8 @@ fn invalid(message: String) -> io::Error {
 }
 
 /// Champs de Traits lus dans la fiche ou, à défaut, dans ses parents.
-const TRAITS: [&str; 60] = [
-    "ActionsFromOwner",
+const TRAITS: [&str; 62] = [
+    "ActivePotions_AIState", "Fly_GroundWalk",    "ActionsFromOwner",
     "Ridable", "Maxspeed_Sprinting", "ForceMultiply_Running", "ForceMultiply_Sprinting", "ForceMultiply_Jump",
     "Maxspeed_Water", "ForceMultiply_Water", "WaterLinearDrag", "WaterOnly", "IgnoreBoatCollision", "DeathAnimation",
     "ActivePotions", "BoneTextureScale", "HeadHitOnly", "StartingHealthPercentage", "StatueAnimation", "ApolloPowers", "GodDeath",
@@ -427,6 +440,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         nerve: number("AIDelayFireProb").unwrap_or(0.5),
         sight: number("FocusDistance").unwrap_or(70.0),
         show_health: flag("DisplayHealth"),
+        top_health: flag("TopHealthBar"),
         hide_health: flag("NeverDisplayHealth") || flag("TopHealthBar"),
         attacks_within: attacks,
         loot: field("ItemSpawnType").map(str::to_string),
@@ -447,6 +461,7 @@ pub fn load(characters: &Path, name: &str) -> io::Result<Character> {
         statue: field("StatueAnimation").map(str::to_string),
         sunlit: flag("ApolloPowers"),
         divine: flag("GodDeath"),
+        winged: field("ActivePotions").filter(|p| p.contains("FLY") && !flag("ApolloPowers")).map(|_| Wings { always: field("ActivePotions_AIState").is_none(), walks: flag("Fly_GroundWalk") }),
         rooted: field("ActivePotions").is_some_and(|p| p.contains("STATIC")),
         grain: number("BoneTextureScale").unwrap_or(1.0),
         nimble: flag("IgnoreTraps"),
