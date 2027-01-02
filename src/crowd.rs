@@ -1,7 +1,8 @@
 //! Personnages non joueurs : repos, combat contre le joueur, santé et mort.
 use crate::beasts::{footing, Beast, Jaws, Sense};
 use crate::actors::{self, Fixed, Hero, Kind as Nature, Limb, Npc};
-use crate::loot::Spill;
+use crate::loot::{Dice, Spill};
+use crate::spawners::{Spawner, VIEW};
 use crate::memory::{Memory, Person};
 use crate::shots::{Ammo, Explosion, Launch, Owner, SNARE_TIME};
 use crate::character::Traits;
@@ -14,6 +15,7 @@ use crate::player::Player;
 use crate::scene::Frame;
 use crate::sentry::{self, Model, Turret};
 use crate::errands::{Follow, Legs, Stride};
+use crate::feuds::{self, Mood};
 use crate::story::{Event, Talk};
 use crate::waypoints::{clear, distance, Graph};
 use std::collections::HashMap;
@@ -30,6 +32,10 @@ const RUN: f32 = 15.0;
 const WALK: f32 = 7.0;
 /// Il abandonne la poursuite au-delà (FocusLostDistance habituel).
 const LOST: f32 = 50.0;
+/// Un combat s'entend, et effraie, d'aussi loin.
+const NOISE: f32 = 25.0;
+/// CharacterCheckTime : on choisit sa cible de temps à autre, chacun à son tour.
+const WATCH: usize = 12;
 /// Une explosion s'entend de loin.
 const BANG: f32 = 50.0;
 /// AIThreatLevel : une arme qui fait moins de dégâts n'effraie pas un loup.
@@ -89,9 +95,33 @@ struct Foe<'a> {
     stride: Stride,
     /// En plein saut : il passe au travers des plateformes.
     sailing: bool,
+    /// Règles que l'histoire laisse valoir, par rang dans sa fiche, et s'il est permis de s'en prendre à lui.
+    feuds: Vec<usize>,
+    spared: bool,
+    /// Celui qu'il combat, hors du joueur, et selon quelle règle.
+    prey: Option<(usize, usize)>,
+    /// Dernier personnage qui l'a blessé (PLAYER, ou son rang + 1).
+    grudge: Option<usize>,
+    /// Il fuit jusqu'à cet instant, vers cet endroit, loin de celui-là.
+    scared: Option<(f32, Option<Vec2>, Vec2)>,
+    /// Il s'est éloigné : il rentrera chez lui.
+    strayed: bool,
+    /// AIState du début.
+    mood: String,
+    /// Sorti d'un lieu d'apparition, il reste même quand le joueur s'éloigne.
+    stays: bool,
     /// Quand il quitte le niveau (RemoveTime), et s'il l'a quitté pour de bon.
     leaves: Option<f32>,
     left: bool,
+}
+
+/// Ce qu'un combattant voit de l'autre.
+#[derive(Clone, Copy)]
+struct Rival {
+    at: Vec2,
+    /// Il arme ou porte un coup.
+    threat: bool,
+    alive: bool,
 }
 
 /// Santé d'un adversaire à montrer : centre (pixels), demi-hauteur (pixels), part restante, opacité.
@@ -112,6 +142,7 @@ pub struct Crowd<'a> {
     paths: Rc<Graph>,
     /// Le joueur écoute quelqu'un : personne ne l'attaque.
     pub truce: bool,
+    tick: usize,
     /// Nuages laissés par les petites bêtes tuées : effet et lieu.
     pub puffs: Vec<(&'static str, Vec2)>,
     /// Ce qu'entraînent les morts : personnage et événement.
@@ -126,11 +157,12 @@ impl<'a> Crowd<'a> {
             let mut foe = Foe::new(hero, npc, i);
             if npc.dormant {
                 foe.looted = true;
+                foe.absent = npc.pool.is_some();
                 foe.fighter.retire();
             }
             foe
         });
-        Crowd { hero, npcs, foes: foes.collect(), hostile, paths, truce: false, puffs: vec![], dirges: vec![], arrivals: vec![] }
+        Crowd { hero, npcs, foes: foes.collect(), hostile, paths, truce: false, tick: 0, puffs: vec![], dirges: vec![], arrivals: vec![] }
     }
 
     /// Ce que voit la sentinelle `i`. Ennemie : le joueur ou ses sentinelles ; alliée : ce qui
@@ -170,6 +202,31 @@ impl<'a> Crowd<'a> {
         true
     }
 
+    /// Fait paraître ceux que réclament les lieux d'apparition, et rentrer ceux qu'on a semés.
+    /// Vrai si quelqu'un est venu : l'histoire doit le mettre au courant.
+    pub fn populate(&mut self, spawners: &mut [Spawner], hero: Vec2, first: bool, dice: &mut Dice, holds: impl Fn(&str) -> bool) -> bool {
+        for (foe, _) in self.foes.iter_mut().zip(self.npcs).filter(|(f, n)| n.pool.is_some() && !f.absent) {
+            let far = distance(foe.position, hero) > VIEW + 15.0;
+            if (foe.fighter.alive() && far && !foe.stays) || foe.gone() {
+                foe.dismiss();
+            }
+        }
+        let fighting = !self.calm(hero);
+        let mut came = false;
+        for spawner in spawners {
+            spawner.brood.retain(|&i| !self.foes[i].absent && self.foes[i].fighter.alive());
+            let alive = |class: &str| self.foes.iter().zip(self.npcs).filter(|(f, n)| n.spawn.class == class && f.fighter.alive() && !f.absent && (f.stays || distance(f.position, hero) < VIEW)).count();
+            for birth in spawner.step(hero, first, fighting, dice, &holds, alive) {
+                let Some(i) = self.npcs.iter().zip(&self.foes).position(|(n, f)| f.absent && n.pool.as_ref() == Some(&birth.pool)) else { continue };
+                self.foes[i] = Foe { position: birth.at, stays: birth.stays, facing_left: birth.at.0 > hero.0, ..Foe::new(self.hero, &self.npcs[i], i) };
+                self.foes[i].wake(&self.npcs[i]);
+                spawner.brood.push(i);
+                came = true;
+            }
+        }
+        came
+    }
+
     /// Un pas de 1/60 s : chacun agit, puis les coups s'échangent avec le joueur.
     pub fn update(&mut self, solids: &[Solid], play: Option<&mut Play<'a>>) {
         let seen: Vec<Option<Vec2>> = match &play {
@@ -177,10 +234,17 @@ impl<'a> Crowd<'a> {
             None => vec![None; self.foes.len()],
         };
         let truce = self.truce;
+        if let Some(play) = play.as_deref() {
+            self.watch_out(play, solids);
+        }
+        // Où sont les cibles, et si elles menacent.
+        let rivals: Vec<Rival> = self.foes.iter().map(|f| Rival { at: f.position, threat: f.fighter.charge > 0.05 || f.fighter.striking, alive: f.fighter.alive() }).collect();
         let sense = play.as_ref().filter(|_| !truce).map(|play| Sense { hero: play.body.position, alive: play.fighter.alive(), noise: play.noise(), threat: play.gear.arms.damage >= THREAT, hostile: self.hostile });
         for (i, (foe, npc)) in self.foes.iter_mut().zip(self.npcs).enumerate() {
             if foe.beast.is_some() {
-                foe.prowl(npc, self.hero, sense.as_ref(), &self.paths, solids);
+                // Une bête peut chasser autre chose que le joueur.
+                let prey = foe.prey.map(|(j, rule)| (rivals[j], npc.part.feuds[rule].lost));
+                foe.prowl(npc, self.hero, sense.as_ref(), prey, &self.paths, solids);
                 continue;
             }
             if foe.turret.is_some() {
@@ -193,14 +257,21 @@ impl<'a> Crowd<'a> {
                 self.arrivals.push((npc.spawn.id, event));
             }
             let wants = match &play {
-                _ if foe.errand.is_some() || foe.following => Wants::default(),
-                Some(play) if !truce => foe.decide(npc, play, solids, self.hostile, i),
+                _ if foe.errand.is_some() || foe.following || foe.scared.is_some() => Wants::default(),
+                Some(play) if !truce => {
+                    let player = Rival { at: play.body.position, threat: play.fighter.charge > 0.05 || play.fighter.striking, alive: play.fighter.alive() };
+                    let prey = foe.prey.map(|(j, _)| rivals[j]);
+                    foe.decide(npc, prey.unwrap_or(player), prey.is_some(), npc.traits.team == play.team(), &self.paths, solids, self.hostile, i)
+                }
                 _ => {
                     (foe.heading, foe.stride) = (0.0, Stride::Stay);
                     Wants::default()
                 }
             };
             foe.step(npc, self.hero, wants, solids);
+        }
+        if !truce {
+            self.brawl();
         }
         let Some(play) = play else { return };
         let player_limbs = play.limbs();
@@ -242,9 +313,103 @@ impl<'a> Crowd<'a> {
         }
     }
 
+    /// CheckForCharacters : à chacun sa cible parmi les autres, et ses frayeurs.
+    fn watch_out(&mut self, play: &Play, solids: &[Solid]) {
+        self.tick = self.tick.wrapping_add(1);
+        let hero = play.body.position;
+        for i in 0..self.foes.len() {
+            let (foe, npc) = (&self.foes[i], &self.npcs[i]);
+            // Une cible qui n'est plus là est oubliée aussitôt.
+            let gone = foe.prey.is_some_and(|(j, _)| !self.foes[j].fighter.alive() || self.foes[j].hidden);
+            if npc.part.feuds.is_empty() || (i % WATCH != self.tick % WATCH && !gone) {
+                continue;
+            }
+            let idle = !foe.fighter.alive() || self.truce || foe.turret.is_some() || distance(foe.position, hero) > 110.0;
+            let fit = foe.fighter.health / foe.fighter.max_health;
+            let open: Vec<usize> = foe.feuds.iter().copied().filter(|r| npc.part.feuds[*r].holds(foe.position, hero, fit)).collect();
+            if idle || open.is_empty() {
+                self.foes[i].prey = None;
+                continue;
+            }
+            let others = || self.foes.iter().zip(self.npcs).enumerate().filter(|(j, (f, _))| *j != i && f.fighter.alive() && !f.absent && !f.hidden);
+            let prey = (!foe.gear.arms.hands || foe.beast.is_some()).then(|| {
+                let seen = others().filter_map(|(j, (f, n))| {
+                    let far = distance(f.position, foe.position);
+                    let rule = open.iter().rev().copied().find(|r| {
+                        let rule = &npc.part.feuds[*r];
+                        rule.mood == Mood::Fight
+                            && rule.aims(&n.traits.wild.species)
+                            && (n.traits.team != npc.traits.team || rule.kin)
+                            && far < if foe.prey.is_some_and(|p| p.0 == j) { rule.lost } else { rule.within }
+                            && (!rule.avenge || foe.grudge == Some(j + 1))
+                    })?;
+                    let free = f.errand.is_none() && !f.spared && !f.traits.untouchable;
+                    (free && (npc.part.feuds[rule].through || clear(solids, foe.position, f.position))).then_some((rule, far, j))
+                });
+                feuds::best(seen)
+            }).flatten();
+            // Le joueur aussi compte : une règle plus tardive, ou à égalité sa proximité, l'emporte.
+            let player = open.iter().rev().copied().find(|r| npc.part.feuds[*r].mood == Mood::Fight && npc.part.feuds[*r].aims("player"));
+            let near = distance(hero, foe.position);
+            let prey = prey.filter(|(rule, far, _)| !foe.angry || !play.fighter.alive() || near > LOST || player.is_some_and(|p| *rule > p || (*rule == p && *far < near)));
+            // Ce qu'il craint se bat tout près, ou les siens s'enfuient.
+            let fright = (foe.beast.is_none() && foe.scared.is_none() && foe.errand.is_none()).then(|| {
+                others().find_map(|(_, (f, n))| {
+                    let close = distance(f.position, foe.position) < NOISE;
+                    let scares = close && open.iter().any(|r| {
+                        let rule = &npc.part.feuds[*r];
+                        let cause = match rule.mood {
+                            Mood::Fear => !rule.avenge && (f.angry || f.prey.is_some() || f.fighter.striking),
+                            Mood::Panic => f.scared.is_some(),
+                            Mood::Fight => false,
+                        };
+                        cause && rule.aims(&n.traits.wild.species)
+                    });
+                    (scares && clear(solids, foe.position, f.position)).then_some(f.position)
+                })
+            }).flatten();
+            let foe = &mut self.foes[i];
+            if prey.map(|p| p.2) != foe.prey.map(|p| p.0) && prey.is_some() {
+                foe.next_attack = foe.next_attack.max(foe.fighter.time + 0.7);
+            }
+            foe.prey = prey.map(|(rule, _, j)| (j, rule));
+            if let Some(from) = fright {
+                foe.take_fright(from);
+            }
+        }
+    }
+
+    /// Les coups qu'ils se portent entre eux.
+    fn brawl(&mut self) {
+        for i in 0..self.foes.len() {
+            if !self.foes[i].fighter.striking || !self.foes[i].fighter.alive() || self.foes[i].turret.is_some() {
+                continue;
+            }
+            for j in 0..self.foes.len() {
+                let (a, b) = (&self.foes[i], &self.foes[j]);
+                let prey = a.prey.filter(|p| p.0 == j);
+                let other = self.npcs[i].traits.team != self.npcs[j].traits.team || prey.is_some();
+                if i == j || !other || b.gone() || b.absent || b.spared || distance(a.position, b.position) > 15.0 {
+                    continue;
+                }
+                let limbs = b.limbs(&self.npcs[j], self.hero);
+                let mut arms = a.gear.arms.clone();
+                arms.damage *= prey.map_or(1.0, |(_, rule)| self.npcs[i].part.feuds[rule].harm);
+                let Ok([foe, victim]) = self.foes.get_disjoint_mut([i, j]) else { continue };
+                let speed = foe.body.as_ref().map_or(0.0, |b| b.velocity.0.hypot(b.velocity.1));
+                let (at, left) = (victim.position, victim.facing_left);
+                let target = Target { id: j + 1, fighter: &mut victim.fighter, guard: victim.gear.guard.as_mut(), traits: &victim.traits, limbs: &limbs, center: at, facing_left: left, player: false };
+                if let Some(hit) = combat::strike(&mut foe.fighter, &arms, foe.position, foe.facing_left, speed, target) {
+                    let from = foe.position;
+                    victim.struck_by(&self.npcs[j], i + 1, &self.npcs[i].traits.wild.species, from, hit.force);
+                }
+            }
+        }
+    }
+
     /// Note dans `memory` qui est mort, et l'état des autres.
     pub fn remember(&self, memory: &mut Memory) {
-        for (foe, npc) in self.foes.iter().zip(self.npcs).filter(|(_, n)| !n.returns(memory.staying)) {
+        for (foe, npc) in self.foes.iter().zip(self.npcs).filter(|(_, n)| !n.returns(memory.staying) && n.pool.is_none()) {
             if foe.left {
                 memory.removed.insert(npc.spawn.id);
                 memory.people.remove(&npc.spawn.id);
@@ -307,17 +472,19 @@ impl<'a> Crowd<'a> {
             let (part, holds) = (&npc.part, |c: &str| holds(npc.spawn.id, c));
             let here = part.presence.open(holds);
             let foe = &mut self.foes[i];
-            if foe.absent && here && !foe.left {
+            if foe.absent && here && !foe.left && npc.pool.is_none() {
                 *foe = Foe { said: std::mem::take(&mut foe.said), ..Foe::new(self.hero, npc, i) };
             } else if !foe.absent && !here && foe.fighter.alive() {
                 foe.dismiss();
             }
             foe.tasks = part.errands.iter().enumerate().filter(|(_, e)| e.gate.open(holds)).filter_map(|(i, e)| Some((i, place(&e.goal)?))).collect();
             foe.leash = part.follows.iter().rev().find(|f| f.gate.open(holds)).cloned();
+            foe.feuds = part.feuds.iter().enumerate().filter(|(_, f)| f.gate.open(holds)).map(|(i, _)| i).collect();
             let waits = |c: &Option<String>| c.as_deref().is_some_and(|c| !holds(c));
             foe.traits.untouchable = npc.traits.untouchable || waits(&part.untouchable);
             foe.traits.no_death = npc.traits.no_death || waits(&part.no_death);
             foe.hidden = waits(&part.hidden);
+            foe.spared = waits(&part.spared);
             if let Some(beast) = &mut foe.beast {
                 beast.keen = part.fights.iter().any(|f| f.keen && f.gate.open(holds));
             }
@@ -346,6 +513,22 @@ impl<'a> Crowd<'a> {
                 foe.position = *at;
                 foe.body.iter_mut().for_each(|b| b.position = *at);
             }
+        }
+    }
+
+    /// Ceux qui se trouvent là reposent désormais sur le sol, et le suivent.
+    pub fn settle(&mut self, at: Vec2, half: Vec2) {
+        for (foe, npc) in self.foes.iter_mut().zip(self.npcs) {
+            if (foe.position.0 - at.0).abs() < half.0 && (foe.position.1 - at.1).abs() < half.1 && foe.turret.is_none() && foe.fighter.alive() {
+                foe.wake(npc);
+            }
+        }
+    }
+
+    /// Tue tous ceux qui portent cette étiquette, ou dont la classe contient ce mot.
+    pub fn slay(&mut self, what: &str) {
+        for (foe, npc) in self.foes.iter_mut().zip(self.npcs).filter(|(f, n)| f.fighter.alive() && (n.spawn.tag.as_deref() == Some(what) || n.spawn.class.ends_with(what) || n.spawn.class.contains(&format!("-{what}")))) {
+            foe.kill(npc);
         }
     }
 
@@ -394,12 +577,15 @@ impl<'a> Crowd<'a> {
             return None;
         }
         let fit = foe.fighter.health / foe.fighter.max_health;
+        if foe.scared.is_some() {
+            return None;
+        }
         let mood = |m: &String| if foe.errand.is_some() {
             m == "GOTO"
-        } else if foe.angry {
+        } else if foe.angry || foe.prey.is_some() {
             ["COMBAT", "FINDENEMY"].contains(&m.as_str())
         } else {
-            *m == npc.spawn.mood || ["STATIONARY", "WANDER", "FOLLOW", "RETURN", "DANCING"].contains(&m.as_str())
+            *m == foe.mood || ["STATIONARY", "WANDER", "FOLLOW", "RETURN", "DANCING"].contains(&m.as_str())
         };
         npc.part.talks.iter().rev().find(|t| {
             let times = foe.said.get(&t.class).copied().unwrap_or(0);
@@ -559,14 +745,14 @@ impl<'a> Crowd<'a> {
         self.team_of(owner) == Some(self.hero.traits().team)
     }
 
-    /// Un trait du joueur (ou, sans `friend`, de ses ennemis), de `from` à `to`, avant la fraction `limit` du trajet :
+    /// Un trait lancé par `owner` contre ceux des autres camps, de `from` à `to`, avant la fraction `limit` du trajet :
     /// qui est touché, où, avec quel effet, et son centre.
-    pub fn shot(&mut self, from: Vec2, to: Vec2, limit: f32, harm: f32, ammo: &Ammo, friend: bool) -> Option<(usize, f32, Outcome, Vec2)> {
-        let team = self.hero.traits().team;
+    pub fn shot(&mut self, from: Vec2, to: Vec2, limit: f32, harm: f32, ammo: &Ammo, owner: Owner) -> Option<(usize, f32, Outcome, Vec2)> {
+        let team = self.team_of(owner);
         let mut best: Option<(usize, f32, bool)> = None;
         for (i, (foe, npc)) in self.foes.iter().zip(self.npcs).enumerate() {
             let near = (foe.position.0 - from.0).abs() < 15.0 && (foe.position.1 - from.1).abs() < 15.0;
-            if !near || !foe.fighter.alive() || (npc.traits.team == team) == friend || foe.traits.untouchable {
+            if !near || !foe.fighter.alive() || Some(npc.traits.team) == team || owner == Owner::Foe(i) || foe.spared || foe.traits.untouchable {
                 continue;
             }
             let limbs = foe.limbs(npc, self.hero);
@@ -575,10 +761,20 @@ impl<'a> Crowd<'a> {
             }
         }
         let (i, t, head) = best?;
+        let archer = match owner {
+            Owner::Foe(k) => Some((k, self.npcs[k].traits.wild.species.clone(), self.foes[k].position, self.foes[k].prey)),
+            _ => None,
+        };
+        let rule = archer.as_ref().and_then(|a| a.3.filter(|p| p.0 == i).map(|p| self.npcs[a.0].part.feuds[p.1].harm));
+        let harm = harm * rule.unwrap_or(1.0);
         let (foe, npc) = (&mut self.foes[i], &self.npcs[i]);
         let blow = ammo.blow(harm, from, to, t, head);
         let outcome = combat::land(foe.target(i), &blow);
-        foe.struck(npc, (blow.way.0 * 2000.0, 0.0));
+        let force = (blow.way.0 * 2000.0, 0.0);
+        match archer {
+            Some((k, species, at, _)) => foe.struck_by(npc, k + 1, &species, at, force),
+            None => foe.struck(npc, force),
+        }
         Some((i, t, outcome, foe.position))
     }
 
@@ -700,7 +896,7 @@ impl<'a> Crowd<'a> {
     /// (classe, santé, vivant, état d'un animal et sa place) de chacun, pour les vérifications.
     pub fn report(&self) -> Vec<(&str, f32, bool, String)> {
         self.foes.iter().zip(self.npcs).filter(|(f, n)| !f.absent && !(n.summoned() && f.gone())).map(|(f, n)| (n.spawn.class.as_str(), f.fighter.health, f.fighter.alive(), {
-            let state = f.beast.as_ref().map(Beast::state).or(f.errand.map(|_| "en route")).or(f.following.then_some("suit")).or((f.stride != Stride::Stay).then_some("marche"));
+            let state = f.beast.as_ref().map(Beast::state).or(f.errand.map(|_| "en route")).or(f.scared.map(|_| "a peur")).or(f.prey.map(|_| "se bat")).or(f.following.then_some("suit")).or((f.stride != Stride::Stay).then_some("marche"));
             state.map_or(String::new(), |s| format!(" {s} {:.1},{:.1}", f.position.0, f.position.1))
         })).collect()
     }
@@ -741,6 +937,14 @@ impl<'a> Foe<'a> {
             brisk: true,
             stride: Stride::Stay,
             sailing: false,
+            feuds: vec![],
+            spared: npc.part.spared.is_some(),
+            prey: None,
+            grudge: None,
+            scared: None,
+            strayed: false,
+            mood: npc.spawn.mood.clone(),
+            stays: false,
             leaves: None,
             left: false,
             traits,
@@ -775,17 +979,19 @@ impl<'a> Foe<'a> {
     }
 
     /// Un pas d'animal. `sense` : ce qu'il perçoit du joueur, s'il y en a un.
-    fn prowl(&mut self, npc: &Npc, hero: &'a Hero, sense: Option<&Sense>, paths: &Graph, solids: &[Solid]) {
+    fn prowl(&mut self, npc: &Npc, hero: &'a Hero, sense: Option<&Sense>, prey: Option<(Rival, f32)>, paths: &Graph, solids: &[Solid]) {
         let Some(mut beast) = self.beast.take() else { return };
         if !self.gone() && !beast.asleep(self.position, sense) {
             self.wake(npc);
+            let hunted = prey.map(|(rival, _)| Sense { hero: rival.at, alive: rival.alive, noise: 0.0, threat: false, hostile: false });
+            let (sense, sight) = (hunted.as_ref().or(sense), prey.map(|p| p.1).or(self.traits.attacks_within));
             let moves = hero.moves_of(npc);
             self.fighter.burn(&npc.traits, self.facing_left, false);
             self.fighter.act(Wants::default(), &self.gear.arms, "", false, &self.animation);
             if let Some(body) = &mut self.body {
                 if self.fighter.alive() {
                     beast.hobbled = self.fighter.snared();
-                    self.ground = beast.live(body, self.ground, &mut self.facing_left, self.traits.attacks_within, sense, paths, solids, moves);
+                    self.ground = beast.live(body, self.ground, &mut self.facing_left, sight, sense, paths, solids, moves);
                 } else {
                     body.friction = 4.0;
                     self.ground = footing(&body.step(solids, STEP));
@@ -797,7 +1003,7 @@ impl<'a> Foe<'a> {
                 let speed = self.body.as_ref().map_or(0.0, |b| b.velocity.0.abs());
                 self.fighter.bite(&self.gear.arms, speed);
             }
-            self.angry = beast.hunting();
+            self.angry = beast.hunting() && prey.is_none();
             let limbs = self.limbs(npc, hero);
             self.fighter.aim(&limbs, &self.gear.arms, self.position, solids);
         }
@@ -839,9 +1045,9 @@ impl<'a> Foe<'a> {
         let current = self.errand;
         let near = |(x, y): Vec2| hero.is_some_and(|h| (h.0 - at.0).abs() <= x && (h.1 - at.1).abs() <= y);
         let moods = |list: &[String]| list.iter().any(|m| match m.as_str() {
-            "COMBAT" | "FINDENEMY" => self.angry,
+            "COMBAT" | "FINDENEMY" => self.angry || self.prey.is_some(),
             "GOTO" => current.is_some(),
-            _ => !self.angry,
+            _ => !self.angry && self.prey.is_none(),
         });
         let task = self.tasks.iter().rev().copied().find(|(i, _)| {
             let e = &npc.part.errands[*i];
@@ -871,14 +1077,27 @@ impl<'a> Foe<'a> {
                 return (!std::mem::replace(&mut self.arrived, true)).then(|| e.arrive.clone()).flatten();
             }
             self.brisk = !e.walk;
-            self.stride = self.legs.toward(at, grounded, slow, goal, paths, solids);
+            self.stride = self.legs.toward(at, grounded, slow, true, goal, paths, solids);
             // Hors de vue et coincé, il y est : l'histoire ne doit pas l'attendre.
             if self.legs.stuck() > 0.9 && hero.is_none_or(|h| distance(h, at) > 70.0 && distance(h, goal) > 70.0) {
                 self.stride = Stride::Climb(goal);
             }
             return None;
         }
-        if self.angry {
+        if let Some((until, haven, from)) = self.scared {
+            self.following = false;
+            if time > until {
+                (self.scared, self.strayed) = (None, true);
+            } else if !lying && npc.spawn.state != "SITTING" {
+                let haven = haven.filter(|h| distance(*h, at) > 4.0 && self.legs.stuck() < 0.9).or_else(|| self.legs.refuge(at, from, paths));
+                self.scared = Some((until, haven, from));
+                if let Some(haven) = haven {
+                    (self.brisk, self.stride) = (true, self.legs.toward(at, grounded, slow, false, haven, paths, solids));
+                }
+            }
+            return None;
+        }
+        if self.angry || self.prey.is_some() {
             self.following = false;
             return None;
         }
@@ -889,12 +1108,21 @@ impl<'a> Foe<'a> {
         if let Some(f) = leash {
             if far > f.near {
                 self.brisk = far > f.run;
-                self.stride = self.legs.toward(at, grounded, slow, hero, paths, solids);
+                self.stride = self.legs.toward(at, grounded, slow, false, hero, paths, solids);
             } else if (hero.0 - at.0).abs() > 1.0 {
                 self.facing_left = hero.0 < at.0;
             }
-        } else if npc.spawn.mood.starts_with("WANDER") && !lying && npc.spawn.state != "SITTING" && far < 90.0 {
-            self.brisk = npc.spawn.mood != "WANDER";
+        } else if self.strayed && !lying {
+            // CheckToReturn : il regagne sa place.
+            let home = (npc.spawn.position.0 / UNIT, npc.spawn.position.1 / UNIT);
+            if npc.pool.is_some() || distance(home, at) < 4.0 || self.legs.stuck() > 0.9 {
+                self.strayed = false;
+            } else {
+                self.brisk = false;
+                self.stride = self.legs.toward(at, grounded, slow, false, home, paths, solids);
+            }
+        } else if self.mood.starts_with("WANDER") && !lying && npc.spawn.state != "SITTING" && far < 90.0 {
+            self.brisk = self.mood != "WANDER";
             self.stride = self.legs.wander(at, paths);
         }
         None
@@ -924,28 +1152,28 @@ impl<'a> Foe<'a> {
 
     /// IA de combat minimale : il approche à pied, fait face, pare et frappe à portée.
     /// Sauts, échelles, fuite et appels à l'aide d'AI.cs ne sont pas portés.
-    fn decide(&mut self, npc: &Npc, play: &Play, solids: &[Solid], hostile: bool, index: usize) -> Wants {
+    fn decide(&mut self, npc: &Npc, rival: Rival, prey: bool, ally: bool, paths: &Graph, solids: &[Solid], hostile: bool, index: usize) -> Wants {
         // AIState.SCARED : en feu, il s'enfuit sans plus se battre.
         if self.fighter.burning().is_some() && self.fighter.alive() && !npc.traits.fearless {
-            let away = if self.position.0 < play.body.position.0 { -1.0 } else { 1.0 };
+            let away = if self.position.0 < rival.at.0 { -1.0 } else { 1.0 };
             if let Some(way) = [away, -away].into_iter().find(|w| self.open_way(npc, *w, solids)) {
                 (self.heading, self.facing_left) = (way, way < 0.0);
             }
             return Wants::default();
         }
-        if self.gear.arms.hands || npc.traits.team == play.team() || !self.fighter.alive() || !play.fighter.alive() {
+        if self.gear.arms.hands || (ally && !prey) || !self.fighter.alive() || !rival.alive {
             return Wants::default();
         }
-        let to = play.body.position;
+        let to = rival.at;
         let (dx, dy) = (to.0 - self.position.0, to.1 - self.position.1);
         let distance = dx.hypot(dy);
-        if !self.angry {
+        if !self.angry && !prey {
             let sight = if hostile { Some(50.0) } else { self.traits.attacks_within };
             let wall = |s: &Solid| s.kind == Kind::Plain && s.shape.crossed(self.position, to);
             self.angry = sight.is_some_and(|d| distance < d) && !solids.iter().any(wall);
             self.next_attack = self.fighter.time + 0.5;
         }
-        if !self.angry {
+        if !self.angry && !prey {
             return Wants::default();
         }
         (self.stride, self.heading) = (Stride::Stay, 0.0);
@@ -981,8 +1209,14 @@ impl<'a> Foe<'a> {
                 self.heading = way;
             }
         }
-        // Human.cs : il pare quand le joueur charge ou frappe.
-        let shield = near && self.gear.guard.is_some() && (play.fighter.charge > 0.05 || play.fighter.striking);
+        if self.heading == 0.0 && (far || dy.abs() > 8.0) && !self.fighter.busy() && distance < if prey { 110.0 } else { LOST } {
+            // UseWaypoints : un étage, un trou ou un mur les sépare, il fait le tour.
+            let slow = self.up && self.body.as_ref().is_none_or(|b| b.velocity.0.abs() < 0.5);
+            (self.brisk, self.strayed) = (true, true);
+            self.stride = self.legs.toward(self.position, self.grounded(), slow, false, to, paths, solids);
+        }
+        // Human.cs : il pare quand l'autre charge ou frappe.
+        let shield = near && self.gear.guard.is_some() && rival.threat;
         let attack = near && !shield && self.next_attack < self.fighter.time;
         if attack {
             // Un rythme propre à chacun, sans hasard.
@@ -1062,7 +1296,7 @@ impl<'a> Foe<'a> {
             self.animation.transition_to(pose, 0.05);
         } else if let Some(acting) = self.acting.filter(|_| gait.is_none()) {
             self.animation.transition_to(acting, 0.15);
-        } else if self.angry || self.up {
+        } else if self.angry || self.prey.is_some() || self.up {
             // Il se lève s'il était assis.
             if let Some(rest) = gait.or_else(|| self.gear.idle(hero.moves())) {
                 self.animation.transition_to(rest, 0.2);
@@ -1088,17 +1322,51 @@ impl<'a> Foe<'a> {
         limbs
     }
 
+    fn take_fright(&mut self, from: Vec2) {
+        if self.turret.is_none() && self.beast.is_none() && self.fighter.alive() {
+            self.scared = Some((self.fighter.time + 4.0 + self.legs.roll() * 9.0, None, from));
+            self.prey = None;
+        }
+    }
+
+    /// Cette règle vaut-elle contre qui vient de le blesser ?
+    fn fears(&self, npc: &Npc, species: &str) -> bool {
+        let fit = self.fighter.health / self.fighter.max_health;
+        self.feuds.iter().map(|r| &npc.part.feuds[*r]).any(|f| f.mood == Mood::Fear && f.aims(species) && (f.health.0..=f.health.1).contains(&fit))
+    }
+
+    /// Un autre personnage l'a blessé : il lui en voudra, ou s'enfuit.
+    fn struck_by(&mut self, npc: &Npc, who: usize, species: &str, from: Vec2, force: Vec2) {
+        if self.turret.is_some() {
+            return;
+        }
+        self.grudge = Some(who);
+        if self.fears(npc, species) {
+            self.take_fright(from);
+        }
+        self.beast.iter_mut().for_each(Beast::startle);
+        self.jolt(npc, force);
+    }
+
     /// Un coup reçu : il réplique s'il est armé, et le choc le déplace.
     fn struck(&mut self, npc: &Npc, force: Vec2) {
         if self.turret.is_some() {
             return;
         }
+        self.grudge = Some(PLAYER);
         if let Some(beast) = &mut self.beast {
             beast.startle();
+        } else if self.fears(npc, "player") {
+            let from = self.position.0 + if self.facing_left { -3.0 } else { 3.0 };
+            self.take_fright((from, self.position.1));
         } else if !self.angry {
             self.angry = true;
             self.next_attack = self.fighter.time + 0.5;
         }
+        self.jolt(npc, force);
+    }
+
+    fn jolt(&mut self, npc: &Npc, force: Vec2) {
         self.wake(npc);
         if let Some(body) = &mut self.body {
             body.force = (body.force.0 + force.0, body.force.1 + force.1);

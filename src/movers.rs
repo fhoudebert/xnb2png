@@ -164,6 +164,11 @@ impl Rig {
         (self.at, self.angle, self.on) != self.start
     }
 
+    /// Le met à cette distance de sa place de départ.
+    pub fn shift(&mut self, by: Vec2) {
+        self.at = (self.start.0 .0 + by.0, self.start.0 .1 + by.1);
+    }
+
     /// Angle parcouru depuis le départ.
     pub fn turned(&self) -> f32 {
         self.angle - self.start.1

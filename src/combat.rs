@@ -457,6 +457,11 @@ impl<'a> Fighter<'a> {
         self.potions[potion as usize] = self.time + self.left(potion) + seconds;
     }
 
+    /// La vigueur le quitte.
+    pub fn sober(&mut self) {
+        self.potions[Potion::Power as usize] = 0.0;
+    }
+
     /// Force des coups : la vigueur double les dégâts et triple la poussée.
     fn might(&self) -> (f32, f32) {
         if self.under(Potion::Power) { (2.0, 3.0) } else { (1.0, 1.0) }

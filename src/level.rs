@@ -12,11 +12,12 @@ use crate::inventory;
 use crate::objects::{self, State};
 use crate::scene::{Mode, Vertex};
 use crate::movers::{Motion, Rig, Stop};
+use crate::spawners::Spawner;
 use crate::story::{Cue, Event, Gate};
 use crate::tdict::{self, Bounds};
 use crate::xnb::{self, Texture};
 use roxmltree::{Document, Node};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::fs;
 use std::path::Path;
@@ -253,10 +254,13 @@ struct Pulse {
     rising: bool,
 }
 
+const FERRY: &str = "boat-ferry01";
+
 /// Ce que l'on note d'une charge en lisant le niveau.
 #[derive(Clone, Copy, Default)]
 struct Rider {
-    solid: Option<usize>,
+    /// Son premier solide, et combien.
+    solids: (usize, usize),
     spot: (f32, f32),
     upright: bool,
     thing: bool,
@@ -267,8 +271,8 @@ struct Load {
     id: i32,
     /// IgnoreTransformRotation, et les interrupteurs : ils suivent sans tourner.
     upright: bool,
-    /// Solide et sa forme de départ.
-    solid: Option<(usize, Polygon)>,
+    /// Solides et leurs formes de départ.
+    solids: Vec<(usize, Polygon)>,
     /// Images, par rang, avec position et angle de départ.
     pieces: Vec<(usize, (f32, f32), f32)>,
     /// Halos, de même.
@@ -322,6 +326,8 @@ pub struct Level {
     loads: Vec<Vec<Load>>,
     pub stops: Vec<Stop>,
     pulses: Vec<Pulse>,
+    /// Lieux d'apparition.
+    pub spawners: Vec<Spawner>,
     /// Place de ce que désigne une étiquette ou un identifiant, en unités.
     places: HashMap<String, Vec2>,
     /// Brosses qui portent une étiquette, leur couleur d'origine et ce qui en paraît.
@@ -662,6 +668,8 @@ impl Parser<'_> {
             c if c.starts_with("Physics\\Mover") => Motion::Glide,
             c if c.starts_with("Physics\\Spinner") || c.starts_with("Physics\\Ring") => Motion::Spin,
             c if c.starts_with("Physics\\Transformer") => Motion::Still,
+            // Le bac de Charon, que seul un scénario déplace.
+            c if c.contains(FERRY) => Motion::Still,
             c if c.starts_with("Elevators\\") => Motion::Lift,
             _ => return false,
         };
@@ -672,7 +680,7 @@ impl Parser<'_> {
         rig.sealed = on("Sealed");
         let mut cargo = list("TransformWith");
         // Un anneau et un monte-charge s'entraînent eux-mêmes.
-        if motion == Motion::Lift || classfile.starts_with("Physics\\Ring") {
+        if motion == Motion::Lift || classfile.contains(FERRY) || classfile.starts_with("Physics\\Ring") {
             cargo.push(id);
         }
         self.rigs.push(rig);
@@ -809,7 +817,9 @@ impl Parser<'_> {
         let size = (number(e, "Width") * UNIT, number(e, "Height") * UNIT);
         let scale = class.number("Scale").unwrap_or(1.0);
         let origin = if class.flag("Solid") && class.flag("TextureGeom") && !class.flag("TextureGeomExactCenter") {
-            Origin::Outline(class.number("CollisionOffset.X").unwrap_or(0.0), class.number("CollisionOffset.Y").unwrap_or(0.0))
+            // CollisionTexture : le centre du bac est celui de sa coque, sans le mât.
+            let (x, y) = if classfile.contains(FERRY) { (-43.1, 29.4) } else { (0.0, 0.0) };
+            Origin::Outline(class.number("CollisionOffset.X").unwrap_or(0.0) + x, class.number("CollisionOffset.Y").unwrap_or(0.0) + y)
         } else {
             Origin::Center
         };
@@ -904,7 +914,7 @@ impl Parser<'_> {
         }
         // Engine.cs : sans BodyTotalStength, 25 par unité de surface.
         let zone = Polygon::rectangle((position.0 / UNIT, position.1 / UNIT), (w, h), rotation);
-        if let Some(zone) = zone.filter(|_| layer == GAME && !wall && class.kind() == "BASIC" && class.flag("BreakableBody") && class.flag("Solid")) {
+        if let Some(zone) = zone.filter(|_| layer == GAME && !wall && matches!(class.kind(), "BASIC" | "HERACLES_STATUE") && class.flag("BreakableBody") && class.flag("Solid")) {
             let center = (position.0 / UNIT, position.1 / UNIT);
             let spill = Spill {
                 at: center,
@@ -914,7 +924,7 @@ impl Parser<'_> {
                 always: class.drops.clone(),
             };
             let toughness = class.number("BodyTotalStength").filter(|n| *n > 0.0).unwrap_or(w * h * 25.0);
-            self.crates.push(Crate { id, zone, center, half: (bounds.0 / 2.0, bounds.1 / 2.0), toughness, spill, fixed: class.flag("Static") || class.flag("Rope"), fall: None, sunk: 0.0 });
+            self.crates.push(Crate { id, zone, center, half: (bounds.0 / 2.0, bounds.1 / 2.0), toughness, spill, fixed: class.kind() == "HERACLES_STATUE" || class.flag("Static") || class.flag("Rope"), fall: None, sunk: 0.0 });
         }
         if let Some(rider) = self.riders.get_mut(&id) {
             (rider.upright, rider.thing) = (upright, true);
@@ -923,6 +933,15 @@ impl Parser<'_> {
             let solid = self.solids.len();
             self.add_solid(Outline::rectangle(w, h).to_vec(), position, rotation, Kind::Plain, false);
             self.solids[solid..].iter_mut().for_each(|s| s.lift = true);
+        }
+        if classfile.contains(FERRY) && layer == GAME {
+            // Relevé sur boat-ferry01-collision, par rapport à son centre : proue, pont, escalier et poupe.
+            // (milieu, dessus), largeur, pente.
+            let side = if on("FlippedHorizontal") { -1.0 } else { 1.0 };
+            for ((x, top), w, slope) in [((-24.0, -1.9), 10.4, 0.0), ((-7.1, -1.26), 23.4, 0.0), ((7.0, -3.05), 6.2, -0.62), ((15.7, -4.84), 12.6, 0.0)] {
+                let center = (position.0 + side * x * UNIT, position.1 + (top + 0.5) * UNIT);
+                self.add_solid(Outline::rectangle(w, 1.0).to_vec(), center, side * slope, Kind::Plain, false);
+            }
         }
         if door {
             let solid = self.solids.len();
@@ -1007,6 +1026,7 @@ impl Level {
         let mut placed = Vec::new();
         let entities = child(root, "Entities").into_iter().flat_map(|e| e.children());
         let entities: Vec<Node> = entities.filter(|e| e.has_tag_name("Entity")).collect();
+        let mut spawners = Vec::new();
         for e in entities.iter().filter(|e| text(**e, "Classfile").is_some()) {
             if let Some(at) = child(*e, "Position").map(|p| (number(p, "X"), number(p, "Y"))) {
                 for name in ["ID", "Tag"].iter().filter_map(|n| text(*e, n)).map(str::trim).filter(|n| !n.is_empty()) {
@@ -1014,6 +1034,9 @@ impl Level {
                 }
             }
             parser.rig(*e);
+            if let (Some(class), Some(at)) = (text(*e, "Classfile").filter(|c| c.starts_with("Spawner")), child(*e, "Position")) {
+                spawners.extend(Spawner::load(content, class, (number(at, "X"), number(at, "Y")), number(*e, "Width")));
+            }
         }
         parser.riders = parser.cargo.iter().flatten().map(|id| (*id, Rider::default())).collect();
         for e in entities {
@@ -1045,6 +1068,8 @@ impl Level {
                     mood: text(e, "AIState").unwrap_or("NONE").to_string(),
                     tag: text(e, "Tag").map(str::trim).filter(|t| !t.is_empty()).map(str::to_string),
                     disabled: text(e, "Disabled") == Some("true"),
+                    own: text(e, "Triggered").unwrap_or("").trim().to_string(),
+                    pool: None,
                     skinfile: text(e, "Skinfile").filter(|t| !t.is_empty()).map(|t| t.replace('\\', "/")),
                 });
                 continue;
@@ -1065,7 +1090,9 @@ impl Level {
                 continue;
             }
             let gate = parser.presence(e);
-            if text(e, "NonVisible") == Some("true") || (text(e, "Disabled") == Some("true") && gate.is_free()) {
+            // Les ruines des statues (« s- ») attendent leur heure, invisibles.
+            let ruin = text(e, "NonVisible") == Some("true") && kind == "Brush" && text(e, "Tag").is_some_and(|t| t.starts_with("s-"));
+            if (text(e, "NonVisible") == Some("true") && !ruin) || (text(e, "Disabled") == Some("true") && gate.is_free()) {
                 continue;
             }
             let layer = text(e, "Layer").and_then(|l| LAYERS.iter().position(|(n, _)| *n == l));
@@ -1077,9 +1104,12 @@ impl Level {
             let (id, solid) = (text(e, "ID").and_then(|t| t.parse::<i32>().ok()).unwrap_or(0), parser.solids.len());
             let tag = text(e, "Tag").map(str::trim).filter(|t| !t.is_empty());
             if kind == "Brush" {
-                let brush = parser.brush(e, layer, position);
+                let mut brush = parser.brush(e, layer, position);
                 if let (Some(tag), Some(piece)) = (tag, brush.iter().next()) {
-                    parser.painted.entry(tag.to_string()).or_default().push((piece.id, piece.color, 1.0));
+                    parser.painted.entry(tag.to_string()).or_default().push((piece.id, piece.color, if ruin { 0.0 } else { 1.0 }));
+                }
+                if ruin {
+                    brush.iter_mut().for_each(|p| p.color = [0.0; 4]);
                 }
                 pieces.extend(brush);
             } else {
@@ -1100,7 +1130,7 @@ impl Level {
                 }
             }
             if let Some(rider) = parser.riders.get_mut(&id) {
-                (rider.solid, rider.spot) = (Some(solid).filter(|s| *s < parser.solids.len()), position);
+                (rider.solids, rider.spot) = ((solid, parser.solids.len() - solid), position);
             }
         }
         // Engine insère chaque SendToBack en tête du plan : le dernier finit derrière les autres.
@@ -1173,6 +1203,14 @@ impl Level {
             *parser.skipped.entry(format!("texture introuvable {}", piece.texture)).or_default() += 1;
         }
         let mut skipped = parser.skipped;
+        // Les réserves des lieux d'apparition, chacune une seule fois.
+        let stock: BTreeMap<String, _> = spawners.iter().flat_map(Spawner::stock).map(|(pool, class, mood, own, n)| (pool, (class, mood, own, n))).collect();
+        for (pool, (class, mood, own, n)) in stock {
+            for _ in 0..n {
+                let id = -100 - placed.len() as i32;
+                placed.push(Placed { class: class.clone(), id, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (0.0, 0.0), rotation: 0.0, items: vec![], respawn: false, mood: mood.clone(), tag: None, disabled: false, own: own.clone(), pool: Some(pool.clone()) });
+            }
+        }
         let (npcs, hero) = {
             actors::humans(content, placed, &parser.colors_xml, &mut textures, &mut |what| {
                 *skipped.entry(what).or_default() += 1;
@@ -1181,16 +1219,16 @@ impl Level {
         let [green, red, orange] = ["Green", "Red", "Orange"].map(|n| player_color(&parser.colors_xml, n).map_or([1.0; 3], |c| c.map(|v| f32::from(v) / 255.0)));
         // Les portes et murs redessinés par-dessus suivent aussi : plusieurs images par entité.
         let load = |id: &i32| {
-            let Rider { solid, spot, upright, thing } = *parser.riders.get(id)?;
+            let Rider { solids: (first, count), spot, upright, thing } = *parser.riders.get(id)?;
             let pieces = ordered.iter().enumerate().filter(|(_, p)| p.id == *id).map(|(i, p)| (i, p.position, p.rotation)).collect();
             let lights = parser.lights.iter().enumerate().filter(|(_, l)| l.id == *id).map(|(i, l)| (i, l.rotation)).collect();
-            Some(Load { id: *id, upright, solid: solid.map(|s| (s, parser.solids[s].shape.clone())), pieces, lights, spot, thing })
+            Some(Load { id: *id, upright, solids: (first..first + count).map(|s| (s, parser.solids[s].shape.clone())).collect(), pieces, lights, spot, thing })
         };
         let loads = parser.cargo.iter().map(|ids| ids.iter().filter_map(load).collect()).collect();
         let white = textures.len();
         textures.push(Texture { width: 1, height: 1, rgba: vec![255; 4] });
         let collisions = parser.outlines.iter().flat_map(|s| s.outline(white, 3.0)).collect();
-        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
+        Ok(Level { pieces: ordered, images, textures, color, skipped, npcs, collisions, hero, solids: parser.solids, white, doors: parser.doors, portals: parser.portals, hazards: parser.hazards, paths: Rc::new(Graph::new(parser.waypoints)), green, red, orange, tags: parser.tags, switches: parser.switches, tripped: vec![], zones: parser.zones, charms: parser.charms, omens: vec![], veils: parser.veils, rigs: parser.rigs, loads, pulses: parser.pulses, spawners, places: parser.places, painted: parser.painted, stops: parser.stops, hidden: HashSet::new(), carried: vec![], watcher: None, items: parser.items, snares: parser.snares, lights: parser.lights, flashes: vec![], walls: parser.walls, memory: Memory::default(), fleeting: parser.fleeting, crates: parser.crates, chests: parser.chests, spilled: vec![] })
     }
 
     /// Ouvre la porte battante que touche le joueur ; false s'il n'y en a pas.
@@ -1756,6 +1794,17 @@ impl Level {
         }
     }
 
+    /// Les objets de cette classe ne paraissent qu'une fois ce mot connu.
+    pub fn reserve(&mut self, class: &str, word: &str) {
+        let ids: Vec<i32> = self.items.iter().filter(|i| i.classfile.contains(class)).map(|i| i.id).collect();
+        self.veils.extend(ids.into_iter().map(|id| Veil { id, gate: Gate { when: Some(word.to_string()), unless: None }, away: None }));
+    }
+
+    /// Ce que cette étiquette désigne a-t-il été brisé ou retiré ?
+    pub fn lost(&self, tag: &str) -> bool {
+        self.named(tag).is_none_or(|id| self.memory.removed.contains(&id))
+    }
+
     /// Où est ce que désigne cette étiquette, ou cet identifiant.
     pub fn place(&self, name: &str) -> Option<Vec2> {
         self.places.get(name).copied()
@@ -1768,7 +1817,7 @@ impl Level {
             rig.step(&self.stops, self.watcher);
             let moving = rig.stirred();
             // À l'arrêt, les solides ne poussent plus personne.
-            for (solid, _) in self.loads[i].iter().filter_map(|l| l.solid.as_ref()) {
+            for (solid, _) in self.loads[i].iter().flat_map(|l| &l.solids) {
                 self.solids[*solid].motion = (0.0, 0.0);
             }
             if moving {
@@ -1789,7 +1838,7 @@ impl Level {
                 continue;
             }
             let angle = if load.upright { 0.0 } else { turned };
-            if let Some((solid, shape)) = &load.solid {
+            for (solid, shape) in &load.solids {
                 let to = rig.carry(shape.center);
                 let (solid, hidden) = (&mut self.solids[*solid], self.hidden.contains(&load.id));
                 let from = solid.shape.center;
@@ -1816,7 +1865,7 @@ impl Level {
                 (self.lights[*rank].position, self.lights[*rank].rotation) = (spot, rotation + angle);
             }
             if !load.thing {
-                if load.solid.is_none() && load.pieces.is_empty() && load.lights.is_empty() {
+                if load.solids.is_empty() && load.pieces.is_empty() && load.lights.is_empty() {
                     self.carried.push((load.id, (spot.0 / UNIT, spot.1 / UNIT), angle));
                 }
                 continue;
@@ -1851,7 +1900,7 @@ impl Level {
     /// Monte-charge que touche le joueur : son rang, l'étage où il irait et s'il descendrait ; rien s'il est scellé.
     pub fn lift_at(&self, player: (f32, f32), body: (f32, f32)) -> Option<(usize, Option<(usize, bool)>)> {
         self.rigs.iter().enumerate().filter(|(_, r)| r.motion == Motion::Lift).find_map(|(i, r)| {
-            let solid = self.loads[i].iter().find_map(|l| l.solid.as_ref())?.0;
+            let solid = self.loads[i].iter().flat_map(|l| &l.solids).next()?.0;
             // Il faut le toucher : une demi-unité de marge autour du corps.
             let zone = Polygon::rectangle((player.0 / UNIT, player.1 / UNIT), (body.0 + 0.5, body.1 + 1.0), 0.0)?;
             let way = r.way(&self.stops);
@@ -1876,7 +1925,7 @@ impl Level {
         let changed = if hide { self.hidden.insert(id) } else { self.hidden.remove(&id) };
         if let Some(i) = self.loads.iter().position(|l| l.iter().any(|l| l.id == id)).filter(|_| changed) {
             self.haul(i);
-            self.loads[i].iter().filter_map(|l| l.solid.as_ref()).for_each(|(s, _)| self.solids[*s].motion = (0.0, 0.0));
+            self.loads[i].iter().flat_map(|l| &l.solids).for_each(|(s, _)| self.solids[*s].motion = (0.0, 0.0));
         }
     }
 

@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 
 /// Les effets portés ; les autres (sang, poussière, décor) ne le sont pas encore.
-const EFFECTS: [&str; 11] = ["divine-burst", "fire-magic", "divine-glow", "bleed-explosion-feathers", "bleed-explosion-chunks", "fire-status", "fire-oilsplash", "fire-fuse", "explosion-med", "explosion-small", "bite"];
+const EFFECTS: [&str; 12] = ["background-statue-fall", "divine-burst", "fire-magic", "divine-glow", "bleed-explosion-feathers", "bleed-explosion-chunks", "fire-status", "fire-oilsplash", "fire-fuse", "explosion-med", "explosion-small", "bite"];
 /// Au-delà, les nouvelles particules sont ignorées.
 const MOST: usize = 4000;
 

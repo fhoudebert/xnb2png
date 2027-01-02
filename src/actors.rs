@@ -53,6 +53,9 @@ pub struct Placed {
     pub tag: Option<String>,
     /// Absent tant que l'histoire ne l'appelle pas.
     pub disabled: bool,
+    /// Triggered : mots qu'il connaît dès le départ, et réserve dont il sort.
+    pub own: String,
+    pub pool: Option<String>,
 }
 
 /// Couleur verte d'origine des textures : la remplacer par elle-même ne change rien.
@@ -382,6 +385,8 @@ pub struct Npc {
     pub health: Option<f32>,
     /// Sentinelle du joueur, en réserve tant qu'il ne l'a pas posée.
     pub dormant: bool,
+    /// Réserve d'un lieu d'apparition (voir spawners.rs) : il n'existe que quand on l'en tire.
+    pub pool: Option<String>,
 }
 
 impl Npc {
@@ -517,7 +522,7 @@ pub fn humans(
     let found = placed.iter().position(|p| p.class == "Player").map(|i| placed.remove(i));
     let in_level = found.is_some();
     let player = found.or_else(|| {
-        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (3.5, 7.25), rotation: 0.0, items: vec![], respawn: false, mood: String::new(), tag: None, disabled: false })
+        Some(Placed { class: "Player".to_string(), id: 0, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (3.5, 7.25), rotation: 0.0, items: vec![], respawn: false, mood: String::new(), tag: None, disabled: false, own: String::new(), pool: None })
     });
     // Les animaux ne chargent leurs images que s'ils sont là.
     let classes: HashSet<&str> = placed.iter().map(|p| p.class.as_str()).collect();
@@ -527,10 +532,10 @@ pub fn humans(
     let kits: Kits = kinds.into_iter().filter_map(|k| Some((k, Kit::load(content, k, textures)?))).collect();
     // Quatre sentinelles en réserve, pour celles que posera le joueur.
     placed.extend((1..=sentry::MOST as i32).filter(|_| kits.contains_key(&Kind::Sentry)).map(|i| Placed {
-        class: SUMMONED.to_string(), id: -i, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (4.0, 6.0), rotation: 0.0, items: vec![], respawn: false, mood: String::new(), tag: None, disabled: false,
+        class: SUMMONED.to_string(), id: -i, position: (0.0, 0.0), facing_left: false, skinfile: None, state: "UP".to_string(), size: (4.0, 6.0), rotation: 0.0, items: vec![], respawn: false, mood: String::new(), tag: None, disabled: false, own: String::new(), pool: None,
     }));
     let mut npcs = Vec::new();
-    for spawn in placed {
+    for mut spawn in placed {
         match look(content, &assets, &kits, &spawn, colors_xml) {
             Ok(look) => {
                 // La première arme de chaque sorte et le premier bouclier.
@@ -562,7 +567,19 @@ pub fn humans(
                     }
                 }
                 let (mut traits, part) = (look.traits.clone(), look.part.clone());
-                let dormant = spawn.id < 0 && spawn.class == SUMMONED;
+                let (pool, summoned) = (spawn.pool.clone(), spawn.id < 0 && spawn.class == SUMMONED);
+                let dormant = summoned || pool.is_some();
+                if spawn.size.1 == 0.0 {
+                    // CharacterClassProperties : taille de chaque sorte, à l'échelle de la fiche.
+                    let (w, h) = match look.kind {
+                        Kind::Dog | Kind::Sentry => (4.0, 4.0),
+                        Kind::Ungulate => (6.0, 4.0),
+                        Kind::Bird => (2.25, 2.25),
+                        Kind::Vermin => (1.95, 1.95),
+                        Kind::Human => (3.5, 7.25),
+                    };
+                    spawn.size = (w * look.scale, h * look.scale);
+                }
                 if look.kind == Kind::Sentry {
                     // Son arc fait partie d'elle : elle ne le lâche pas. Et elle ne s'enfuit pas en feu.
                     gear.classfile.clear();
@@ -575,11 +592,11 @@ pub fn humans(
                     far = None;
                     (traits.keeps_weapon, traits.no_head_bonus) = (true, true);
                 }
-                if dormant {
+                if summoned {
                     // Compagne du joueur.
                     traits.team = 1;
                 }
-                npcs.push(Npc { spawn, look, gear, far, traits, part, said: HashMap::new(), health: None, dormant });
+                npcs.push(Npc { spawn, look, gear, far, traits, part, said: HashMap::new(), health: None, dormant, pool });
             }
             Err(why) => skipped(why),
         }

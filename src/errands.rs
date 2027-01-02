@@ -29,11 +29,11 @@ pub struct Errand {
     pub arrive: Option<Event>,
 }
 
-fn says(node: Node, name: &str) -> bool {
+pub(crate) fn says(node: Node, name: &str) -> bool {
     word(node, name).map(str::trim) == Some("true")
 }
 
-fn words(node: Node, name: &str) -> Vec<String> {
+pub(crate) fn words(node: Node, name: &str) -> Vec<String> {
     word(node, name).map_or_else(Vec::new, |t| t.split_whitespace().map(str::to_string).collect())
 }
 
@@ -72,7 +72,7 @@ pub struct Follow {
     /// FollowMinDistance et FollowRunDistance.
     pub near: f32,
     pub run: f32,
-    /// IgnoreLOS : aucun mur ne lui cache le joueur.
+    /// IgnoreWalls : aucun mur ne lui cache le joueur.
     pub keen: bool,
 }
 
@@ -88,7 +88,7 @@ impl Follow {
                 lost: number("FocusLostDistance", 30.0_f32).max(within),
                 near: number("FollowMinDistance", 10.0),
                 run: if says(n, "WalkTo") { f32::MAX } else { number("FollowRunDistance", 40.0) },
-                keen: says(n, "IgnoreLOS") || says(n, "IgnoreWalls"),
+                keen: says(n, "IgnoreWalls") || says(n, "IgnoreWallsToFirstFind"),
             })
         };
         root.descendants().filter(|n| n.has_tag_name("CharacterAction")).filter_map(read).collect()
@@ -136,7 +136,8 @@ impl Legs {
     }
 
     /// Un pas vers `goal`. `slow` : il n'avance pas.
-    pub fn toward(&mut self, at: Vec2, grounded: bool, slow: bool, goal: Vec2, graph: &Graph, solids: &[Solid]) -> Stride {
+    /// `forced` : coincé, il passe quand même ; sinon il faut que rien ne le sépare du point suivant.
+    pub fn toward(&mut self, at: Vec2, grounded: bool, slow: bool, forced: bool, goal: Vec2, graph: &Graph, solids: &[Solid]) -> Stride {
         self.time += STEP;
         if let Some(to) = self.climb {
             let far = distance(at, to);
@@ -177,7 +178,14 @@ impl Legs {
             }
         }
         if self.stuck > 1.0 {
-            (self.climb, self.stuck) = (Some(to), 0.0);
+            self.stuck = 0.0;
+            if forced || clear(solids, at, to) {
+                self.climb = Some(to);
+            } else {
+                // Une porte, un mur : il renonce, et cherchera de nouveau.
+                (self.path, self.goal, self.retry) = (vec![], Some(goal), self.time + 3.0);
+                return Stride::Stay;
+            }
         }
         side(to.0)
     }
@@ -186,6 +194,19 @@ impl Legs {
         if !self.path.is_empty() {
             self.last = Some(self.path.remove(0));
         }
+    }
+
+    /// AIScaredState : un refuge du niveau, ou à défaut un point au hasard, loin de `threat`.
+    pub fn refuge(&mut self, at: Vec2, threat: Vec2, graph: &Graph) -> Option<Vec2> {
+        let away = |p: Vec2| distance(p, at) < 200.0 && distance(p, threat) > distance(at, threat).min(25.0) && (p.0 - at.0) * (threat.0 - at.0) <= 0.0;
+        let all: Vec<usize> = graph.open(HUMAN).filter(|i| distance(graph.points[*i].at, at) > 12.0 && away(graph.points[*i].at)).collect();
+        let havens: Vec<usize> = all.iter().copied().filter(|i| graph.points[*i].refuge).collect();
+        let list = if havens.is_empty() { all } else { havens };
+        (!list.is_empty()).then(|| graph.points[list[self.dice.below(list.len())]].at)
+    }
+
+    pub fn roll(&mut self) -> f32 {
+        self.dice.roll()
     }
 
     /// AIWanderState : du point d'attache vers un voisin et retour, avec des pauses.
@@ -244,7 +265,7 @@ mod tests {
         let (mut legs, mut ground) = (Legs::new(1), true);
         let (mut leapt, mut climbed) = (false, false);
         for _ in 0..1800 {
-            match legs.toward(body.position, ground, body.velocity.0.abs() < 0.5, (76.0, -24.0), &graph, &solids) {
+            match legs.toward(body.position, ground, body.velocity.0.abs() < 0.5, false, (76.0, -24.0), &graph, &solids) {
                 Stride::Go(way) if ground && body.velocity.0 * way < 12.0 => body.force.0 += 4465.0 * way,
                 Stride::Leap(v) => (body.velocity, leapt) = (v, true),
                 Stride::Climb(to) => {
