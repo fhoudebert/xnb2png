@@ -24,6 +24,8 @@ const SPRING: f32 = 5000.0 * STEP;
 const AIR: f32 = 4.0;
 /// Sans os articulés, un cerf s'affaisse en ce temps-là.
 const COLLAPSE: f32 = 0.45;
+/// Part de la force d'une monture que le frottement lui laisse.
+const PULL: f32 = 0.35;
 
 /// Animations de chaque espèce ; celles d'un autre animal manquent, sans gêner.
 pub fn animations(kind: Kind) -> &'static [&'static str] {
@@ -31,7 +33,7 @@ pub fn animations(kind: Kind) -> &'static [&'static str] {
         Kind::Dog => &["idle", "walk", "run", "turn", "turn-back", "idle-sit", "sit-up", "jump-up", "jump-down", "die01"],
         Kind::Bird => &["idle", "fly", "walk", "inair"],
         Kind::Vermin => &["rabbit-idle01", "rabbit-walk", "rabbit-run", "rabbit-jump", "rat-walk", "rat-run", "rat-jumptest", "squirrel-idle01", "squirrel-run", "squirrel-jump"],
-        Kind::Ungulate => &["base", "deer-walk", "deer-run", "horse-walk", "horse-run", "jump-up", "jump-down", "turn", "turn-back", "idle-grazing", "idle-looking"],
+        Kind::Ungulate => &["base", "deer-walk", "deer-run", "horse-walk", "horse-run", "horse-walk-backwards", "jump-up", "jump-down", "turn", "turn-back", "idle-grazing", "idle-looking"],
         Kind::Fish => &["idle-bobbing", "swim", "feeding", "idle-flopping"],
         Kind::Hippocamp => &["idle", "swim"],
         _ => &[],
@@ -128,12 +130,29 @@ pub struct Beast {
     pub keen: bool,
     /// Tangente du sol sous lui.
     floor: Option<Vec2>,
+    /// Part de sa force qu'il emploie.
+    effort: f32,
     /// GoToOverride : il y court, quoi qu'il voie ; et l'allure qu'un scénario lui impose.
     pub goal: Option<Vec2>,
     pub gait: Option<f32>,
     pub led: bool,
     /// Il contourne un obstacle jusqu'à ce moment.
     detour: f32,
+}
+
+/// Ce que demande le cavalier pendant un pas.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Order {
+    /// De -1 à 1 : vers la gauche ou la droite, vers le haut ou le bas.
+    pub way: f32,
+    pub lift: f32,
+    pub walk: bool,
+    pub jump: bool,
+    pub jump_held: bool,
+    /// Descendre à travers la plateforme.
+    pub drop: bool,
+    /// Il regarde à gauche, et sa monture avec lui.
+    pub left: bool,
 }
 
 /// D'où il mord (AIRangeMin, AIRangeMax), et le temps qu'il passe ensuite à dépasser sa proie (AI_RunPassTime).
@@ -156,7 +175,7 @@ impl Beast {
             kind, wild, habit, mood: habit, flying: kind == Kind::Bird && habit == Mood::Wander, deep: None, home, dice, time: 0.0,
             pace: 0.0, next_pace: 0.0, path: vec![], last: None, next_search: 0.0, stroll: None, seen: home, stuck: 0.0, last_bite: f32::MIN,
             retreat_until: 0.0, next_roll: 0.0, next_jump: 0.0, turn: Turn::No, still_since: 0.0, rising: 0.0, gesture: None,
-            next_gesture: first, tilt: 0.0, fallen: 0.0, hero: home, hobbled: false, bites: false, jaws: BITE, keen: false, floor: None, goal: None, gait: None, led: false, detour: 0.0,
+            next_gesture: first, tilt: 0.0, fallen: 0.0, hero: home, hobbled: false, bites: false, jaws: BITE, keen: false, floor: None, effort: 1.0, goal: None, gait: None, led: false, detour: 0.0,
         }
     }
 
@@ -443,6 +462,12 @@ impl Beast {
         let touches = body.step(solids, STEP);
         body.intent.jumping_down = false;
         let ground = footing(&touches);
+        self.coast(body);
+        ground
+    }
+
+    /// L'air ou l'eau freine ce qui vole ou nage, et borne sa vitesse.
+    fn coast(&self, body: &mut Body) {
         if self.flying {
             let drag = if self.kind.swims() { 2.0 * self.wild.drag / self.wild.density } else { AIR };
             let slow = 1.0 / (1.0 + STEP * drag);
@@ -452,7 +477,57 @@ impl Beast {
                 body.velocity = (body.velocity.0 * self.pace / speed, body.velocity.1 * self.pace / speed);
             }
         }
-        ground
+    }
+
+    /// Un pas sous un cavalier : il se tourne avec lui et recule au pas, trotte puis galope. Dans l'eau, il va où on le mène.
+    pub fn steer(&mut self, body: &mut Body, ground: Option<Vec2>, facing_left: &mut bool, order: Order, solids: &[Solid], moves: Moves) -> Option<Vec2> {
+        self.time += STEP;
+        (self.bites, self.floor, self.stuck) = (false, ground, 0.0);
+        let (v, mass) = (body.velocity, body.weight() / GRAVITY);
+        let mut steer = Steer { way: order.way, lift: order.lift, walking: order.walk || self.hobbled, drop: order.drop, jump: None };
+        if self.kind.swims() {
+            self.flying = self.deep.is_some();
+            self.pace = self.wild.swim;
+            self.turning(v.0, true, facing_left, moves);
+            steer.drop = false;
+        } else {
+            (self.turn, *facing_left) = (Turn::No, order.left);
+            steer.walking |= (order.way < 0.0) != order.left;
+            self.pace = self.wild.sprint;
+            if !steer.walking {
+                self.effort = if v.0 * order.way < self.wild.run { self.wild.canter } else { self.wild.gallop };
+            }
+            if order.jump && !order.drop && ground.is_some() && self.next_jump < self.time {
+                self.next_jump = self.time + 0.3;
+                steer.jump = Some(self.wild.jump * self.wild.force / (mass * SPRING / STEP));
+            }
+            if !order.jump_held && ground.is_none() && v.1 < 0.0 && self.next_jump < self.time {
+                body.velocity.1 *= 0.85;
+            }
+        }
+        let forward = v.0 * steer.way;
+        match ground.filter(|_| !self.flying && steer.way != 0.0 && forward >= -2.0) {
+            Some((tx, ty)) => {
+                // Lancée, elle ne frotte plus : on lui laisse ce que le sol ne lui prenait pas, pente comprise.
+                let limit = if steer.walking { self.wild.walk } else { self.pace };
+                let gain = if forward >= limit { 0.0 } else { self.effort * self.wild.force * if forward < self.wild.run { PULL } else { PULL / 2.0 } };
+                let along = gain.min(mass * (limit - forward).max(0.0) / STEP) * steer.way - body.weight() * ty;
+                body.friction = if forward > limit + 2.0 { 1.0 } else { 0.0 };
+                body.force = (body.force.0 + along * tx, body.force.1 + along * ty);
+                body.intent.airborne = false;
+                body.intent.jumping_down |= steer.drop;
+                if let Some(height) = steer.jump {
+                    body.velocity.1 = 0.0;
+                    body.force.1 -= mass * SPRING / STEP * height;
+                }
+            }
+            None => self.push(body, ground, steer),
+        }
+        self.effort = 1.0;
+        let touches = body.step(solids, STEP);
+        body.intent.jumping_down = false;
+        self.coast(body);
+        footing(&touches)
     }
 
     /// Un pas mené par le joueur : sens de la marche, au pas ou non, et saut (multiple de BaseMovementForce).
@@ -517,7 +592,7 @@ impl Beast {
                 } else if forward < -8.0 {
                     w.force * w.turn
                 } else if forward < limit {
-                    w.force
+                    w.force * self.effort
                 } else {
                     0.0
                 };
@@ -600,6 +675,7 @@ impl Beast {
                         _ if ground.is_none() => (if v.1 < 0.0 { "jump-up" } else { "jump-down" }.to_string(), 1.0),
                         _ if trot => {
                             let gait = if walking { "walk" } else { "run" };
+                            let gait = if !deer && walking && (v.0 < 0.0) != facing_left { "walk-backwards" } else { gait };
                             (if self.kind == Kind::Dog { gait.to_string() } else { format!("{}-{gait}", if deer { "deer" } else { "horse" }) }, stride)
                         }
                         _ if self.sitting() => ("idle-sit".to_string(), 1.0),
