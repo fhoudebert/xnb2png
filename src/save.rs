@@ -11,6 +11,7 @@ use std::fmt::{Display, Write};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use std::str::FromStr;
 
 const HEADER: &str = "apotheon-rust\t1";
@@ -271,8 +272,19 @@ impl Fields<'_> {
 }
 
 /// Le dossier des parties.
+#[derive(Clone)]
 pub struct Shelf {
     dir: PathBuf,
+}
+
+/// Une partie rangée, sans l'ouvrir.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Saved {
+    pub path: PathBuf,
+    /// auto1, rapide2, partie3...
+    pub name: String,
+    pub level: String,
+    pub when: SystemTime,
 }
 
 impl Shelf {
@@ -287,12 +299,54 @@ impl Shelf {
         Some(Shelf::new(data.join("apotheon-rust")))
     }
 
+    /// Emplacement de campagne : le premier est le dossier lui-même, pour les parties d'avant les emplacements.
+    pub fn slot(&self, n: u32) -> Shelf {
+        Shelf::new(if n <= 1 { self.dir.clone() } else { self.dir.join(format!("emplacement{n}")) })
+    }
+
+    /// Les parties, la plus récente d'abord.
+    pub fn list(&self) -> Vec<Saved> {
+        let files = fs::read_dir(&self.dir).into_iter().flatten().filter_map(Result::ok).map(|e| e.path());
+        let read = |path: PathBuf| {
+            let text = fs::read_to_string(&path).ok()?;
+            let level = text.lines().take(4).find_map(|l| l.strip_prefix("niveau\t"))?.to_string();
+            Some(Saved { name: path.file_stem()?.to_string_lossy().into_owned(), level, when: fs::metadata(&path).ok()?.modified().ok()?, path })
+        };
+        let mut list: Vec<Saved> = files.filter(|p| p.extension().is_some_and(|e| e == "txt")).filter_map(read).collect();
+        list.sort_by_key(|s| std::cmp::Reverse(s.when));
+        list
+    }
+
+    pub fn open(path: &Path, content: &Path) -> Result<Save, String> {
+        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        Save::read(&text, |c| Ware::load(content, c).map(|w| w.0))
+    }
+
+    /// Un petit texte à part des parties : les réglages.
+    pub fn note(&self, name: &str) -> Option<String> {
+        fs::read_to_string(self.dir.join(name)).ok()
+    }
+
+    pub fn write_note(&self, name: &str, text: &str) -> io::Result<()> {
+        fs::create_dir_all(&self.dir)?;
+        fs::write(self.dir.join(name), text)
+    }
+
     /// Écrit la partie dans la case libre, sinon la plus ancienne. Une coupure en cours
     /// d'écriture laisse l'ancienne partie intacte.
     pub fn put(&self, kind: &str, save: &Save) -> io::Result<PathBuf> {
         fs::create_dir_all(&self.dir)?;
         let slots = (1..=SLOTS).map(|n| self.dir.join(format!("{kind}{n}.txt")));
-        let path = slots.min_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok()).unwrap_or_default();
+        self.put_at(slots.min_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok()).unwrap_or_default(), save)
+    }
+
+    /// Une partie que le joueur range lui-même sous ce numéro.
+    pub fn keep(&self, n: u32, save: &Save) -> io::Result<PathBuf> {
+        fs::create_dir_all(&self.dir)?;
+        self.put_at(self.dir.join(format!("partie{n}.txt")), save)
+    }
+
+    fn put_at(&self, path: PathBuf, save: &Save) -> io::Result<PathBuf> {
         let draft = path.with_extension("tmp");
         fs::write(&draft, save.write())?;
         fs::File::open(&draft)?.sync_all()?;
@@ -306,8 +360,7 @@ impl Shelf {
         let mut files: Vec<_> = files.filter(|p| p.extension().is_some_and(|e| e == "txt")).filter_map(|p| Some((fs::metadata(&p).ok()?.modified().ok()?, p))).collect();
         files.sort();
         for (_, path) in files.iter().rev() {
-            let text = fs::read_to_string(path).map_err(|e| e.to_string());
-            match text.and_then(|t| Save::read(&t, |c| Ware::load(content, c).map(|w| w.0))) {
+            match Shelf::open(path, content) {
                 Ok(save) => return Ok(save),
                 Err(e) => eprintln!("{} : {e}", path.display()),
             }
@@ -396,6 +449,12 @@ mod tests {
         // La quatrième remplace la première, et c'est elle qu'on reprend.
         assert!(paths[3] == paths[0] && paths[1] != paths[0]);
         assert_eq!(shelf.latest(Path::new("")).unwrap().keep.purse.coins, 3);
+        // Un autre emplacement ne se mêle pas au premier ; les réglages ne sont pas une partie.
+        let second = shelf.slot(2).keep(4, &save).unwrap();
+        shelf.write_note("reglages.conf", "x").unwrap();
+        let list = shelf.slot(1).list();
+        assert_eq!((list.len(), &list[0].path, list[0].level.as_str()), (3, &paths[3], save.level.as_str()));
+        assert_eq!(shelf.slot(2).list().into_iter().map(|s| (s.path, s.name)).collect::<Vec<_>>(), [(second, "partie4".to_string())]);
         fs::write(&paths[3], "abîmé").unwrap();
         assert_eq!(shelf.latest(Path::new("")).unwrap().keep.purse.coins, 2);
         fs::remove_dir_all(dir).unwrap();

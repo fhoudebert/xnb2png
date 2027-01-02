@@ -200,6 +200,8 @@ pub struct Desk {
     score: Option<Engine>,
     /// Volumes des catégories Music et Music_Combat.
     pub music: (f32, f32),
+    /// Réglages du joueur, de 0 à 1 : bruits, musique et voix.
+    pub levels: [f32; 3],
     mixer: Arc<Mutex<Mixer>>,
     live: Vec<Live>,
     held: HashMap<u64, Held>,
@@ -233,6 +235,7 @@ impl Desk {
             voices: tell("voix", voices),
             score: tell("musique", score),
             music: (1.0, 1.0),
+            levels: [1.0; 3],
             mixer: Arc::default(),
             live: vec![],
             held: HashMap::new(),
@@ -458,7 +461,11 @@ impl Desk {
                 "Music" => self.music.0,
                 "Music_Combat" => self.music.1,
                 _ => 1.0,
-            } * (live.fade * std::f32::consts::FRAC_PI_2).sin();
+            } * self.levels[match live.bank {
+                Bank::Music => 1,
+                Bank::Voices => 2,
+                _ => 0,
+            }] * (live.fade * std::f32::consts::FRAC_PI_2).sin();
             for part in &mut live.parts {
                 let voice = &mut mixer.voices[places[&part.voice]];
                 let (mut volume, mut pitch, mut cutoff) = (part.volume + base, part.pitch, 20000.0_f32);

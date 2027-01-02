@@ -1,6 +1,7 @@
 //! Fenêtre interactive : flèches pour marcher, Maj pour courir, Tab pour changer
 //! d'apparence, Espace pour lever le bouclier, Échap pour quitter.
 #[path = "../gpu.rs"]
+#[allow(dead_code)]
 mod gpu;
 
 use gpu::Gpu;

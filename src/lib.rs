@@ -26,6 +26,7 @@ pub mod save;
 pub mod scene;
 pub mod loot;
 pub mod memory;
+pub mod menu;
 pub mod movers;
 pub mod music;
 pub mod noise;
